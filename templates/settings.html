@@ -1,0 +1,55 @@
+{% extends "base.html" %}
+{% block title %}Settings — my-jcloud{% endblock %}
+{% block content %}
+<h1 class="text-2xl font-semibold mb-6">Settings</h1>
+
+<section class="bg-white rounded-lg shadow p-6 mb-6">
+    <h2 class="font-semibold mb-3">App passwords</h2>
+    <p class="text-sm text-gray-600 mb-3">Per-device passwords used by the Nextcloud desktop/mobile clients and rsync automation.</p>
+    {% if !new_app_password.is_empty() %}
+    <div class="bg-green-50 border border-green-200 rounded px-4 py-3 text-sm mb-3">
+        New app password (shown once): <code class="font-mono">{{ new_app_password }}</code>
+    </div>
+    {% endif %}
+    <table class="w-full text-sm mb-3">
+        <thead><tr class="text-left text-gray-500"><th>Device</th><th>Created</th><th>Last used</th></tr></thead>
+        <tbody>
+        {% for ap in app_passwords %}
+        <tr><td>{{ ap.device_name }}</td><td>{{ ap.created_at }}</td><td>{{ ap.last_used_at }}</td></tr>
+        {% endfor %}
+        </tbody>
+    </table>
+    <form hx-select="body" hx-post="/settings/app-password" class="flex gap-2">
+        <input type="text" name="device_name" placeholder="Device name (e.g. Laptop)" required
+               class="border rounded px-3 py-1.5 text-sm flex-1">
+        <button type="submit" class="bg-gray-900 text-white px-4 py-1.5 rounded text-sm">Generate app password</button>
+    </form>
+</section>
+
+<section class="bg-white rounded-lg shadow p-6">
+    <h2 class="font-semibold mb-3">SSH keys</h2>
+    <p class="text-sm text-gray-600 mb-3">Keys authorized for rsync-over-SSH (port 2222).</p>
+    <table class="w-full text-sm mb-3">
+        <thead><tr class="text-left text-gray-500"><th>Title</th><th>Fingerprint</th><th></th></tr></thead>
+        <tbody>
+        {% for key in ssh_keys %}
+        <tr>
+            <td>{{ key.title }}</td>
+            <td class="font-mono text-xs">{{ key.fingerprint }}</td>
+            <td class="text-right">
+                <button hx-select="body" hx-post="/settings/ssh-key-delete" hx-vals='{"id": "{{ key.id }}"}'
+                        class="text-gray-500 hover:text-red-600">remove</button>
+            </td>
+        </tr>
+        {% endfor %}
+        </tbody>
+    </table>
+    <form hx-select="body" hx-post="/settings/ssh-key" class="flex gap-2">
+        <input type="text" name="title" placeholder="Key title" required
+               class="border rounded px-3 py-1.5 text-sm w-40">
+        <input type="text" name="public_key" placeholder="ssh-ed25519 AAAA... comment" required
+               class="border rounded px-3 py-1.5 text-sm flex-1">
+        <button type="submit" class="bg-gray-900 text-white px-4 py-1.5 rounded text-sm">Add key</button>
+    </form>
+</section>
+{% endblock %}

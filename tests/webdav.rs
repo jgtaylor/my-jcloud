@@ -1,0 +1,484 @@
+use std::net::SocketAddr;
+use std::path::PathBuf;
+
+use actix_web::{App, HttpServer, web};
+use my_jcloud::{auth, config, db, webdav};
+
+fn temp_data_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("my-jcloud-test-{}-{}", name, std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create temp data dir");
+    dir
+}
+
+/// Minimal dependency-free HTTP client over a raw TCP socket.
+async fn http<K: AsRef<str>, V: AsRef<str>>(
+    addr: SocketAddr,
+    method: &str,
+    path: &str,
+    headers: &[(K, V)],
+    body: &[u8],
+) -> (u16, Vec<u8>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpStream;
+
+    let mut stream = TcpStream::connect(addr).await.expect("connect");
+    let mut request =
+        format!("{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n");
+    for (name, value) in headers {
+        request.push_str(&format!("{}: {}\r\n", name.as_ref(), value.as_ref()));
+    }
+    request.push_str(&format!("Content-Length: {}\r\n", body.len()));
+    request.push_str("\r\n");
+    stream.write_all(request.as_bytes()).await.expect("write request");
+    if !body.is_empty() {
+        stream.write_all(body).await.expect("write body");
+    }
+
+    let mut response = Vec::new();
+    stream.read_to_end(&mut response).await.expect("read response");
+    let status = String::from_utf8_lossy(&response)
+        .split("\r\n")
+        .next()
+        .expect("status line")
+        .split_whitespace()
+        .nth(1)
+        .unwrap_or("0")
+        .parse::<u16>()
+        .unwrap_or(0);
+    let sep = response
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .map(|i| i + 4)
+        .unwrap_or(response.len());
+    (status, response[sep..].to_vec())
+}
+
+fn basic(username: &str, password: &str) -> (String, String) {
+    use base64::Engine;
+    (
+        "Authorization".to_string(),
+        format!(
+            "Basic {}",
+            base64::engine::general_purpose::STANDARD.encode(format!("{username}:{password}"))
+        ),
+    )
+}
+
+struct TestServer {
+    addr: SocketAddr,
+    data_dir: PathBuf,
+    _handle: tokio::task::JoinHandle<std::io::Result<()>>,
+}
+
+async fn spawn_server(data_dir: PathBuf) -> TestServer {
+    let mut cfg = config::AppConfig::default();
+    cfg.server.data_dir = data_dir.clone();
+    cfg.server.external_url = "http://jcloud.test".to_string();
+    let pool = db::init_pool(&data_dir).await.expect("init pool");
+
+    let server = HttpServer::new(move || {
+        let app = App::new()
+            .app_data(web::Data::new(pool.clone()))
+            .app_data(web::Data::new(cfg.clone()))
+            .service(my_jcloud::api::status::healthz)
+            .service(my_jcloud::api::status::status_php)
+            .service(
+                web::resource("/remote.php/dav/files/{username}")
+                    .route(web::route().to(webdav::handlers::files_root)),
+            )
+            .service(
+                web::resource("/remote.php/dav/files/{username}/{path:.*}")
+                    .route(web::route().to(webdav::handlers::files_path)),
+            )
+            .service(
+                web::resource("/remote.php/dav/uploads/{username}")
+                    .route(web::route().to(webdav::handlers::uploads_root)),
+            )
+            .service(
+                web::resource("/remote.php/dav/uploads/{username}/{upload_id}")
+                    .route(web::route().to(webdav::handlers::uploads_id)),
+            )
+            .service(
+                web::resource("/remote.php/dav/uploads/{username}/{upload_id}/{path:.*}")
+                    .route(web::route().to(webdav::handlers::uploads_path)),
+            )
+            .service(
+                web::resource("/ocs/v1.php/cloud/capabilities")
+                    .route(web::get().to(my_jcloud::api::ocs::capabilities)),
+            )
+            .service(
+                web::resource("/ocs/v2.php/cloud/capabilities")
+                    .route(web::get().to(my_jcloud::api::ocs::capabilities)),
+            )
+            .service(
+                web::resource("/ocs/v2.php/cloud/user")
+                    .route(web::get().to(my_jcloud::api::ocs::ocs_user)),
+            );
+        app
+    })
+    .bind("127.0.0.1:0")
+    .expect("bind");
+    let addr = *server.addrs().first().expect("addr");
+    let handle = actix_web::rt::spawn(server.run());
+    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    TestServer {
+        addr,
+        data_dir,
+        _handle: handle,
+    }
+}
+
+/// Create a user with an app password; returns (username, password, user_id, pool).
+async fn seed_user(server: &TestServer, username: &str) -> (String, String, String) {
+    let pool = db::init_pool(&server.data_dir).await.expect("second pool");
+    let cfg = config::AppConfig::default();
+    let mut cfg = cfg;
+    cfg.server.data_dir = server.data_dir.clone();
+    let user = auth::users::create_user(&pool, &cfg, username, &format!("{username}@example.com"), "user")
+        .await
+        .expect("create user");
+    let (_id, plain) = auth::app_passwords::create_app_password(&pool, &user.id, "Test Client")
+        .await
+        .expect("app password");
+    (username.to_string(), plain, user.id)
+}
+
+/// Full WebDAV round trip: MKCOL, PUT, GET, PROPFIND, MOVE, COPY, DELETE,
+/// plus files_metadata indexing and used_bytes accounting.
+#[actix_web::test]
+async fn webdav_roundtrip() {
+    let data_dir = temp_data_dir("webdav-roundtrip");
+    let server = spawn_server(data_dir.clone()).await;
+    let (username, password, user_id) = seed_user(&server, "walter").await;
+    let auth = basic(&username, &password);
+    let auth_slice: [(String, String); 1] = [(auth.0.clone(), auth.1.clone())];
+
+    // MKCOL
+    let (status, _) = http(server.addr, "MKCOL", "/remote.php/dav/files/walter/Documents", &auth_slice, b"").await;
+    assert_eq!(status, 201, "MKCOL");
+
+    // PUT a file
+    let contents = b"# Hello from jcloud\n";
+    let (status, _) = http(
+        server.addr,
+        "PUT",
+        "/remote.php/dav/files/walter/Documents/notes.md",
+        &auth_slice,
+        contents,
+    )
+    .await;
+    assert_eq!(status, 201, "PUT");
+
+    // GET verifies content + headers
+    let (status, body) = http(
+        server.addr,
+        "GET",
+        "/remote.php/dav/files/walter/Documents/notes.md",
+        &auth_slice,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200, "GET");
+    assert_eq!(body, contents);
+
+    // HEAD returns headers without body
+    let (status, body) = http(
+        server.addr,
+        "HEAD",
+        "/remote.php/dav/files/walter/Documents/notes.md",
+        &auth_slice,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200, "HEAD");
+    assert!(body.is_empty(), "HEAD body should be empty");
+
+    // PROPFIND depth 1 -> multistatus with Nextcloud properties
+    let (status, body) = http(
+        server.addr,
+        "PROPFIND",
+        "/remote.php/dav/files/walter/Documents",
+        &[("Depth", "1"), (auth.0.as_str(), auth.1.as_str())],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200, "PROPFIND");
+    let xml = String::from_utf8_lossy(&body);
+    assert!(xml.contains("<d:multistatus"), "multistatus root: {xml}");
+    assert!(xml.contains("notes.md"), "lists notes.md");
+    assert!(xml.contains("<oc:fileid>"), "oc:fileid present");
+    assert!(xml.contains("<oc:permissions>"), "oc:permissions present");
+    assert!(xml.contains("<d:getetag>"), "getetag present");
+
+    // files_metadata indexed with correct attributes
+    let pool = db::init_pool(&server.data_dir).await.expect("pool");
+    let row: (i64, String, String, i64, i8) = sqlx::query_as(
+        "SELECT file_id, rel_path, parent_path, size_bytes, is_dir FROM files_metadata WHERE user_id = ? AND rel_path = ?",
+    )
+    .bind(&user_id)
+    .bind("Documents/notes.md")
+    .fetch_one(&pool)
+    .await
+    .expect("metadata row");
+    assert!(row.0 > 0, "file_id assigned");
+    assert_eq!(row.2, "Documents");
+    assert_eq!(row.3, contents.len() as i64);
+    assert_eq!(row.4, 0);
+
+    // used_bytes updated
+    let used: i64 = sqlx::query_scalar("SELECT used_bytes FROM users WHERE id = ?")
+        .bind(&user_id)
+        .fetch_one(&pool)
+        .await
+        .expect("used_bytes");
+    assert_eq!(used, contents.len() as i64);
+
+    // MOVE
+    let (status, _) = http(
+        server.addr,
+        "MOVE",
+        "/remote.php/dav/files/walter/Documents/notes.md",
+        &[(auth.0.as_str(), auth.1.as_str()), ("Destination", "/remote.php/dav/files/walter/Documents/notes2.md")],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 201, "MOVE");
+
+    let (status, body) = http(
+        server.addr,
+        "GET",
+        "/remote.php/dav/files/walter/Documents/notes2.md",
+        &auth_slice,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200, "GET moved file");
+    assert_eq!(body, contents);
+
+    let (status, _) = http(
+        server.addr,
+        "GET",
+        "/remote.php/dav/files/walter/Documents/notes.md",
+        &auth_slice,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 404, "old path gone");
+
+    // COPY
+    let (status, _) = http(
+        server.addr,
+        "COPY",
+        "/remote.php/dav/files/walter/Documents/notes2.md",
+        &[(auth.0.as_str(), auth.1.as_str()), ("Destination", "/remote.php/dav/files/walter/Documents/notes3.md")],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 201, "COPY");
+
+    // DELETE the copy; metadata row must go too
+    let (status, _) = http(
+        server.addr,
+        "DELETE",
+        "/remote.php/dav/files/walter/Documents/notes3.md",
+        &auth_slice,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 204, "DELETE");
+    let count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM files_metadata WHERE user_id = ? AND rel_path = ?",
+    )
+    .bind(&user_id)
+    .bind("Documents/notes3.md")
+    .fetch_one(&pool)
+    .await
+    .expect("count");
+    assert_eq!(count, 0, "metadata removed");
+
+    server._handle.abort();
+    std::fs::remove_dir_all(&data_dir).ok();
+}
+
+/// Chunked upload: PUT numbered parts to uploads/, then MOVE the staging
+/// directory to its final destination (concatenation).
+#[actix_web::test]
+async fn chunked_upload_assembly() {
+    let data_dir = temp_data_dir("chunked");
+    let server = spawn_server(data_dir.clone()).await;
+    let (username, password, user_id) = seed_user(&server, "chunky").await;
+    let auth = basic(&username, &password);
+    let auth_slice: [(String, String); 1] = [(auth.0.clone(), auth.1.clone())];
+
+    let half1 = b"AAAA".repeat(100);
+    let half2 = b"BBBB".repeat(100);
+
+    for (part, data) in [("0", &half1[..]), ("1", &half2[..])] {
+        let path = format!("/remote.php/dav/uploads/chunky/upload-1/{part}");
+        let (status, _) = http(server.addr, "PUT", &path, &auth_slice, data).await;
+        assert_eq!(status, 201, "PUT part {part}");
+    }
+
+    let (status, _) = http(
+        server.addr,
+        "MOVE",
+        "/remote.php/dav/uploads/chunky/upload-1",
+        &[(auth.0.as_str(), auth.1.as_str()), ("Destination", "/remote.php/dav/files/chunky/big.bin")],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 201, "MOVE upload");
+
+    let (status, body) = http(
+        server.addr,
+        "GET",
+        "/remote.php/dav/files/chunky/big.bin",
+        &auth_slice,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200, "GET assembled file");
+    let expected = [half1, half2].concat();
+    assert_eq!(body, expected, "parts concatenated in order");
+
+    // Staging directory removed
+    let (status, _) = http(
+        server.addr,
+        "GET",
+        "/remote.php/dav/uploads/chunky/upload-1",
+        &auth_slice,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 404, "staging removed");
+
+    // Metadata indexed
+    let pool = db::init_pool(&server.data_dir).await.expect("pool");
+    let count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM files_metadata WHERE user_id = ? AND rel_path = 'big.bin'",
+    )
+    .bind(&user_id)
+    .fetch_one(&pool)
+    .await
+    .expect("count");
+    assert_eq!(count, 1, "big.bin indexed");
+
+    server._handle.abort();
+    std::fs::remove_dir_all(&data_dir).ok();
+}
+
+/// Quota enforcement: mid-write PUT over the limit is rejected.
+#[actix_web::test]
+async fn quota_enforced() {
+    let data_dir = temp_data_dir("quota");
+    let server = spawn_server(data_dir.clone()).await;
+    let (username, password, user_id) = seed_user(&server, "small").await;
+    let auth = basic(&username, &password);
+    let auth_slice: [(String, String); 1] = [(auth.0.clone(), auth.1.clone())];
+
+    // 10-byte quota
+    sqlx::query("UPDATE users SET quota_bytes = 10 WHERE id = ?")
+        .bind(&user_id)
+        .execute(&db::init_pool(&server.data_dir).await.expect("pool"))
+        .await
+        .expect("set quota");
+
+    let (status, _) = http(
+        server.addr,
+        "PUT",
+        "/remote.php/dav/files/small/too-big.txt",
+        &auth_slice,
+        b"this is definitely longer than ten bytes",
+    )
+    .await;
+    assert!(status == 403, "quota exceeded -> 403, got {status}");
+
+    // File not left behind
+    let (status, _) = http(
+        server.addr,
+        "GET",
+        "/remote.php/dav/files/small/too-big.txt",
+        &auth_slice,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 404, "partial file cleaned up");
+
+    server._handle.abort();
+    std::fs::remove_dir_all(&data_dir).ok();
+}
+
+/// Auth required for WebDAV; OCS capabilities + user endpoints.
+#[actix_web::test]
+async fn auth_and_ocs() {
+    let data_dir = temp_data_dir("ocs");
+    let server = spawn_server(data_dir.clone()).await;
+    let (username, password, _user_id) = seed_user(&server, "ocsuser").await;
+    let auth = basic(&username, &password);
+    let auth_slice: [(String, String); 1] = [(auth.0.clone(), auth.1.clone())];
+
+    // No credentials -> 401
+    let (status, _) = http(
+        server.addr,
+        "GET",
+        "/remote.php/dav/files/ocsuser/",
+        &[] as &[(&str, &str)],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 401, "unauthenticated -> 401");
+
+    // Wrong password -> 401
+    let wrong = basic("ocsuser", "WRONG");
+    let (status, _) = http(
+        server.addr,
+        "GET",
+        "/remote.php/dav/files/ocsuser/",
+        &[(wrong.0, wrong.1)],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 401, "bad credentials -> 401");
+
+    // Cross-user path -> 403
+    let (other, other_pw, _) = seed_user(&server, "otheruser").await;
+    let other_auth = basic(&other, &other_pw);
+    let (status, _) = http(
+        server.addr,
+        "GET",
+        "/remote.php/dav/files/ocsuser/",
+        &[(other_auth.0, other_auth.1)],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 403, "other user's path -> 403");
+
+    // Capabilities (v1 and v2)
+    for path in [
+        "/ocs/v1.php/cloud/capabilities",
+        "/ocs/v2.php/cloud/capabilities",
+    ] {
+        let (status, body) = http(server.addr, "GET", path, &[] as &[(&str, &str)], b"").await;
+        assert_eq!(status, 200, "capabilities {path}");
+        let xml = String::from_utf8_lossy(&body);
+        assert!(xml.contains("<bigfilechunking>true</bigfilechunking>"), "bigfilechunking in {path}");
+        assert!(xml.contains("remote.php/dav"), "webdav-root in {path}");
+    }
+
+    // User endpoint
+    let (status, body) = http(
+        server.addr,
+        "GET",
+        "/ocs/v2.php/cloud/user",
+        &auth_slice,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200, "ocs user");
+    let xml = String::from_utf8_lossy(&body);
+    assert!(xml.contains("<id>ocsuser</id>"), "user id in {xml}");
+    assert!(xml.contains("<quota>"), "quota block in {xml}");
+
+    server._handle.abort();
+    std::fs::remove_dir_all(&data_dir).ok();
+}

@@ -19,6 +19,21 @@ pub enum AppError {
     #[error("i/o error: {0}")]
     Io(#[from] std::io::Error),
 
+    #[error("unauthorized: {0}")]
+    Unauthorized(String),
+
+    #[error("forbidden: {0}")]
+    Forbidden(String),
+
+    #[error("not found: {0}")]
+    NotFound(String),
+
+    #[error("conflict: {0}")]
+    Conflict(String),
+
+    #[error("bad request: {0}")]
+    BadRequest(String),
+
     #[error("internal error: {0}")]
     Internal(String),
 }
@@ -30,6 +45,11 @@ impl ResponseError for AppError {
             AppError::Database(_) | AppError::Io(_) | AppError::Migration(_) => {
                 StatusCode::SERVICE_UNAVAILABLE
             }
+            AppError::Unauthorized(_) => StatusCode::UNAUTHORIZED,
+            AppError::Forbidden(_) => StatusCode::FORBIDDEN,
+            AppError::NotFound(_) => StatusCode::NOT_FOUND,
+            AppError::Conflict(_) => StatusCode::CONFLICT,
+            AppError::BadRequest(_) => StatusCode::BAD_REQUEST,
         }
     }
 
@@ -38,8 +58,13 @@ impl ResponseError for AppError {
             "error": match self {
                 AppError::Config(_) => "configuration error",
                 AppError::Database(_) | AppError::Io(_) | AppError::Migration(_) => {
-                    "service temporarily unavailable"
-                }
+                "service temporarily unavailable"
+            }
+                AppError::Unauthorized(_) => "unauthorized",
+                AppError::Forbidden(_) => "forbidden",
+                AppError::NotFound(_) => "not found",
+                AppError::Conflict(_) => "conflict",
+                AppError::BadRequest(_) => "bad request",
                 AppError::Internal(_) => "internal server error",
             },
             "message": self.to_string(),

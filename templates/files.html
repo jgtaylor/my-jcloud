@@ -1,0 +1,62 @@
+{% extends "base.html" %}
+{% block title %}Files — my-jcloud{% endblock %}
+{% block content %}
+<h1 class="text-2xl font-semibold mb-4">Files</h1>
+
+<nav class="text-sm mb-4">
+    <a href="/files?dir=" class="text-blue-700 hover:underline">root</a>
+    {% for crumb in crumbs %}
+    <span>/</span>
+    <a href="/files?dir={{ crumb.path }}" class="text-blue-700 hover:underline">{{ crumb.name }}</a>
+    {% endfor %}
+    {% if !dir.is_empty() %}<span>/</span><span class="font-semibold">{{ dir_name }}</span>{% endif %}
+</nav>
+
+<div class="bg-white rounded-lg shadow divide-y">
+    {% if !entries.is_empty() %}
+        {% for entry in entries %}
+        <div class="flex items-center px-4 py-2 text-sm">
+            <span class="w-8">{% if entry.is_dir %}📁{% else %}📄{% endif %}</span>
+            {% if entry.is_dir %}
+            <a href="/files?dir={{ entry.href }}" class="text-blue-700 hover:underline">{{ entry.name }}</a>
+            {% else %}
+            <a href="/files/download?file={{ entry.href }}" class="text-blue-700 hover:underline">{{ entry.name }}</a>
+            {% endif %}
+            <span class="ml-auto text-gray-500 w-24 text-right">{{ entry.size_display }}</span>
+            <button
+                hx-select="body" hx-post="/files/share"
+                hx-vals='{"file": "{{ entry.href }}"}'
+                hx-swap="outerHTML"
+                class="w-16 text-gray-500 hover:text-blue-700">Share</button>
+            <button
+                hx-select="body" hx-post="/files/delete"
+                hx-vals='{"dir": "{{ dir }}", "name": "{{ entry.name }}"}'
+                class="w-16 text-gray-500 hover:text-red-600">Delete</button>
+        </div>
+        {% endfor %}
+    {% else %}
+    <div class="px-4 py-6 text-sm text-gray-500">This folder is empty.</div>
+    {% endif %}
+</div>
+
+{% if !share_token.is_empty() %}
+<div class="mt-4 bg-blue-50 border border-blue-200 rounded-lg px-4 py-3 text-sm" id="share-result">
+    Share link: <a href="/s/{{ share_token }}" class="text-blue-700 underline">{{ base_url }}/s/{{ share_token }}</a>
+    <button hx-select="body" hx-post="/files/share-dismiss" class="ml-4 text-gray-500 hover:text-red-600">dismiss</button>
+</div>
+{% endif %}
+
+<form hx-select="body" hx-post="/files/mkdir" class="mt-6 flex gap-2" hx-swap="outerHTML">
+    <input type="hidden" name="dir" value="{{ dir }}">
+    <input type="text" name="name" placeholder="New folder name" required
+           class="border rounded px-3 py-1.5 text-sm flex-1">
+    <button type="submit" class="bg-gray-900 text-white px-4 py-1.5 rounded text-sm">Create folder</button>
+</form>
+
+<form hx-select="body" hx-post="/files/upload" enctype="multipart/form-data" class="mt-4 flex gap-2 items-center">
+    <input type="hidden" name="dir" value="{{ dir }}">
+    <input type="file" name="file" required class="text-sm">
+    <button type="submit" class="bg-gray-900 text-white px-4 py-1.5 rounded text-sm">Upload</button>
+    <span class="text-xs text-gray-500">quota: {{ used_display }} / {{ quota_display }}</span>
+</form>
+{% endblock %}

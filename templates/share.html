@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block title %}Shared file — my-jcloud{% endblock %}
+{% block content %}
+<div class="max-w-lg mx-auto bg-white rounded-lg shadow p-8 text-center">
+    <h1 class="text-xl font-semibold mb-2">{{ file_name }}</h1>
+    <p class="text-sm text-gray-600 mb-1">Shared by {{ owner }} · {{ file_size_display }}</p>
+    {% if expired %}
+    <p class="text-sm text-red-600 mt-4">This share link has expired.</p>
+    {% else %}
+    <a href="/s/{{ token }}/download"
+       class="inline-block mt-4 bg-gray-900 text-white px-6 py-2 rounded text-sm">Download</a>
+    <p class="text-xs text-gray-500 mt-3">{{ downloads_note }}</p>
+    {% endif %}
+</div>
+{% endblock %}

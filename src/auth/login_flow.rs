@@ -1,0 +1,298 @@
+use actix_web::{HttpRequest, HttpResponse, web};
+use rand::distr::{Alphanumeric, SampleString};
+use rand::rng;
+use serde::Deserialize;
+use serde_json::json;
+
+use crate::auth::app_passwords;
+use crate::auth::users;
+use crate::config::AppConfig;
+use crate::error::AppError;
+
+/// Login Flow v2 session TTL (Nextcloud clients poll for ~15 minutes).
+const LOGIN_FLOW_TTL_SECS: i64 = 15 * 60;
+
+/// `POST /index.php/login/v2` — start a Login Flow v2 handshake.
+///
+/// Called by Nextcloud desktop/mobile clients. Generates a short-lived
+/// `poll_token` (held by the client) and a `login_token` embedded in the
+/// browser login URL, then returns both to the client.
+#[actix_web::post("/index.php/login/v2")]
+pub async fn login_v2_start(
+    req: HttpRequest,
+    pool: web::Data<sqlx::SqlitePool>,
+    config: web::Data<AppConfig>,
+) -> Result<HttpResponse, AppError> {
+    let poll_token = random_token(64);
+    let login_token = random_token(64);
+    let device_name = req
+        .headers()
+        .get("User-Agent")
+        .and_then(|v| v.to_str().ok())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| "Unknown device".to_string());
+
+    // Prune expired sessions opportunistically.
+    sqlx::query("DELETE FROM login_flow_sessions WHERE expires_at < ?")
+        .bind(users::now_utc())
+        .execute(pool.get_ref())
+        .await?;
+
+    let now = users::now_utc();
+    let expires = (chrono::Utc::now() + chrono::Duration::seconds(LOGIN_FLOW_TTL_SECS))
+        .format("%Y-%m-%dT%H:%M:%SZ")
+        .to_string();
+
+    sqlx::query(
+        "INSERT INTO login_flow_sessions (poll_token, login_token, user_id, device_name, \
+         generated_app_password, expires_at, created_at) \
+         VALUES (?, ?, NULL, ?, NULL, ?, ?)",
+    )
+    .bind(&poll_token)
+    .bind(&login_token)
+    .bind(&device_name)
+    .bind(&expires)
+    .bind(&now)
+    .execute(pool.get_ref())
+    .await?;
+
+    let base = config.server.external_url.trim_end_matches('/');
+    Ok(HttpResponse::Ok().json(json!({
+        "login": format!("{base}/index.php/login/v2?loginToken={login_token}"),
+        "poll": {
+            "token": poll_token,
+            "endpoint": format!("{base}/index.php/login/v2/poll"),
+            "longpoll": { "token": poll_token },
+            "poll": { "token": poll_token, "relocate": format!("{base}/index.php/login/v2/poll"), "interval": 5 },
+        },
+    })))
+}
+
+/// `GET /index.php/login/v2?loginToken=...` — browser approval step.
+///
+/// The user arrives here through Caddy + Authelia (headers already
+/// injected). On a valid `Remote-User`, the session is approved, a
+/// plaintext app password is generated and stored (hash persisted,
+/// plaintext held until polled once), and a confirmation page is shown.
+#[actix_web::get("/index.php/login/v2")]
+pub async fn login_v2_browser(
+    req: HttpRequest,
+    pool: web::Data<sqlx::SqlitePool>,
+    config: web::Data<AppConfig>,
+    query: web::Query<LoginBrowserQuery>,
+) -> Result<HttpResponse, AppError> {
+    let login_token = query.login_token.trim();
+    if login_token.is_empty() {
+        return Ok(HttpResponse::BadRequest().body(render_page(
+            "Missing login token",
+            "This link is missing its login token. Re-initiate login from your Nextcloud client.",
+        )));
+    }
+
+    let session: Option<(String, String)> = sqlx::query_as(
+        "SELECT poll_token, device_name FROM login_flow_sessions WHERE login_token = ?",
+    )
+    .bind(login_token)
+    .fetch_optional(pool.get_ref())
+    .await?;
+
+    let Some((poll_token, device_name)) = session else {
+        return Ok(HttpResponse::NotFound().body(render_page(
+            "Session expired",
+            "This login session has expired or is invalid. Re-initiate login from your Nextcloud client.",
+        )));
+    };
+
+    // Identity comes from the reverse proxy (Caddy + Authelia).
+    let headers = req.headers();
+    let remote_user = header(headers, "Remote-User");
+    let remote_email = header(headers, "Remote-Email");
+    let remote_groups = headers
+        .get_all("Remote-Groups")
+        .into_iter()
+        .map(|v| v.to_str().unwrap_or_default().to_string())
+        .collect::<Vec<_>>();
+
+    let user = match users::authenticate_from_headers(
+        pool.get_ref(),
+        &config,
+        remote_user.as_deref(),
+        remote_email.as_deref(),
+        &remote_groups,
+    )
+    .await
+    {
+        Ok(user) => user,
+        Err(AppError::Unauthorized(msg)) => {
+            return Ok(HttpResponse::Unauthorized().body(render_page(
+                "Sign in required",
+                &format!("Please authenticate through your portal ({msg})."),
+            )));
+        }
+        Err(other) => return Err(other),
+    };
+
+    // Generate the app password once; persist hash + temporary plaintext.
+    let plain = app_passwords::generate_app_password();
+    let hash = app_passwords::hash_app_password(&plain)?;
+    let ap_id = uuid::Uuid::now_v7().to_string();
+    sqlx::query(
+        "INSERT INTO app_passwords (id, user_id, device_name, token_hash, created_at) \
+         VALUES (?, ?, ?, ?, ?)",
+    )
+    .bind(&ap_id)
+    .bind(&user.id)
+    .bind(&device_name)
+    .bind(&hash)
+    .bind(&users::now_utc())
+    .execute(pool.get_ref())
+    .await?;
+
+    sqlx::query(
+        "UPDATE login_flow_sessions SET user_id = ?, generated_app_password = ? \
+         WHERE poll_token = ?",
+    )
+    .bind(&user.id)
+    .bind(&plain)
+    .bind(&poll_token)
+    .execute(pool.get_ref())
+    .await?;
+
+    tracing::info!(username = %user.username, device = %device_name, "login flow approved");
+
+    Ok(HttpResponse::Ok().body(render_page(
+        "Authorization complete",
+        &format!(
+            "Signed in as {}. You can close this window and return to your Nextcloud client.",
+            user.display_name
+        ),
+    )))
+}
+
+/// Poll result row: the login session plus the resolved user identity.
+#[derive(sqlx::FromRow)]
+struct PollSession {
+    poll_token: String,
+    generated_app_password: Option<String>,
+    username: Option<String>,
+}
+
+/// `POST /index.php/login/v2/poll` — client polling endpoint.
+///
+/// Returns `{"poll": ...}` while the browser approval is pending, or the
+/// final `{"server", "loginName", "appPassword"}` payload once approved
+/// (the session row is then deleted, exposing the plaintext password once).
+#[actix_web::post("/index.php/login/v2/poll")]
+pub async fn login_v2_poll(
+    pool: web::Data<sqlx::SqlitePool>,
+    config: web::Data<AppConfig>,
+    body: web::Bytes,
+) -> Result<HttpResponse, AppError> {
+    let body_str = String::from_utf8_lossy(&body);
+
+    // Accept JSON (`{"token": "..."}`) or form-encoded (`token=...`).
+    let token: Option<String> = serde_json::from_str::<serde_json::Value>(&body_str)
+        .ok()
+        .and_then(|v| {
+            v.get("token")
+                .and_then(|t| t.as_str())
+                .map(str::to_string)
+        })
+        .or_else(|| {
+            serde_urlencoded::from_str::<PollForm>(&body_str)
+                .ok()
+                .map(|f| f.token)
+        });
+
+    let Some(token) = token.filter(|t| !t.is_empty()) else {
+        return Err(AppError::BadRequest(
+            "missing poll token in request body".to_string(),
+        ));
+    };
+
+    let session: Option<PollSession> = sqlx::query_as(
+        "SELECT l.poll_token, l.generated_app_password, u.username \
+         FROM login_flow_sessions l \
+         LEFT JOIN users u ON u.id = l.user_id \
+         WHERE l.poll_token = ?",
+    )
+    .bind(&token)
+    .fetch_optional(pool.get_ref())
+    .await?;
+
+    let Some(session) = session else {
+        return Err(AppError::NotFound(
+            "login session not found or expired".to_string(),
+        ));
+    };
+
+    let Some(plain) = session.generated_app_password else {
+        // Browser approval still pending: client keeps polling.
+        let base = config.server.external_url.trim_end_matches('/');
+        return Ok(HttpResponse::Ok().json(json!({
+            "poll": {
+                "token": session.poll_token,
+                "relocate": format!("{base}/index.php/login/v2/poll"),
+                "interval": 5,
+            },
+        })));
+    };
+
+    let Some(username) = session.username else {
+        return Err(AppError::Internal(
+            "login session approved without a resolved user".to_string(),
+        ));
+    };
+
+    // Consume the session row so the plaintext password is exposed once.
+    sqlx::query("DELETE FROM login_flow_sessions WHERE poll_token = ?")
+        .bind(&session.poll_token)
+        .execute(pool.get_ref())
+        .await?;
+
+    tracing::info!(username = %username, "login flow completed");
+
+    Ok(HttpResponse::Ok().json(json!({
+        "server": config.server.external_url,
+        "loginName": username,
+        "appPassword": plain,
+    })))
+}
+
+#[derive(Deserialize)]
+struct PollForm {
+    token: String,
+}
+
+#[derive(Deserialize)]
+pub struct LoginBrowserQuery {
+    /// Nextcloud clients use `loginToken` (camelCase); `login_token` is the
+    /// field name itself and also accepted.
+    #[serde(alias = "loginToken", default)]
+    pub login_token: String,
+}
+
+fn header(headers: &actix_web::http::header::HeaderMap, name: &str) -> Option<String> {
+    headers
+        .get(name)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string())
+        .filter(|s| !s.is_empty())
+}
+
+fn render_page(title: &str, message: &str) -> String {
+    format!(
+        "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\">\
+         <title>my-jcloud — {title}</title></head>\
+         <body style=\"font-family: sans-serif; display: grid; place-items: center; height: 100vh; margin: 0;\">\
+         <div style=\"text-align: center; max-width: 32rem; padding: 2rem;\">\
+         <h1 style=\"font-size: 1.5rem;\">{title}</h1>\
+         <p>{message}</p>\
+         <p style=\"color: #666;\">my-jcloud</p></div></body></html>"
+    )
+}
+
+fn random_token(len: usize) -> String {
+    Alphanumeric.sample_string(&mut rng(), len)
+}

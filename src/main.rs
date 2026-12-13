@@ -1,5 +1,6 @@
 use actix_web::{web, App, HttpServer};
-use my_jcloud::{api, config, db};
+use my_jcloud::{api, auth, config, db, webdav};
+use my_jcloud::web as ui;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 
@@ -33,14 +34,141 @@ async fn run() -> anyhow::Result<()> {
 
     let pool = db::init_pool(&config.server.data_dir).await?;
 
+    // Embedded SSH server for rsync-over-SSH (port 2222 by default).
+    if config.ssh_rsync.enabled {
+        let ssh_pool = pool.clone();
+        let ssh_config = config.clone();
+        tokio::spawn(async move {
+            if let Err(err) = my_jcloud::ssh_rsync::run(&ssh_config, ssh_pool).await {
+                tracing::error!(%err, "ssh/rsync server stopped");
+            }
+        });
+    }
+
     let bind = format!("{}:{}", config.server.bind_address, config.server.port);
     tracing::info!(%bind, "starting my-jcloud");
 
     HttpServer::new(move || {
-        App::new()
+        let app = App::new()
             .app_data(web::Data::new(pool.clone()))
+            .app_data(web::Data::new(config.clone()))
             .service(api::status::healthz)
             .service(api::status::status_php)
+            .service(auth::login_flow::login_v2_start)
+            .service(auth::login_flow::login_v2_browser)
+            .service(auth::login_flow::login_v2_poll)
+            // WebDAV storage engine
+            .service(
+                web::resource("/remote.php/dav/files/{username}")
+                    .route(web::route().to(webdav::handlers::files_root)),
+            )
+            .service(
+                web::resource("/remote.php/dav/files/{username}/{path:.*}")
+                    .route(web::route().to(webdav::handlers::files_path)),
+            )
+            .service(
+                web::resource("/remote.php/dav/uploads/{username}")
+                    .route(web::route().to(webdav::handlers::uploads_root)),
+            )
+            .service(
+                web::resource("/remote.php/dav/uploads/{username}/{upload_id}")
+                    .route(web::route().to(webdav::handlers::uploads_id)),
+            )
+            .service(
+                web::resource("/remote.php/dav/uploads/{username}/{upload_id}/{path:.*}")
+                    .route(web::route().to(webdav::handlers::uploads_path)),
+            )
+            // OCS discovery
+            .service(
+                web::resource("/ocs/v1.php/cloud/capabilities")
+                    .route(web::get().to(api::ocs::capabilities)),
+            )
+            .service(
+                web::resource("/ocs/v2.php/cloud/capabilities")
+                    .route(web::get().to(api::ocs::capabilities)),
+            )
+            .service(
+                web::resource("/ocs/v2.php/cloud/user")
+                    .route(web::get().to(api::ocs::ocs_user)),
+            )
+            // Web UI (HTMX + askama)
+            .service(
+                web::resource("/")
+                    .route(web::get().to(|| async { web::Redirect::to("/files") })),
+            )
+            .service(
+                web::resource("/files")
+                    .route(web::get().to(ui::files::list)),
+            )
+            .service(
+                web::resource("/files/download")
+                    .route(web::get().to(ui::files::download)),
+            )
+            .service(
+                web::resource("/files/mkdir")
+                    .route(web::post().to(ui::files::mkdir)),
+            )
+            .service(
+                web::resource("/files/upload")
+                    .route(web::post().to(ui::files::upload)),
+            )
+            .service(
+                web::resource("/files/delete")
+                    .route(web::post().to(ui::files::delete)),
+            )
+            .service(
+                web::resource("/files/share")
+                    .route(web::post().to(ui::files::create_share)),
+            )
+            .service(
+                web::resource("/files/share-dismiss")
+                    .route(web::post().to(ui::files::dismiss_share)),
+            )
+            .service(
+                web::resource("/s/{token}")
+                    .route(web::get().to(ui::share::show)),
+            )
+            .service(
+                web::resource("/s/{token}/download")
+                    .route(web::get().to(ui::share::download)),
+            )
+            .service(
+                web::resource("/settings")
+                    .route(web::get().to(ui::settings::show)),
+            )
+            .service(
+                web::resource("/settings/app-password")
+                    .route(web::post().to(ui::settings::create_app_password)),
+            )
+            .service(
+                web::resource("/settings/ssh-key")
+                    .route(web::post().to(ui::settings::add_ssh_key)),
+            )
+            .service(
+                web::resource("/settings/ssh-key-delete")
+                    .route(web::post().to(ui::settings::delete_ssh_key)),
+            )
+            .service(
+                web::resource("/admin")
+                    .route(web::get().to(ui::admin::dashboard)),
+            )
+            .service(
+                web::resource("/admin/user")
+                    .route(web::post().to(ui::admin::create_user)),
+            )
+            .service(
+                web::resource("/admin/offboard")
+                    .route(web::post().to(ui::admin::offboard)),
+            )
+            .service(
+                web::resource("/admin/onboard")
+                    .route(web::post().to(ui::admin::onboard)),
+            )
+            .service(
+                web::resource("/admin/reindex")
+                    .route(web::post().to(ui::admin::reindex)),
+            );
+        app
     })
     .bind(&bind)?
     .run()
