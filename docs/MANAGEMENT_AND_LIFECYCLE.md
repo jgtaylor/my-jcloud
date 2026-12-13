@@ -3,7 +3,7 @@
 The web management suite (`/admin`) provides full administrative control over users, storage quotas, and lifecycle transitions.
 
 ## 1. User Onboarding
-- **Trigger:** Admin creates a user in `/admin/users/new` OR auto-onboarding occurs on first valid Authelia header login (if enabled in config).
+- **Trigger:** Admin creates a user in `/admin/users/new` OR auto-onboarding occurs on first valid Authelia header login (if `auth.auto_create_users = true`).
 - **Automated Steps:**
   1. Create `users` record with default or specified `quota_bytes`.
   2. Provision `/data/users/<username>/files` and `/uploads`.
@@ -25,7 +25,7 @@ Off-boarding follows a safe, multi-stage state machine (`active` -> `offboarding
   - WebDAV returns `403 Forbidden`.
 - **Step 2: Data Retention & Archive:**
   - Admin selects retention policy: **Keep in place (Read-Only)** or **Compress & Archive**.
-  - **Compress & Archive:** Background Tokio task streams `/data/users/<username>/files` into `/data/archives/<username>_<YYYYMMDD>.tar.zst` with a SHA-256 checksum manifest.
+  - **Compress & Archive:** Background Tokio task streams `/data/users/<username>/files` into `/data/archives/<username>_<YYYYMMDD>.tar.zst` with a SHA-256 checksum manifest and records an entry in `user_archives`.
   - Once verified, the live `/data/users/<username>/files` directory is wiped to reclaim active storage, and status becomes `archived`.
 - **Step 3: Final Purge:**
   - After retention period expires (or manual admin confirmation), the `.tar.zst` archive and SQLite records are permanently deleted (`PURGE` audit log).

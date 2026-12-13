@@ -1,0 +1,183 @@
+use std::path::PathBuf;
+
+use anyhow::Result;
+use figment::{
+    Figment,
+    providers::{Env, Format, Serialized, Toml},
+};
+use serde::{Deserialize, Serialize};
+
+/// Top-level application configuration.
+///
+/// Loaded in precedence order (later overrides earlier):
+/// 1. Built-in defaults (see [`Default`] impls below)
+/// 2. TOML file (`--config <path>`, else `/config/config.toml` if present)
+/// 3. Environment variables prefixed `MYJCLOUD_` with `__` for nesting
+///
+/// See `docs/CONFIG_AND_PODMAN.md`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppConfig {
+    pub server: ServerConfig,
+    pub auth: AuthConfig,
+    pub ssh_rsync: SshRsyncConfig,
+    pub retention: RetentionConfig,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            server: ServerConfig::default(),
+            auth: AuthConfig::default(),
+            ssh_rsync: SshRsyncConfig::default(),
+            retention: RetentionConfig::default(),
+        }
+    }
+}
+
+/// `[server]` section.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ServerConfig {
+    pub bind_address: String,
+    pub port: u16,
+    pub external_url: String,
+    pub data_dir: PathBuf,
+}
+
+impl Default for ServerConfig {
+    fn default() -> Self {
+        Self {
+            bind_address: "0.0.0.0".to_string(),
+            port: 8080,
+            external_url: "http://localhost:8080".to_string(),
+            data_dir: PathBuf::from("/data"),
+        }
+    }
+}
+
+/// `[auth]` section.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AuthConfig {
+    /// Trust `Remote-User` / `Remote-Email` / `Remote-Groups` headers
+    /// injected by Caddy + Authelia.
+    pub proxy_mode: bool,
+    /// Automatically provision a `users` row on first header-authenticated login.
+    pub auto_create_users: bool,
+    /// Default storage quota in GiB applied to newly created users.
+    pub default_quota_gb: u64,
+    /// Group (from `Remote-Groups`) whose members receive `role = 'admin'`.
+    pub admin_group: String,
+}
+
+impl Default for AuthConfig {
+    fn default() -> Self {
+        Self {
+            proxy_mode: true,
+            auto_create_users: true,
+            default_quota_gb: 25,
+            admin_group: "jcloud-admins".to_string(),
+        }
+    }
+}
+
+/// `[ssh_rsync]` section.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SshRsyncConfig {
+    pub enabled: bool,
+    pub bind_address: String,
+    pub port: u16,
+    /// Path to the persistent Ed25519 host key (auto-generated if missing).
+    pub host_key_path: PathBuf,
+}
+
+impl Default for SshRsyncConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            bind_address: "0.0.0.0".to_string(),
+            port: 2222,
+            host_key_path: PathBuf::from("/data/ssh_host_ed25519_key"),
+        }
+    }
+}
+
+/// `[retention]` section.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RetentionConfig {
+    /// Days after which a `user_archives` row may be purged.
+    pub default_archive_days: u32,
+}
+
+impl Default for RetentionConfig {
+    fn default() -> Self {
+        Self {
+            default_archive_days: 90,
+        }
+    }
+}
+
+impl AppConfig {
+    /// Load configuration with the documented precedence chain.
+    ///
+    /// `--config <path>` (when provided) selects the TOML file explicitly;
+    /// otherwise `/config/config.toml` is used if it exists (missing file is
+    /// not an error). `MYJCLOUD_*` environment variables (e.g.
+    /// `MYJCLOUD_SERVER__PORT=9000`) always take final precedence.
+    pub fn load(config_path: Option<&PathBuf>) -> Result<AppConfig> {
+        let mut figment = Figment::from(Serialized::defaults(AppConfig::default()));
+
+        let candidate = match config_path {
+            Some(p) => Some(p.clone()),
+            None => {
+                let default = PathBuf::from("/config/config.toml");
+                default.is_file().then_some(default)
+            }
+        };
+
+        if let Some(path) = candidate {
+            figment = figment.merge(Toml::file(&path));
+        }
+
+        // Environment overrides with `__` as the nesting separator:
+        // MYJCLOUD_SERVER__PORT, MYJCLOUD_AUTH__PROXY_MODE, etc.
+        figment = figment.merge(Env::prefixed("MYJCLOUD_").split("__"));
+
+        let config: AppConfig = figment.extract()?;
+        Ok(config)
+    }
+
+    /// Create required data directories if they do not exist:
+    /// `<data_dir>`, `<data_dir>/db`, `<data_dir>/users`, `<data_dir>/archives`.
+    pub fn ensure_data_dirs(&self) -> Result<()> {
+        for dir in [
+            self.server.data_dir.clone(),
+            self.server.data_dir.join("db"),
+            self.server.data_dir.join("users"),
+            self.server.data_dir.join("archives"),
+        ] {
+            std::fs::create_dir_all(&dir)?;
+        }
+        Ok(())
+    }
+}
+
+/// Extract an optional `--config <path>` argument from the process arguments.
+///
+/// Unknown arguments are ignored; the first `--config` (or `--config=<path>`)
+/// wins. Returns `None` when no config file was requested.
+pub fn parse_config_arg(args: impl IntoIterator<Item = String>) -> Option<PathBuf> {
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
+        if arg == "--config" {
+            return args.next().map(PathBuf::from);
+        }
+        if let Some(rest) = arg.strip_prefix("--config=") {
+            return Some(PathBuf::from(rest));
+        }
+    }
+    None
+}

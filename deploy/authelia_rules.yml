@@ -1,0 +1,13 @@
+access_control:
+  rules:
+    # Admin Management Suite requires membership in the jcloud-admins group
+    - domain: "example.com"
+      resources:
+        - "^/admin(/.*)?$"
+      subject: "group:jcloud-admins"
+      policy: "two_factor"
+
+    # Main Web UI and Login Flow v2 Browser Approval Page
+    - domain: "example.com"
+      policy: "two_factor"
+

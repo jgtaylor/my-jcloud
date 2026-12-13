@@ -1,0 +1,35 @@
+example.com {
+    # 1. Nextcloud Well-Known Service Discovery Redirects
+    redir /.well-known/carddav /remote.php/dav 301
+    redir /.well-known/caldav /remote.php/dav 301
+
+    # 2. Nextcloud Client Endpoints (Bypass Authelia ForwardAuth; authenticated via App Passwords / Login Flow v2)
+    @nextcloud_client {
+        path /status.php
+        path /remote.php/*
+        path /ocs/*
+        path /index.php/login/v2
+        path /index.php/login/v2/poll
+        path /s/*
+    }
+
+    handle @nextcloud_client {
+        reverse_proxy my-jcloud:8080 {
+            # Strip spoofed proxy headers on direct client routes
+            header_up -Remote-User
+            header_up -Remote-Groups
+            header_up -Remote-Email
+            header_up -Remote-Name
+        }
+    }
+
+    # 3. Web UI, Login Flow Browser Grant Page, & Admin Suite (Protected by Authelia SSO)
+    handle {
+        forward_auth authelia:9091 {
+            uri /api/authz/forward-auth
+            copy_headers Remote-User Remote-Groups Remote-Email Remote-Name
+        }
+        reverse_proxy my-jcloud:8080
+    }
+}
+
