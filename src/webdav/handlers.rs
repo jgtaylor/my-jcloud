@@ -1,6 +1,8 @@
+use std::fs::FileTimes;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
-use actix_web::{HttpRequest, HttpResponse, ResponseError, web};
+use actix_web::{HttpRequest, HttpResponse, ResponseError, http::header::HeaderMap, web};
 use futures_util::StreamExt;
 
 use crate::auth::extractor::authenticate_dav;
@@ -141,7 +143,7 @@ async fn run(
         }
         "GET" => serve(&abs, false).await,
         "HEAD" => serve(&abs, true).await,
-        "PUT" => put(payload, pool, config, &user, username, &root, &abs).await,
+        "PUT" => put(payload, &headers, pool, config, &user, username, &root, &abs).await,
         "MKCOL" => mkcol(pool, &user, &root, &abs).await,
         "DELETE" => delete(pool, &user, &root, &abs, &rel).await,
         "MOVE" => move_resource(req, pool, config, &user, &root, &abs, &rel).await,
@@ -197,6 +199,27 @@ fn xml_escape(s: &str) -> String {
         .replace('"', "&quot;")
 }
 
+/// Parse the `X-OC-Mtime` epoch-seconds header the desktop client sends on
+/// uploads and assembly MOVEs, so server mtimes match the client's local
+/// copy (otherwise every synced file looks "newer" on the server and gets
+/// downloaded back). Returns `None` when the header is absent.
+fn parse_oc_mtime(headers: &HeaderMap) -> Result<Option<SystemTime>, AppError> {
+    let Some(raw) = headers.get("X-OC-Mtime").and_then(|v| v.to_str().ok()) else {
+        return Ok(None);
+    };
+    let secs: i64 = raw.trim().parse().map_err(|_| {
+        AppError::BadRequest(format!("invalid X-OC-Mtime value: {raw}"))
+    })?;
+    let st = if secs >= 0 {
+        SystemTime::UNIX_EPOCH.checked_add(std::time::Duration::from_secs(secs as u64))
+    } else {
+        SystemTime::UNIX_EPOCH.checked_sub(std::time::Duration::from_secs((-secs) as u64))
+    };
+    Ok(Some(
+        st.ok_or_else(|| AppError::BadRequest("X-OC-Mtime out of range".into()))?,
+    ))
+}
+
 /// Build one `<d:response>` propstat block for an entry.
 async fn propstat(
     pool: &sqlx::SqlitePool,
@@ -225,7 +248,12 @@ async fn propstat(
     } else {
         storage::mime_for(abs)
     };
-    let perms = if is_dir { "RDNVWM" } else { "RDWVN" };
+    // Nextcloud permission letters (real server: DavUtil::getDavPermissions):
+    // G read, D delete, N rename, V move, then W (files) or C+K (directories).
+    // `M` is omitted — nothing here is an external-storage mount. Without
+    // G the client drops remote files; without C/K every new upload into an
+    // existing directory is silently ignored.
+    let perms = if is_dir { "RGDNVCK" } else { "RGDNVW" };
     let last_modified = storage::http_date(&meta);
     let file_id: Option<i64> = if rel.is_empty() {
         None
@@ -239,6 +267,14 @@ async fn propstat(
     let oc_fileid = match file_id {
         Some(id) => format!("<oc:fileid>{id}</oc:fileid>"),
         None => String::new(),
+    };
+    // `oc:id` is the property the desktop client maps to RemoteInfo.fileId;
+    // every discovered entry must carry a non-empty value or it is flagged
+    // "not accessible on the server". files_metadata.file_id is globally
+    // unique; the files root has no row, so synthesize a stable sentinel.
+    let oc_id = match file_id {
+        Some(id) => format!("<oc:id>{id:08}</oc:id>"),
+        None => format!("<oc:id>root-{}</oc:id>", xml_escape(username)),
     };
     let resourcetype = if is_dir {
         "<d:resourcetype><d:collection/></d:resourcetype>"
@@ -255,6 +291,7 @@ async fn propstat(
          <d:getetag>{etag}</d:getetag>\
          <oc:permissions>{perms}</oc:permissions>\
          <oc:size>{size}</oc:size>\
+         {oc_id}\
          {oc_fileid}\
          <oc:owner-id>{owner}</oc:owner-id>\
          </d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>\n",
@@ -298,13 +335,18 @@ async fn propfind(
 
     // The files root itself has no files_metadata row; synthesize etag from disk.
     let _ = rel;
-    Ok(HttpResponse::Ok()
+    // The desktop client parses PROPFIND responses only on HTTP 207
+    // (LsColJob/RequestEtagJob); any other status fails discovery outright.
+    let mut response = HttpResponse::Ok();
+    response.status(actix_web::http::StatusCode::MULTI_STATUS);
+    Ok(response
         .content_type("application/xml; charset=utf-8")
         .body(xml))
 }
 
 async fn put(
     mut payload: actix_web::web::Payload,
+    headers: &HeaderMap,
     pool: &sqlx::SqlitePool,
     _config: &AppConfig,
     user: &UserRow,
@@ -351,6 +393,13 @@ async fn put(
     }
     drop(file);
 
+    // Apply the client-supplied mtime before indexing so the stored etag
+    // reflects it.
+    let mtime = parse_oc_mtime(headers)?;
+    if let Some(st) = mtime {
+        std::fs::set_times(abs, FileTimes::new().set_modified(st))?;
+    }
+
     storage::sync_entry(pool, &user.id, root, abs).await?;
     storage::recompute_used_bytes(pool, &user.id, root).await?;
 
@@ -360,7 +409,11 @@ async fn put(
     } else {
         HttpResponse::Created()
     };
-    Ok(response.insert_header(("ETag", etag)).finish())
+    response.insert_header(("ETag", etag));
+    if mtime.is_some() {
+        response.insert_header(("X-OC-MTime", "accepted"));
+    }
+    Ok(response.finish())
 }
 
 async fn mkcol(
@@ -474,6 +527,7 @@ async fn move_resource(
             "cannot move across users (target: {target_user})"
         )));
     }
+    let mtime = parse_oc_mtime(&req.headers())?;
     let meta = std::fs::metadata(abs)
         .map_err(|_| AppError::NotFound(abs.display().to_string()))?;
     let is_dir = meta.is_dir();
@@ -511,6 +565,10 @@ async fn move_resource(
         drop(dest_file);
         std::fs::remove_dir_all(abs)?;
 
+        if let Some(st) = mtime {
+            std::fs::set_times(&dest_abs, FileTimes::new().set_modified(st))?;
+        }
+
         storage::sync_entry(pool, &user.id, root, &dest_abs).await?;
         if let Some(parent_rel) = Path::new(&dest_rel).parent() {
             let parent_abs = root.join(parent_rel.to_string_lossy().to_string());
@@ -519,7 +577,7 @@ async fn move_resource(
             }
         }
         storage::recompute_used_bytes(pool, &user.id, root).await?;
-        return Ok(HttpResponse::Created().finish());
+        return Ok(moved_response(mtime));
     }
 
     if dest_abs.exists() {
@@ -532,6 +590,10 @@ async fn move_resource(
     }
 
     std::fs::rename(abs, &dest_abs)?;
+
+    if let Some(st) = mtime {
+        std::fs::set_times(&dest_abs, FileTimes::new().set_modified(st))?;
+    }
 
     storage::remove_metadata(pool, &user.id, rel).await?;
     storage::sync_entry(pool, &user.id, root, &dest_abs).await?;
@@ -547,7 +609,17 @@ async fn move_resource(
             }
         }
     }
-    Ok(HttpResponse::Created().finish())
+    Ok(moved_response(mtime))
+}
+
+/// 201 Created for MOVE, echoing `X-OC-MTime: accepted` when the client
+/// supplied an `X-OC-Mtime` that we applied (real-Nextcloud behavior).
+fn moved_response(mtime: Option<SystemTime>) -> HttpResponse {
+    let mut response = HttpResponse::Created();
+    if mtime.is_some() {
+        response.insert_header(("X-OC-MTime", "accepted"));
+    }
+    response.finish()
 }
 
 async fn copy_resource(

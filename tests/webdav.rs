@@ -18,6 +18,19 @@ async fn http<K: AsRef<str>, V: AsRef<str>>(
     headers: &[(K, V)],
     body: &[u8],
 ) -> (u16, Vec<u8>) {
+    let (status, _, body) = http_with_headers(addr, method, path, headers, body).await;
+    (status, body)
+}
+
+/// Like [`http`], but also returns the raw header section for assertions on
+/// response headers (e.g. `X-OC-MTime: accepted`).
+async fn http_with_headers<K: AsRef<str>, V: AsRef<str>>(
+    addr: SocketAddr,
+    method: &str,
+    path: &str,
+    headers: &[(K, V)],
+    body: &[u8],
+) -> (u16, String, Vec<u8>) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpStream;
 
@@ -36,7 +49,8 @@ async fn http<K: AsRef<str>, V: AsRef<str>>(
 
     let mut response = Vec::new();
     stream.read_to_end(&mut response).await.expect("read response");
-    let status = String::from_utf8_lossy(&response)
+    let text = String::from_utf8_lossy(&response);
+    let status = text
         .split("\r\n")
         .next()
         .expect("status line")
@@ -45,12 +59,10 @@ async fn http<K: AsRef<str>, V: AsRef<str>>(
         .unwrap_or("0")
         .parse::<u16>()
         .unwrap_or(0);
-    let sep = response
-        .windows(4)
-        .position(|w| w == b"\r\n\r\n")
-        .map(|i| i + 4)
-        .unwrap_or(response.len());
-    (status, response[sep..].to_vec())
+    let header_end = text.find("\r\n\r\n").map(|i| i + 4).unwrap_or(text.len());
+    let headers = text[..header_end].to_string();
+    let body = text[header_end..].as_bytes().to_vec();
+    (status, headers, body)
 }
 
 fn basic(username: &str, password: &str) -> (String, String) {
@@ -206,12 +218,21 @@ async fn webdav_roundtrip() {
         b"",
     )
     .await;
-    assert_eq!(status, 200, "PROPFIND");
+    assert_eq!(status, 207, "PROPFIND");
     let xml = String::from_utf8_lossy(&body);
     assert!(xml.contains("<d:multistatus"), "multistatus root: {xml}");
     assert!(xml.contains("notes.md"), "lists notes.md");
     assert!(xml.contains("<oc:fileid>"), "oc:fileid present");
+    assert!(xml.contains("<oc:id>"), "oc:id present");
     assert!(xml.contains("<oc:permissions>"), "oc:permissions present");
+    assert!(
+        xml.contains("<oc:permissions>RGDNVCK</oc:permissions>"),
+        "directory permission letters: {xml}"
+    );
+    assert!(
+        xml.contains("<oc:permissions>RGDNVW</oc:permissions>"),
+        "file permission letters: {xml}"
+    );
     assert!(xml.contains("<d:getetag>"), "getetag present");
 
     // files_metadata indexed with correct attributes
@@ -535,6 +556,120 @@ async fn auth_and_ocs() {
     assert_eq!(json["ocs"]["meta"]["statuscode"], 100);
     assert_eq!(json["ocs"]["data"]["id"], "ocsuser");
     assert!(json["ocs"]["data"]["display-name"].is_string());
+
+    server._handle.abort();
+    std::fs::remove_dir_all(&data_dir).ok();
+}
+/// X-OC-Mtime handling on PUT and MOVE, plus the synthesized `oc:id` for the
+/// user files root (no files_metadata row).
+#[actix_web::test]
+async fn mtime_and_root_propfind() {
+    let data_dir = temp_data_dir("mtime");
+    let server = spawn_server(data_dir.clone()).await;
+    let (username, password, _user_id) = seed_user(&server, "mtimeman").await;
+    let auth = basic(&username, &password);
+    let auth_slice: Vec<(String, String)> = vec![(auth.0.clone(), auth.1.clone())];
+
+    // PUT with X-OC-Mtime -> acknowledged and applied.
+    // 1600000000 = 2020-09-13T08:26:40Z
+    let mut put_headers: Vec<(String, String)> = auth_slice.clone();
+    put_headers.push(("X-OC-Mtime".to_string(), "1600000000".to_string()));
+    let (status, headers, _) = http_with_headers(
+        server.addr,
+        "PUT",
+        "/remote.php/dav/files/mtimeman/old.txt",
+        &put_headers,
+        b"mtime me",
+    )
+    .await;
+    assert_eq!(status, 201, "PUT with X-OC-Mtime");
+    assert!(
+        headers.to_lowercase().contains("x-oc-mtime: accepted"),
+        "X-OC-MTime acceptance header: {headers}"
+    );
+
+    // GET reports the restored mtime, not the upload time.
+    let (status, headers, _) = http_with_headers(
+        server.addr,
+        "GET",
+        "/remote.php/dav/files/mtimeman/old.txt",
+        &auth_slice,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200, "GET");
+    assert!(headers.contains("Sep 2020"), "Last-Modified honors X-OC-Mtime: {headers}");
+
+    // PROPFIND on the tracked file -> 207 with non-empty oc:id and file perms.
+    let (status, body) = http(
+        server.addr,
+        "PROPFIND",
+        "/remote.php/dav/files/mtimeman/old.txt",
+        &[("Depth", "0"), (auth.0.as_str(), auth.1.as_str())],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 207, "PROPFIND file");
+    let xml = String::from_utf8_lossy(&body);
+    assert!(
+        xml.contains("<oc:permissions>RGDNVW</oc:permissions>"),
+        "file permission letters: {xml}"
+    );
+    let after = xml.split("<oc:id>").nth(1).expect("oc:id tag");
+    let id_value = after.split("</oc:id>").next().expect("oc:id close tag");
+    assert!(!id_value.is_empty(), "oc:id must be non-empty: {xml}");
+
+    // PROPFIND on the user root -> 207 with the synthesized root oc:id.
+    let (status, body) = http(
+        server.addr,
+        "PROPFIND",
+        "/remote.php/dav/files/mtimeman",
+        &[("Depth", "0"), (auth.0.as_str(), auth.1.as_str())],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 207, "PROPFIND root");
+    let xml = String::from_utf8_lossy(&body);
+    assert!(
+        xml.contains("<oc:id>root-mtimeman</oc:id>"),
+        "root oc:id sentinel: {xml}"
+    );
+    assert!(
+        xml.contains("<oc:permissions>RGDNVCK</oc:permissions>"),
+        "root directory permission letters: {xml}"
+    );
+
+    // MOVE with X-OC-Mtime -> applied to the destination, echoed on the response.
+    // 1500000000 = 2017-07-14T02:40:00Z
+    let mut move_headers: Vec<(String, String)> = auth_slice.clone();
+    move_headers.push((
+        "Destination".to_string(),
+        "/remote.php/dav/files/mtimeman/new.txt".to_string(),
+    ));
+    move_headers.push(("X-OC-Mtime".to_string(), "1500000000".to_string()));
+    let (status, headers, _) = http_with_headers(
+        server.addr,
+        "MOVE",
+        "/remote.php/dav/files/mtimeman/old.txt",
+        &move_headers,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 201, "MOVE with X-OC-Mtime");
+    assert!(
+        headers.to_lowercase().contains("x-oc-mtime: accepted"),
+        "MOVE acceptance header: {headers}"
+    );
+    let (status, headers, _) = http_with_headers(
+        server.addr,
+        "GET",
+        "/remote.php/dav/files/mtimeman/new.txt",
+        &auth_slice,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200, "GET moved file");
+    assert!(headers.contains("Jul 2017"), "moved file mtime: {headers}");
 
     server._handle.abort();
     std::fs::remove_dir_all(&data_dir).ok();
