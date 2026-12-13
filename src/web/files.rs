@@ -345,6 +345,9 @@ pub async fn delete(
 }
 
 /// `POST /files/share` — create a public share link for one file.
+///
+/// Optional `password` and `expires` (YYYY-MM-DD) fields protect the link;
+/// both are enforced on `/s/{token}/download` (403 / 410).
 pub async fn create_share(
     req: HttpRequest,
     pool: web::Data<sqlx::SqlitePool>,
@@ -364,16 +367,25 @@ pub async fn create_share(
                 .await?;
                 let file_id = file_id
                     .ok_or_else(|| AppError::NotFound(format!("'{rel}' is not indexed yet")))?;
+                let password_hash = if form.password.trim().is_empty() {
+                    None
+                } else {
+                    Some(crate::auth::app_passwords::hash_app_password(form.password.trim())?)
+                };
+                let expires_at = parse_share_expiry(&form.expires)?;
                 let token = crate::auth::app_passwords::random_token(24);
                 let id = uuid::Uuid::now_v7().to_string();
                 sqlx::query(
-                    "INSERT INTO public_shares (id, token, user_id, file_id, created_at) \
-                     VALUES (?, ?, ?, ?, ?)",
+                    "INSERT INTO public_shares (id, token, user_id, file_id, password_hash, \
+                     expires_at, created_at) \
+                     VALUES (?, ?, ?, ?, ?, ?, ?)",
                 )
                 .bind(&id)
                 .bind(&token)
                 .bind(&user.id)
                 .bind(file_id)
+                .bind(password_hash)
+                .bind(expires_at)
                 .bind(crate::auth::users::now_utc())
                 .execute(pool.get_ref())
                 .await?;
@@ -415,6 +427,35 @@ pub async fn dismiss_share(
 pub struct ShareForm {
     #[serde(default)]
     file: String,
+    /// Optional share password; stored as an Argon2id hash.
+    #[serde(default)]
+    password: String,
+    /// Optional expiry date (YYYY-MM-DD, end of that day UTC).
+    #[serde(default)]
+    expires: String,
+}
+
+/// Parse an optional share expiry date (`YYYY-MM-DD`) into the same
+/// RFC-3339 `Z` shape `now_utc()` produces (end of that day), so the
+/// lexicographic comparison in `share_expired` stays correct.
+fn parse_share_expiry(value: &str) -> Result<Option<String>, AppError> {
+    if value.trim().is_empty() {
+        return Ok(None);
+    }
+    let date = chrono::NaiveDate::parse_from_str(value.trim(), "%Y-%m-%d")
+        .map_err(|_| {
+            AppError::BadRequest(format!(
+                "invalid expiry date '{value}' (expected YYYY-MM-DD)"
+            ))
+        })?;
+    let dt = date
+        .and_hms_opt(23, 59, 59)
+        .ok_or_else(|| AppError::Internal("invalid expiry time".into()))?;
+    Ok(Some(
+        dt.and_utc()
+            .format("%Y-%m-%dT%H:%M:%SZ")
+            .to_string(),
+    ))
 }
 
 #[derive(serde::Deserialize)]

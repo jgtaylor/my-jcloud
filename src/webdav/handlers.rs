@@ -11,6 +11,18 @@ use crate::config::AppConfig;
 use crate::error::AppError;
 use crate::webdav::storage;
 
+/// Which user tree a WebDAV path resolves against.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum DavTree {
+    /// `<data>/users/<user>/files` — the synced file tree.
+    Files,
+    /// `<data>/users/<user>/uploads` — chunked-upload staging, a sibling of
+    /// the files tree (matches Nextcloud's UploadHome). Staging entries are
+    /// never indexed into `files_metadata` and never listed by file-tree
+    /// PROPFIND.
+    Staging,
+}
+
 /// `GET/PUT/... /remote.php/dav/files/{username}`
 pub async fn files_root(
     req: HttpRequest,
@@ -19,7 +31,16 @@ pub async fn files_root(
     config: web::Data<AppConfig>,
     username: web::Path<String>,
 ) -> HttpResponse {
-    dispatch(req, payload, pool, config, username.into_inner(), String::new()).await
+    dispatch(
+        req,
+        payload,
+        pool,
+        config,
+        username.into_inner(),
+        String::new(),
+        DavTree::Files,
+    )
+    .await
 }
 
 /// `/remote.php/dav/files/{username}/{path:.*}`
@@ -31,7 +52,7 @@ pub async fn files_path(
     path: web::Path<(String, String)>,
 ) -> HttpResponse {
     let (username, rel) = path.into_inner();
-    dispatch(req, payload, pool, config, username, rel).await
+    dispatch(req, payload, pool, config, username, rel, DavTree::Files).await
 }
 
 /// `/remote.php/dav/uploads/{username}` (staging root)
@@ -48,7 +69,8 @@ pub async fn uploads_root(
         pool,
         config,
         username.into_inner(),
-        "uploads".to_string(),
+        String::new(),
+        DavTree::Staging,
     )
     .await
 }
@@ -62,15 +84,7 @@ pub async fn uploads_id(
     path: web::Path<(String, String)>,
 ) -> HttpResponse {
     let (username, upload_id) = path.into_inner();
-    dispatch(
-        req,
-        payload,
-        pool,
-        config,
-        username,
-        format!("uploads/{upload_id}/"),
-    )
-    .await
+    dispatch(req, payload, pool, config, username, upload_id, DavTree::Staging).await
 }
 
 /// `/remote.php/dav/uploads/{username}/{upload_id}/{path:.*}`
@@ -82,14 +96,12 @@ pub async fn uploads_path(
     path: web::Path<(String, String, String)>,
 ) -> HttpResponse {
     let (username, upload_id, rest) = path.into_inner();
-    let rel = format!("uploads/{upload_id}/{}", rest.trim_matches('/'));
-    dispatch(req, payload, pool, config, username, rel).await
+    let rel = format!("{upload_id}/{}", rest.trim_matches('/'));
+    dispatch(req, payload, pool, config, username, rel, DavTree::Staging).await
 }
 
 /// Shared entry point: authenticate, authorize path ownership, and route
-/// by HTTP method. `rel_path` is relative to the user's
-/// `<data_dir>/users/<user>/` directory (empty for the files root,
-/// `uploads/...` for chunked upload staging).
+/// by HTTP method. `rel_path` is relative to the tree selected by `tree`.
 pub async fn dispatch(
     req: HttpRequest,
     payload: actix_web::web::Payload,
@@ -97,8 +109,18 @@ pub async fn dispatch(
     config: web::Data<AppConfig>,
     username: String,
     rel_path_raw: String,
+    tree: DavTree,
 ) -> HttpResponse {
-    let result = run(req, payload, pool.get_ref(), &config, &username, &rel_path_raw).await;
+    let result = run(
+        req,
+        payload,
+        pool.get_ref(),
+        &config,
+        &username,
+        &rel_path_raw,
+        tree,
+    )
+    .await;
     match result {
         Ok(response) => response,
         Err(err) => err.error_response(),
@@ -112,6 +134,7 @@ async fn run(
     config: &AppConfig,
     username: &str,
     rel_path_raw: &str,
+    tree: DavTree,
 ) -> Result<HttpResponse, AppError> {
     let headers = req.headers().clone();
     let user = authenticate_dav(&headers, pool, config).await?;
@@ -125,11 +148,14 @@ async fn run(
     let rel = storage::percent_decode(rel_path_raw)
         .trim_matches('/')
         .to_string();
-    let root = storage::user_root(config, username);
+    let root = match tree {
+        DavTree::Files => storage::user_root(config, username),
+        DavTree::Staging => storage::user_uploads_root(config, username),
+    };
     if !root.exists() {
         std::fs::create_dir_all(&root)?;
     }
-    let abs = storage::resolve_within_root(config, username, &rel)?;
+    let abs = storage::resolve_within(&root, &rel)?;
 
     let method = req.method().as_str();
     match method {
@@ -139,15 +165,19 @@ async fn run(
                 .and_then(|v| v.to_str().ok())
                 .unwrap_or("infinity")
                 .to_string();
-            propfind(pool, &user, username, &root, &abs, &rel, &depth).await
+            propfind(pool, &user, username, &root, &abs, &rel, &depth, tree).await
         }
         "GET" => serve(&abs, false).await,
         "HEAD" => serve(&abs, true).await,
-        "PUT" => put(payload, &headers, pool, config, &user, username, &root, &abs).await,
-        "MKCOL" => mkcol(pool, &user, &root, &abs).await,
-        "DELETE" => delete(pool, &user, &root, &abs, &rel).await,
-        "MOVE" => move_resource(req, pool, config, &user, &root, &abs, &rel).await,
-        "COPY" => copy_resource(req, pool, config, &user, &root, &abs, &rel).await,
+        "PUT" => {
+            put(payload, &headers, pool, config, &user, username, &root, &abs, tree).await
+        }
+        "MKCOL" => mkcol(pool, &user, &root, &abs, tree).await,
+        "DELETE" => delete(pool, config, &user, &root, &abs, &rel).await,
+        "MOVE" => {
+            move_resource(req, pool, config, &user, &abs, &rel, tree).await
+        }
+        "COPY" => copy_resource(req, pool, config, &user, &abs, &rel).await,
         "OPTIONS" => Ok(options()),
         _ => Err(AppError::NotFound(format!(
             "method {method} not supported on this server"
@@ -220,12 +250,14 @@ fn parse_oc_mtime(headers: &HeaderMap) -> Result<Option<SystemTime>, AppError> {
     ))
 }
 
-/// Build one `<d:response>` propstat block for an entry.
+/// Build one `<d:response>` propstat block for an entry. `prefix` is the
+/// user's DAV base path (files or uploads tree) that hrefs are relative to.
 async fn propstat(
     pool: &sqlx::SqlitePool,
     user: &UserRow,
     root: &Path,
     username: &str,
+    prefix: &str,
     abs: &Path,
 ) -> Result<String, AppError> {
     let rel = abs
@@ -234,9 +266,9 @@ async fn propstat(
         .to_string_lossy()
         .to_string();
     let href = if rel.is_empty() {
-        format!("/remote.php/dav/files/{username}/")
+        format!("{prefix}/")
     } else {
-        format!("/remote.php/dav/files/{username}/{}", xml_escape(&rel))
+        format!("{prefix}/{}", xml_escape(&rel))
     };
 
     let meta = std::fs::metadata(abs)?;
@@ -307,16 +339,22 @@ async fn propfind(
     abs: &Path,
     rel: &str,
     depth: &str,
+    tree: DavTree,
 ) -> Result<HttpResponse, AppError> {
     let depth_level: u32 = match depth {
         "0" => 0,
         _ => 1, // "1" and "infinity" both walk one level
     };
 
+    let dav_base = match tree {
+        DavTree::Files => format!("/remote.php/dav/files/{username}"),
+        DavTree::Staging => format!("/remote.php/dav/uploads/{username}"),
+    };
+
     let mut xml = String::from(
         "<?xml version=\"1.0\" encoding=\"utf-8\" ?>\n<d:multistatus xmlns:d=\"DAV:\" xmlns:oc=\"http://owncloud.org/ns\">\n",
     );
-    xml.push_str(&propstat(pool, user, root, username, abs).await?);
+    xml.push_str(&propstat(pool, user, root, username, &dav_base, abs).await?);
 
     if depth_level >= 1 {
         let meta = std::fs::metadata(abs)?;
@@ -327,7 +365,7 @@ async fn propfind(
                 .collect();
             children.sort();
             for child in children {
-                xml.push_str(&propstat(pool, user, root, username, &child).await?);
+                xml.push_str(&propstat(pool, user, root, username, &dav_base, &child).await?);
             }
         }
     }
@@ -348,11 +386,12 @@ async fn put(
     mut payload: actix_web::web::Payload,
     headers: &HeaderMap,
     pool: &sqlx::SqlitePool,
-    _config: &AppConfig,
+    config: &AppConfig,
     user: &UserRow,
-    _username: &str,
+    username: &str,
     root: &Path,
     abs: &Path,
+    tree: DavTree,
 ) -> Result<HttpResponse, AppError> {
     if abs.exists() && abs.is_dir() {
         return Err(AppError::Forbidden(format!(
@@ -360,6 +399,23 @@ async fn put(
             abs.display()
         )));
     }
+
+    // Chunked uploads carry the full file size in `OC-Total-Length`; reject
+    // up front when the whole upload cannot fit in the remaining quota. Real
+    // Nextcloud answers 507 Insufficient Storage for this (QuotaPlugin).
+    if user.quota_bytes >= 0 {
+        if let Some(raw) = headers.get("OC-Total-Length").and_then(|v| v.to_str().ok()) {
+            if let Ok(total) = raw.trim().parse::<i64>() {
+                if user.used_bytes + total > user.quota_bytes {
+                    return Err(AppError::InsufficientStorage(format!(
+                        "upload of {total} bytes exceeds quota (limit {} bytes)",
+                        user.quota_bytes
+                    )));
+                }
+            }
+        }
+    }
+
     let parent = abs
         .parent()
         .ok_or_else(|| AppError::NotFound("missing parent directory".to_string()))?;
@@ -383,7 +439,7 @@ async fn put(
         if user.quota_bytes >= 0 && user.used_bytes - old_size + written > user.quota_bytes {
             drop(file);
             let _ = std::fs::remove_file(abs);
-            return Err(AppError::Forbidden(format!(
+            return Err(AppError::InsufficientStorage(format!(
                 "quota exceeded (limit {} bytes)",
                 user.quota_bytes
             )));
@@ -400,8 +456,14 @@ async fn put(
         std::fs::set_times(abs, FileTimes::new().set_modified(st))?;
     }
 
-    storage::sync_entry(pool, &user.id, root, abs).await?;
-    storage::recompute_used_bytes(pool, &user.id, root).await?;
+    // Staging chunks live outside the files tree: never index them and never
+    // count them toward used_bytes (the OC-Total-Length pre-check above is
+    // what enforces quota for in-flight chunked uploads).
+    if tree == DavTree::Files {
+        storage::sync_entry(pool, &user.id, root, abs).await?;
+    }
+    storage::recompute_used_bytes(pool, &user.id, &storage::user_root(config, username))
+        .await?;
 
     let etag = storage::etag_of(abs).await?;
     let mut response = if existed {
@@ -421,6 +483,7 @@ async fn mkcol(
     user: &UserRow,
     root: &Path,
     abs: &Path,
+    tree: DavTree,
 ) -> Result<HttpResponse, AppError> {
     if abs.exists() {
         return Err(AppError::Forbidden(format!(
@@ -438,12 +501,17 @@ async fn mkcol(
         )));
     }
     std::fs::create_dir(abs)?;
-    storage::sync_entry(pool, &user.id, root, abs).await?;
+    // Staging dirs (created by the client's MKCOL-with-Destination that
+    // starts a chunked upload) are invisible to the files tree: never index.
+    if tree == DavTree::Files {
+        storage::sync_entry(pool, &user.id, root, abs).await?;
+    }
     Ok(HttpResponse::Created().finish())
 }
 
 async fn delete(
     pool: &sqlx::SqlitePool,
+    config: &AppConfig,
     user: &UserRow,
     root: &Path,
     abs: &Path,
@@ -470,7 +538,13 @@ async fn delete(
             }
         }
     }
-    storage::recompute_used_bytes(pool, &user.id, root).await?;
+    // Quota always reflects the files tree, even when deleting staging.
+    storage::recompute_used_bytes(
+        pool,
+        &user.id,
+        &storage::user_root(config, &user.username),
+    )
+    .await?;
     Ok(HttpResponse::NoContent().finish())
 }
 
@@ -514,9 +588,9 @@ async fn move_resource(
     pool: &sqlx::SqlitePool,
     config: &AppConfig,
     user: &UserRow,
-    root: &Path,
     abs: &Path,
     rel: &str,
+    tree: DavTree,
 ) -> Result<HttpResponse, AppError> {
     if rel.is_empty() {
         return Err(AppError::Forbidden("cannot move the files root".to_string()));
@@ -528,22 +602,52 @@ async fn move_resource(
         )));
     }
     let mtime = parse_oc_mtime(&req.headers())?;
-    let meta = std::fs::metadata(abs)
-        .map_err(|_| AppError::NotFound(abs.display().to_string()))?;
-    let is_dir = meta.is_dir();
 
-    let dest_abs = storage::resolve_within_root(config, &user.username, &dest_rel)?;
+    // NG chunked-upload completion (chunked v2): the client's final MOVE
+    // targets the synthesized `<staging>/<transid>/.file` node, which never
+    // exists on disk (real Nextcloud synthesizes it too, see UploadFolder).
+    // Treat it — and a MOVE of the staging directory itself — as the
+    // assembly trigger.
+    let virtual_file_node = tree == DavTree::Staging
+        && abs.file_name().and_then(|n| n.to_str()) == Some(".file");
+    let meta = if virtual_file_node {
+        None
+    } else {
+        Some(
+            std::fs::metadata(abs)
+                .map_err(|_| AppError::NotFound(abs.display().to_string()))?,
+        )
+    };
+    let is_dir = meta.map(|m| m.is_dir()).unwrap_or(false);
+
+    // The destination always lands in the files tree, so it resolves against
+    // the files root even when the source is staging; indexing and quota
+    // bookkeeping walk the files root too.
+    let files_root = storage::user_root(config, &user.username);
+    let dest_abs = storage::resolve_within(&files_root, &dest_rel)?;
     let dest_parent = dest_abs
         .parent()
         .ok_or_else(|| AppError::NotFound("missing destination parent".to_string()))?;
     std::fs::create_dir_all(dest_parent)?;
 
-    // Chunked-upload completion: an uploads/ staging directory is moved to
-    // its final destination by concatenating the numbered parts in order.
-    if rel.starts_with("uploads/") && is_dir {
-        let mut parts: Vec<PathBuf> = std::fs::read_dir(abs)?
+    if tree == DavTree::Staging && (virtual_file_node || is_dir) {
+        // Concatenate the numbered chunk siblings in order into the
+        // destination. Chunk names are zero-padded `00001`...`10000`; the
+        // client orders them alphabetically, numeric sort is equivalent.
+        let staging_dir: PathBuf = if virtual_file_node {
+            abs.parent()
+                .ok_or_else(|| AppError::NotFound("upload staging dir missing".into()))?
+                .to_path_buf()
+        } else {
+            abs.to_path_buf()
+        };
+        let entries = std::fs::read_dir(&staging_dir).map_err(|_| {
+            AppError::NotFound("upload staging directory not found".to_string())
+        })?;
+        let mut parts: Vec<PathBuf> = entries
             .filter_map(|e| e.ok())
             .map(|e| e.path())
+            .filter(|p| p.file_name().and_then(|n| n.to_str()) != Some(".file"))
             .collect();
         parts.sort_by(|a, b| {
             let an = a.file_name().unwrap_or_default().to_string_lossy().to_string();
@@ -555,7 +659,9 @@ async fn move_resource(
             }
         });
         if parts.is_empty() {
-            return Err(AppError::NotFound("empty upload".to_string()));
+            return Err(AppError::BadRequest(
+                "upload staging directory contains no chunks".to_string(),
+            ));
         }
         let mut dest_file = std::fs::File::create(&dest_abs)?;
         for part in parts {
@@ -563,21 +669,41 @@ async fn move_resource(
             std::io::copy(&mut part_file, &mut dest_file)?;
         }
         drop(dest_file);
-        std::fs::remove_dir_all(abs)?;
+        std::fs::remove_dir_all(&staging_dir)?;
 
         if let Some(st) = mtime {
             std::fs::set_times(&dest_abs, FileTimes::new().set_modified(st))?;
         }
-
-        storage::sync_entry(pool, &user.id, root, &dest_abs).await?;
+        storage::sync_entry(pool, &user.id, &files_root, &dest_abs).await?;
         if let Some(parent_rel) = Path::new(&dest_rel).parent() {
-            let parent_abs = root.join(parent_rel.to_string_lossy().to_string());
+            let parent_abs = files_root.join(parent_rel.to_string_lossy().to_string());
             if parent_abs.exists() {
-                storage::sync_entry(pool, &user.id, root, &parent_abs).await?;
+                storage::sync_entry(pool, &user.id, &files_root, &parent_abs).await?;
             }
         }
-        storage::recompute_used_bytes(pool, &user.id, root).await?;
-        return Ok(moved_response(mtime));
+        storage::recompute_used_bytes(pool, &user.id, &files_root).await?;
+
+        // The desktop client hard-requires an OC-FileID response header on
+        // the assembly MOVE ("Missing File ID from server",
+        // propagateuploadng.cpp slotMoveJobFinished); send it plus the new
+        // etag, and acknowledge X-OC-Mtime when one was applied.
+        let file_id: Option<i64> = sqlx::query_scalar(
+            "SELECT file_id FROM files_metadata WHERE user_id = ? AND rel_path = ?",
+        )
+        .bind(&user.id)
+        .bind(&dest_rel)
+        .fetch_optional(pool)
+        .await?;
+        let etag = storage::etag_of(&dest_abs).await?;
+        let mut response = HttpResponse::Created();
+        if let Some(id) = file_id {
+            response.insert_header(("OC-FileID", id.to_string()));
+        }
+        response.insert_header(("OC-ETag", etag));
+        if mtime.is_some() {
+            response.insert_header(("X-OC-MTime", "accepted"));
+        }
+        return Ok(response.finish());
     }
 
     if dest_abs.exists() {
@@ -596,16 +722,16 @@ async fn move_resource(
     }
 
     storage::remove_metadata(pool, &user.id, rel).await?;
-    storage::sync_entry(pool, &user.id, root, &dest_abs).await?;
+    storage::sync_entry(pool, &user.id, &files_root, &dest_abs).await?;
     if is_dir {
-        storage::sync_tree(pool, &user.id, root).await?;
+        storage::sync_tree(pool, &user.id, &files_root).await?;
     }
     if let Some(parent_rel) = Path::new(rel).parent() {
         let parent_rel = parent_rel.to_string_lossy().to_string();
         if !parent_rel.is_empty() {
-            let parent_abs = root.join(&parent_rel);
+            let parent_abs = files_root.join(&parent_rel);
             if parent_abs.exists() {
-                storage::sync_entry(pool, &user.id, root, &parent_abs).await?;
+                storage::sync_entry(pool, &user.id, &files_root, &parent_abs).await?;
             }
         }
     }
@@ -627,7 +753,6 @@ async fn copy_resource(
     pool: &sqlx::SqlitePool,
     config: &AppConfig,
     user: &UserRow,
-    root: &Path,
     abs: &Path,
     rel: &str,
 ) -> Result<HttpResponse, AppError> {
@@ -644,7 +769,8 @@ async fn copy_resource(
         .map_err(|_| AppError::NotFound(abs.display().to_string()))?;
     let is_dir = meta.is_dir();
 
-    let dest_abs = storage::resolve_within_root(config, &user.username, &dest_rel)?;
+    let files_root = storage::user_root(config, &user.username);
+    let dest_abs = storage::resolve_within(&files_root, &dest_rel)?;
     let dest_parent = dest_abs
         .parent()
         .ok_or_else(|| AppError::NotFound("missing destination parent".to_string()))?;
@@ -678,10 +804,11 @@ async fn copy_resource(
     }
     copy_tree(abs, &dest_abs)?;
 
-    storage::sync_entry(pool, &user.id, root, &dest_abs).await?;
+    storage::sync_entry(pool, &user.id, &files_root, &dest_abs).await?;
     if is_dir {
-        storage::sync_tree(pool, &user.id, root).await?;
+        storage::sync_tree(pool, &user.id, &files_root).await?;
     }
-    storage::recompute_used_bytes(pool, &user.id, root).await?;
+    // Quota always reflects the files tree, even for staging-tree copies.
+    storage::recompute_used_bytes(pool, &user.id, &files_root).await?;
     Ok(HttpResponse::Created().finish())
 }

@@ -12,6 +12,14 @@ pub fn user_root(config: &AppConfig, username: &str) -> PathBuf {
     config.server.data_dir.join("users").join(username).join("files")
 }
 
+/// Absolute path of a user's chunked-upload staging root
+/// (`<data>/users/<user>/uploads`) — a sibling of the files tree, matching
+/// Nextcloud's UploadHome layout. Staging lives outside the files tree so
+/// file-tree PROPFIND never lists it and clients never sync it back down.
+pub fn user_uploads_root(config: &AppConfig, username: &str) -> PathBuf {
+    config.server.data_dir.join("users").join(username).join("uploads")
+}
+
 /// Percent-decode a captured URL path segment (spaces, unicode, etc.).
 pub fn percent_decode(s: &str) -> String {
     let bytes = s.as_bytes();
@@ -34,20 +42,19 @@ pub fn percent_decode(s: &str) -> String {
     String::from_utf8(out).unwrap_or_else(|_| s.to_string())
 }
 
-/// Resolve a user-relative WebDAV path to an absolute path inside the
-/// user's files root, rejecting traversal outside the jail.
-pub fn resolve_within_root(config: &AppConfig, username: &str, rel_path: &str) -> Result<PathBuf, AppError> {
-    let root = user_root(config, username);
+/// Resolve a user-relative path to an absolute path inside the given tree
+/// root, rejecting traversal outside the jail.
+pub fn resolve_within(root: &Path, rel_path: &str) -> Result<PathBuf, AppError> {
     let rel = rel_path.trim_matches('/');
     let candidate = if rel.is_empty() {
-        root.clone()
+        root.to_path_buf()
     } else {
         root.join(rel)
     };
     let canonical = candidate
         .canonicalize()
         .unwrap_or_else(|_| candidate.clone());
-    let root_canonical = root.canonicalize().unwrap_or_else(|_| root.clone());
+    let root_canonical = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
     if !canonical.starts_with(&root_canonical) {
         return Err(AppError::NotFound(format!(
             "path '{}' escapes the user jail",

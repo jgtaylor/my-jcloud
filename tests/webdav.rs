@@ -325,8 +325,10 @@ async fn webdav_roundtrip() {
     std::fs::remove_dir_all(&data_dir).ok();
 }
 
-/// Chunked upload: PUT numbered parts to uploads/, then MOVE the staging
-/// directory to its final destination (concatenation).
+/// NG chunked upload (chunked v2), as the desktop client performs it for
+/// files > initialChunkSize: MKCOL-with-destination session, zero-padded
+/// chunk PUTs, PROPFIND on staging for resume, and the final assembly MOVE
+/// of the synthesized `.file` node, which must return an OC-FileID header.
 #[actix_web::test]
 async fn chunked_upload_assembly() {
     let data_dir = temp_data_dir("chunked");
@@ -337,23 +339,97 @@ async fn chunked_upload_assembly() {
 
     let half1 = b"AAAA".repeat(100);
     let half2 = b"BBBB".repeat(100);
+    let total = (half1.len() + half2.len()).to_string();
 
-    for (part, data) in [("0", &half1[..]), ("1", &half2[..])] {
-        let path = format!("/remote.php/dav/uploads/chunky/upload-1/{part}");
-        let (status, _) = http(server.addr, "PUT", &path, &auth_slice, data).await;
-        assert_eq!(status, 201, "PUT part {part}");
-    }
-
+    // 1. MKCOL the staging dir (client sends OC-Total-Length + Destination).
     let (status, _) = http(
         server.addr,
-        "MOVE",
+        "MKCOL",
         "/remote.php/dav/uploads/chunky/upload-1",
-        &[(auth.0.as_str(), auth.1.as_str()), ("Destination", "/remote.php/dav/files/chunky/big.bin")],
+        &[
+            (auth.0.as_str(), auth.1.as_str()),
+            ("OC-Total-Length", total.as_str()),
+            ("Destination", "/remote.php/dav/files/chunky/big.bin"),
+        ],
         b"",
     )
     .await;
-    assert_eq!(status, 201, "MOVE upload");
+    assert_eq!(status, 201, "MKCOL staging session");
 
+    // 2. PUT the chunks with NG zero-padded names.
+    for (part, offset, data) in [
+        ("00001", "0", &half1[..]),
+        ("00002", half1.len().to_string().as_str(), &half2[..]),
+    ] {
+        let path = format!("/remote.php/dav/uploads/chunky/upload-1/{part}");
+        let (status, _) = http(
+            server.addr,
+            "PUT",
+            &path,
+            &[
+                (auth.0.as_str(), auth.1.as_str()),
+                ("OC-Chunk-Offset", offset),
+                ("OC-Total-Length", total.as_str()),
+            ],
+            data,
+        )
+        .await;
+        assert_eq!(status, 201, "PUT part {part}");
+    }
+
+    // 3. Staging is invisible to the files tree (sibling directory).
+    let (status, body) = http(
+        server.addr,
+        "PROPFIND",
+        "/remote.php/dav/files/chunky",
+        &[("Depth", "1"), (auth.0.as_str(), auth.1.as_str())],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 207, "PROPFIND files root");
+    let xml = String::from_utf8_lossy(&body);
+    assert!(
+        !xml.contains("uploads"),
+        "staging must not appear in the files tree: {xml}"
+    );
+
+    // 3b. Resume listing: PROPFIND Depth:1 on the staging dir (what the
+    //     client's LsColJob sends) returns 207 with the chunk names.
+    let (status, body) = http(
+        server.addr,
+        "PROPFIND",
+        "/remote.php/dav/uploads/chunky/upload-1",
+        &[("Depth", "1"), (auth.0.as_str(), auth.1.as_str())],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 207, "staging PROPFIND (resume)");
+    let xml = String::from_utf8_lossy(&body);
+    assert!(xml.contains("00001") && xml.contains("00002"), "chunks listed: {xml}");
+    assert!(
+        xml.contains("/remote.php/dav/uploads/chunky/upload-1/00001"),
+        "staging hrefs stay under the uploads path: {xml}"
+    );
+
+    // 4. Final assembly MOVE of the virtual `.file` node -> 201 + OC-FileID.
+    let (status, headers, _) = http_with_headers(
+        server.addr,
+        "MOVE",
+        "/remote.php/dav/uploads/chunky/upload-1/.file",
+        &[
+            (auth.0.as_str(), auth.1.as_str()),
+            ("Destination", "/remote.php/dav/files/chunky/big.bin"),
+        ],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 201, "MOVE .file");
+    assert!(
+        headers.to_lowercase().contains("oc-fileid:"),
+        "OC-FileID response header required by the client: {headers}"
+    );
+
+    // 5. Assembled content, indexed metadata, correct quota accounting.
     let (status, body) = http(
         server.addr,
         "GET",
@@ -388,11 +464,21 @@ async fn chunked_upload_assembly() {
     .expect("count");
     assert_eq!(count, 1, "big.bin indexed");
 
+    // used_bytes counts the assembled file only (staging never counted)
+    let used: i64 = sqlx::query_scalar("SELECT used_bytes FROM users WHERE id = ?")
+        .bind(&user_id)
+        .fetch_one(&pool)
+        .await
+        .expect("used_bytes");
+    assert_eq!(used, expected.len() as i64, "quota reflects assembled file");
+
     server._handle.abort();
     std::fs::remove_dir_all(&data_dir).ok();
 }
 
-/// Quota enforcement: mid-write PUT over the limit is rejected.
+/// Quota enforcement: mid-write PUT over the limit is rejected with 507,
+/// and a chunked upload whose declared OC-Total-Length exceeds the quota is
+/// rejected up front (also 507, per real Nextcloud's QuotaPlugin).
 #[actix_web::test]
 async fn quota_enforced() {
     let data_dir = temp_data_dir("quota");
@@ -416,7 +502,7 @@ async fn quota_enforced() {
         b"this is definitely longer than ten bytes",
     )
     .await;
-    assert!(status == 403, "quota exceeded -> 403, got {status}");
+    assert!(status == 507, "quota exceeded -> 507, got {status}");
 
     // File not left behind
     let (status, _) = http(
@@ -428,6 +514,39 @@ async fn quota_enforced() {
     )
     .await;
     assert_eq!(status, 404, "partial file cleaned up");
+
+    // Chunked upload declaring more than the quota in OC-Total-Length -> 507
+    // before any bytes are written.
+    let (status, _) = http(
+        server.addr,
+        "PUT",
+        "/remote.php/dav/files/small/claim-big.txt",
+        &[(auth.0.as_str(), auth.1.as_str()), ("OC-Total-Length", "1000")],
+        b"tiny body",
+    )
+    .await;
+    assert_eq!(status, 507, "OC-Total-Length over quota -> 507");
+    let (status, _) = http(
+        server.addr,
+        "GET",
+        "/remote.php/dav/files/small/claim-big.txt",
+        &auth_slice,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 404, "oversized claim not written");
+
+    // A chunked upload that fits is accepted even though the chunks alone
+    // are small (OC-Total-Length governs the whole upload).
+    let (status, _) = http(
+        server.addr,
+        "PUT",
+        "/remote.php/dav/files/small/fits.txt",
+        &[(auth.0.as_str(), auth.1.as_str()), ("OC-Total-Length", "8")],
+        b"1234567",
+    )
+    .await;
+    assert_eq!(status, 201, "within-quota upload accepted");
 
     server._handle.abort();
     std::fs::remove_dir_all(&data_dir).ok();

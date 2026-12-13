@@ -7,8 +7,17 @@
     {% if expired %}
     <p class="text-sm text-red-600 mt-4">This share link has expired.</p>
     {% else %}
+    {% if needs_password %}
+    <form method="post" action="/s/{{ token }}/download" class="mt-4 flex justify-center gap-2">
+        <input type="password" name="password" placeholder="Password"
+               class="border rounded px-3 py-2 text-sm" />
+        <button type="submit" class="bg-gray-900 text-white px-4 py-2 rounded text-sm">Unlock</button>
+    </form>
+    <p class="text-xs text-gray-500 mt-3">This link is password protected.</p>
+    {% else %}
     <a href="/s/{{ token }}/download"
        class="inline-block mt-4 bg-gray-900 text-white px-6 py-2 rounded text-sm">Download</a>
+    {% endif %}
     <p class="text-xs text-gray-500 mt-3">{{ downloads_note }}</p>
     {% endif %}
 </div>

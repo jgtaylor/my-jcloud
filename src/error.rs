@@ -28,11 +28,17 @@ pub enum AppError {
     #[error("not found: {0}")]
     NotFound(String),
 
+    #[error("gone: {0}")]
+    Gone(String),
+
     #[error("conflict: {0}")]
     Conflict(String),
 
     #[error("bad request: {0}")]
     BadRequest(String),
+
+    #[error("insufficient storage: {0}")]
+    InsufficientStorage(String),
 
     #[error("internal error: {0}")]
     Internal(String),
@@ -48,8 +54,10 @@ impl ResponseError for AppError {
             AppError::Unauthorized(_) => StatusCode::UNAUTHORIZED,
             AppError::Forbidden(_) => StatusCode::FORBIDDEN,
             AppError::NotFound(_) => StatusCode::NOT_FOUND,
+            AppError::Gone(_) => StatusCode::GONE,
             AppError::Conflict(_) => StatusCode::CONFLICT,
             AppError::BadRequest(_) => StatusCode::BAD_REQUEST,
+            AppError::InsufficientStorage(_) => StatusCode::INSUFFICIENT_STORAGE,
         }
     }
 
@@ -63,8 +71,10 @@ impl ResponseError for AppError {
                 AppError::Unauthorized(_) => "unauthorized",
                 AppError::Forbidden(_) => "forbidden",
                 AppError::NotFound(_) => "not found",
+                AppError::Gone(_) => "gone",
                 AppError::Conflict(_) => "conflict",
                 AppError::BadRequest(_) => "bad request",
+                AppError::InsufficientStorage(_) => "insufficient storage",
                 AppError::Internal(_) => "internal server error",
             },
             "message": self.to_string(),

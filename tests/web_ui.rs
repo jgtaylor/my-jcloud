@@ -80,7 +80,7 @@ async fn spawn_server(data_dir: PathBuf) -> TestServer {
             .service(web::resource("/files/share").route(web::post().to(ui::files::create_share)))
             .service(web::resource("/files/share-dismiss").route(web::post().to(ui::files::dismiss_share)))
             .service(web::resource("/s/{token}").route(web::get().to(ui::share::show)))
-            .service(web::resource("/s/{token}/download").route(web::get().to(ui::share::download)))
+            .service(web::resource("/s/{token}/download").route(web::get().to(ui::share::download)).route(web::post().to(ui::share::download)))
             .service(web::resource("/settings").route(web::get().to(ui::settings::show)))
             .service(web::resource("/settings/app-password").route(web::post().to(ui::settings::create_app_password)))
             .service(web::resource("/settings/ssh-key").route(web::post().to(ui::settings::add_ssh_key)))
@@ -375,6 +375,180 @@ async fn admin_flow() {
             .await
             .expect("status");
     assert_eq!(status_row, "active");
+
+    server._handle.abort();
+    std::fs::remove_dir_all(&data_dir).ok();
+}
+/// Public shares with a password and/or an expiry date: both are persisted
+/// on creation and enforced on download (403 / 410).
+#[actix_web::test]
+async fn share_password_and_expiry() {
+    let data_dir = temp_data_dir("share-protect");
+    let server = spawn_server(data_dir.clone()).await;
+    let h = headers("sharer", "sharer@example.com");
+
+    // mkdir + upload a file to share.
+    let (status, _) = http(
+        server.addr,
+        "POST",
+        "/files/mkdir",
+        &h,
+        &form_body(&[("dir", ""), ("name", "Lockers")]),
+    )
+    .await;
+    assert_eq!(status, 200, "mkdir");
+
+    let boundary = "----jcloudtestboundary";
+    let mut multipart: Vec<u8> = Vec::new();
+    multipart.extend_from_slice(
+        format!("--{boundary}\r\nContent-Disposition: form-data; name=\"dir\"\r\n\r\nLockers\r\n").as_bytes(),
+    );
+    multipart.extend_from_slice(
+        format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"lock.txt\"\r\nContent-Type: text/plain\r\n\r\n"
+        )
+        .as_bytes(),
+    );
+    multipart.extend_from_slice(b"open sesame");
+    multipart.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+    let (status, _) = http(
+        server.addr,
+        "POST",
+        "/files/upload",
+        &[
+            ("Remote-User".to_string(), "sharer".to_string()),
+            (
+                "Content-Type".to_string(),
+                format!("multipart/form-data; boundary={boundary}"),
+            ),
+        ],
+        &multipart,
+    )
+    .await;
+    assert_eq!(status, 200, "upload");
+
+    // Share A: password-protected, no expiry.
+    let (status, _) = http(
+        server.addr,
+        "POST",
+        "/files/share",
+        &h,
+        &form_body(&[("file", "Lockers/lock.txt"), ("password", "s3cret")]),
+    )
+    .await;
+    assert_eq!(status, 200, "password share created");
+
+    // Share B: expiry only (date in the past).
+    let (status, _) = http(
+        server.addr,
+        "POST",
+        "/files/share",
+        &h,
+        &form_body(&[("file", "Lockers/lock.txt"), ("expires", "2020-01-01")]),
+    )
+    .await;
+    assert_eq!(status, 200, "expiry share created");
+
+    let pool = db::init_pool(&server.data_dir).await.expect("pool");
+    let rows: Vec<(String, Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT token, password_hash, expires_at FROM public_shares ORDER BY rowid",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("share rows");
+    assert_eq!(rows.len(), 2, "two shares");
+    let (token_a, hash_a, exp_a) = &rows[0];
+    let (token_b, hash_b, exp_b) = &rows[1];
+    assert!(hash_a.is_some(), "share A password_hash persisted");
+    assert!(exp_a.is_none(), "share A has no expiry");
+    assert!(hash_b.is_none(), "share B has no password");
+    assert!(
+        exp_b.as_deref().unwrap_or("").starts_with("2020-01-01T23:59:59Z"),
+        "share B expiry stored end-of-day UTC: {exp_b:?}"
+    );
+
+    // Landing page for the password share shows the unlock form.
+    let (status, body) = http(
+        server.addr,
+        "GET",
+        &format!("/s/{token_a}"),
+        &[] as &[(&str, &str)],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200, "password share page");
+    assert!(
+        String::from_utf8_lossy(&body).contains("password"),
+        "landing page prompts for password"
+    );
+
+    // Download without password -> 403; wrong password -> 403.
+    let (status, _) = http(
+        server.addr,
+        "GET",
+        &format!("/s/{token_a}/download"),
+        &[] as &[(&str, &str)],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 403, "password required -> 403");
+    let (status, _) = http(
+        server.addr,
+        "GET",
+        &format!("/s/{token_a}/download?password=wrong"),
+        &[] as &[(&str, &str)],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 403, "wrong password -> 403");
+
+    // Correct password via query parameter -> 200 + content.
+    let (status, body) = http(
+        server.addr,
+        "GET",
+        &format!("/s/{token_a}/download?password=s3cret"),
+        &[] as &[(&str, &str)],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200, "correct password -> 200");
+    assert_eq!(body, b"open sesame", "shared content");
+
+    // Correct password via POST form (the landing-page flow) -> 200.
+    let (status, body) = http(
+        server.addr,
+        "POST",
+        &format!("/s/{token_a}/download"),
+        &h,
+        &form_body(&[("password", "s3cret")]),
+    )
+    .await;
+    assert_eq!(status, 200, "POST form password -> 200");
+    assert_eq!(body, b"open sesame", "shared content via POST");
+
+    // Expired share: landing page says so, download is 410 Gone.
+    let (status, body) = http(
+        server.addr,
+        "GET",
+        &format!("/s/{token_b}"),
+        &[] as &[(&str, &str)],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200, "expired share page");
+    assert!(
+        String::from_utf8_lossy(&body).contains("expired"),
+        "landing page marks expiry"
+    );
+    let (status, _) = http(
+        server.addr,
+        "GET",
+        &format!("/s/{token_b}/download"),
+        &[] as &[(&str, &str)],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 410, "expired share download -> 410");
 
     server._handle.abort();
     std::fs::remove_dir_all(&data_dir).ok();

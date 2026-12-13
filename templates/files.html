@@ -23,11 +23,18 @@
             <a href="/files/download?file={{ entry.href }}" class="text-blue-700 hover:underline">{{ entry.name }}</a>
             {% endif %}
             <span class="ml-auto text-gray-500 w-24 text-right">{{ entry.size_display }}</span>
-            <button
-                hx-select="body" hx-post="/files/share"
-                hx-vals='{"file": "{{ entry.href }}"}'
-                hx-swap="outerHTML"
-                class="w-16 text-gray-500 hover:text-blue-700">Share</button>
+            <details class="inline-block align-middle">
+                <summary class="w-16 text-gray-500 hover:text-blue-700 cursor-pointer">Share</summary>
+                <form hx-select="body" hx-post="/files/share" hx-swap="outerHTML"
+                      class="mt-2 flex flex-wrap gap-2 items-center justify-end">
+                    <input type="hidden" name="file" value="{{ entry.href }}">
+                    <input type="password" name="password" placeholder="Password (optional)"
+                           class="border rounded px-2 py-1 text-sm">
+                    <input type="date" name="expires" title="Expiry date (optional)"
+                           class="border rounded px-2 py-1 text-sm">
+                    <button type="submit" class="bg-gray-900 text-white px-3 py-1 rounded text-sm">Create link</button>
+                </form>
+            </details>
             <button
                 hx-select="body" hx-post="/files/delete"
                 hx-vals='{"dir": "{{ dir }}", "name": "{{ entry.name }}"}'

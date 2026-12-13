@@ -135,7 +135,8 @@ async fn run() -> anyhow::Result<()> {
             )
             .service(
                 web::resource("/s/{token}/download")
-                    .route(web::get().to(ui::share::download)),
+                    .route(web::get().to(ui::share::download))
+                    .route(web::post().to(ui::share::download)),
             )
             .service(
                 web::resource("/settings")

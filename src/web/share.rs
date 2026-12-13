@@ -1,6 +1,7 @@
-use actix_web::{HttpResponse, ResponseError, web};
+use actix_web::{HttpRequest, HttpResponse, ResponseError, web};
 use askama::Template;
 
+use crate::auth::app_passwords;
 use crate::config::AppConfig;
 use crate::error::AppError;
 use crate::web::{render, size_display};
@@ -17,6 +18,7 @@ struct ShareTemplate {
     file_size_display: String,
     owner: String,
     expired: bool,
+    needs_password: bool,
     downloads_note: String,
 }
 
@@ -27,6 +29,34 @@ fn share_expired(expires_at: &Option<String>) -> bool {
     }
 }
 
+/// Extract the share password from the request: a `?password=` query
+/// parameter (URL-decoded) or a form-encoded POST body.
+fn share_password_from(req: &HttpRequest, body: &[u8]) -> Option<String> {
+    if let Some(query) = req.uri().query() {
+        for pair in query.split('&') {
+            if let Some((key, value)) = pair.split_once('=') {
+                if key.eq_ignore_ascii_case("password") && !value.is_empty() {
+                    return Some(storage::percent_decode(value));
+                }
+            }
+        }
+    }
+    if req.method() == actix_web::http::Method::POST && !body.is_empty() {
+        if let Ok(form) = serde_urlencoded::from_bytes::<SharePasswordForm>(body) {
+            if !form.password.is_empty() {
+                return Some(form.password);
+            }
+        }
+    }
+    None
+}
+
+#[derive(serde::Deserialize)]
+struct SharePasswordForm {
+    #[serde(default)]
+    password: String,
+}
+
 /// `GET /s/{token}` — public share landing page.
 pub async fn show(
     pool: web::Data<sqlx::SqlitePool>,
@@ -34,12 +64,16 @@ pub async fn show(
     token: web::Path<String>,
 ) -> HttpResponse {
     let token = token.into_inner();
-    let result: Result<(String, String, i64, Option<String>, i64), AppError> = async {
+    let result: Result<
+        (String, String, i64, Option<String>, i64, Option<String>),
+        AppError,
+    > = async {
         let row = sqlx::query_as::<
             _,
-            (String, String, i64, Option<String>, i64),
+            (String, String, i64, Option<String>, i64, Option<String>),
         >(
-            "SELECT u.username, fm.rel_path, fm.size_bytes, ps.expires_at, ps.download_count \
+            "SELECT u.username, fm.rel_path, fm.size_bytes, ps.expires_at, \
+             ps.download_count, ps.password_hash \
              FROM public_shares ps \
              JOIN users u ON u.id = ps.user_id \
              JOIN files_metadata fm ON fm.file_id = ps.file_id \
@@ -53,7 +87,7 @@ pub async fn show(
     }
     .await;
     match result {
-        Ok((owner, rel_path, size_bytes, expires_at, downloads)) => {
+        Ok((owner, rel_path, size_bytes, expires_at, downloads, password_hash)) => {
             let file_name = rel_path
                 .rsplit('/')
                 .next()
@@ -69,6 +103,7 @@ pub async fn show(
                 file_size_display: size_display(size_bytes),
                 owner,
                 expired,
+                needs_password: password_hash.is_some() && !expired,
                 downloads_note: if downloads == 1 {
                     "1 download so far".to_string()
                 } else {
@@ -80,16 +115,22 @@ pub async fn show(
     }
 }
 
-/// `GET /s/{token}/download` — stream the shared file.
+/// `GET|POST /s/{token}/download` — stream the shared file.
+///
+/// Enforces share expiry (410 Gone) and password protection (403) that the
+/// landing page collects; the password arrives as a `?password=` query
+/// parameter or a form-encoded POST body.
 pub async fn download(
+    req: HttpRequest,
     pool: web::Data<sqlx::SqlitePool>,
     _config: web::Data<AppConfig>,
     token: web::Path<String>,
+    body: web::Bytes,
 ) -> HttpResponse {
     let token = token.into_inner();
-    let result: Result<(String, String), AppError> = async {
-        let row = sqlx::query_as::<_, (String, String)>(
-            "SELECT u.username, fm.rel_path \
+    let result: Result<(String, String, Option<String>, Option<String>), AppError> = async {
+        let row = sqlx::query_as::<_, (String, String, Option<String>, Option<String>)>(
+            "SELECT u.username, fm.rel_path, ps.password_hash, ps.expires_at \
              FROM public_shares ps \
              JOIN users u ON u.id = ps.user_id \
              JOIN files_metadata fm ON fm.file_id = ps.file_id \
@@ -102,10 +143,25 @@ pub async fn download(
         Ok(row)
     }
     .await;
-    let (owner, rel_path) = match result {
+    let (owner, rel_path, password_hash, expires_at) = match result {
         Ok(row) => row,
         Err(err) => return err.error_response(),
     };
+
+    // Expired shares are gone, matching Nextcloud semantics.
+    if share_expired(&expires_at) {
+        return AppError::Gone("this share link has expired".to_string()).error_response();
+    }
+
+    // Password-protected shares require the password.
+    if let Some(hash) = password_hash {
+        let ok = share_password_from(&req, &body)
+            .is_some_and(|plain| app_passwords::verify_app_password(&plain, &hash));
+        if !ok {
+            return AppError::Forbidden("this share is password protected".to_string())
+                .error_response();
+        }
+    }
 
     let abs = storage::user_root(&_config, &owner).join(&rel_path);
     let meta = match std::fs::metadata(&abs) {
