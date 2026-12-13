@@ -1,9 +1,29 @@
-example.com {
-    # 1. Nextcloud Well-Known Service Discovery Redirects
+# Caddyfile for my-jcloud behind Caddy + Authelia (podman compose stack).
+#
+# Two hostnames are used (Authelia's recommended subdomain pattern, so the
+# login portal and the app never compete for the same paths):
+#
+#   {$JCLOUD_DOMAIN}      - cloud storage web UI + Nextcloud client endpoints
+#   {$JCLOUD_AUTH_DOMAIN} - Authelia login portal
+#
+# Set the domains via the compose file's environment (JCLOUD_DOMAIN /
+# JCLOUD_AUTH_DOMAIN) or hard-code them below.
+#
+# Unauthenticated browser users hitting the app domain are redirected to the
+# Authelia portal; after login the portal sets a session cookie on the shared
+# parent domain and forward-auth lets subsequent requests through with
+# Remote-User / Remote-Groups / Remote-Email / Remote-Name headers, which
+# my-jcloud trusts (auth.proxy_mode = true).
+
+{$JCLOUD_DOMAIN:cloud.example.com} {
+    # Nextcloud service-discovery redirects (desktop clients follow these).
     redir /.well-known/carddav /remote.php/dav 301
     redir /.well-known/caldav /remote.php/dav 301
 
-    # 2. Nextcloud Client Endpoints (Bypass Authelia ForwardAuth; authenticated via App Passwords / Login Flow v2)
+    # Nextcloud Desktop/Mobile client endpoints. These authenticate with
+    # per-device app passwords (Login Flow v2) instead of the SSO session,
+    # so they bypass Authelia. Client-supplied Remote-* headers are stripped
+    # so they cannot be spoofed past the header extractor.
     @nextcloud_client {
         path /status.php
         path /remote.php/*
@@ -15,7 +35,6 @@ example.com {
 
     handle @nextcloud_client {
         reverse_proxy my-jcloud:8080 {
-            # Strip spoofed proxy headers on direct client routes
             header_up -Remote-User
             header_up -Remote-Groups
             header_up -Remote-Email
@@ -23,7 +42,7 @@ example.com {
         }
     }
 
-    # 3. Web UI, Login Flow Browser Grant Page, & Admin Suite (Protected by Authelia SSO)
+    # Web UI, admin suite, and the browser side of Login Flow v2 approval.
     handle {
         forward_auth authelia:9091 {
             uri /api/authz/forward-auth
@@ -33,3 +52,7 @@ example.com {
     }
 }
 
+# Authelia login portal (own vhost; no forward-auth here).
+{$JCLOUD_AUTH_DOMAIN:auth.cloud.example.com} {
+    reverse_proxy authelia:9091
+}

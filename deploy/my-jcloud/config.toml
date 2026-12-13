@@ -1,0 +1,33 @@
+# my-jcloud configuration for the compose stack.
+#
+# This file is OPTIONAL — the binary falls back to built-in defaults and
+# MYJCLOUD_* environment variables override everything. It is mounted here
+# so a real deployment can pin values (external URL, quotas) without
+# editing the image.
+#
+# All values below match the defaults; edit as needed.
+
+[server]
+bind_address = "0.0.0.0"
+port = 8080
+external_url = "https://cloud.example.com"
+data_dir = "/data"
+
+[auth]
+# Trust Remote-User / Remote-Groups / Remote-Email headers from
+# Caddy + Authelia forward-auth (only reachable on the SSO-protected vhost;
+# client routes strip them — see deploy/Caddyfile).
+proxy_mode = true
+auto_create_users = true
+default_quota_gb = 25
+admin_group = "jcloud-admins"
+
+[ssh_rsync]
+enabled = true
+bind_address = "0.0.0.0"
+port = 2222
+# Persistent Ed25519 host key (auto-generated on first start if missing).
+host_key_path = "/data/ssh_host_ed25519_key"
+
+[retention]
+default_archive_days = 90

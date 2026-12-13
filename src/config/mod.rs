@@ -139,7 +139,17 @@ impl AppConfig {
         };
 
         if let Some(path) = candidate {
-            figment = figment.merge(Toml::file(&path));
+            if path.is_file() {
+                figment = figment.merge(Toml::file(&path));
+            } else if config_path.is_some() {
+                // An explicitly requested config file that does not exist is
+                // a user error worth reporting; the implicit /config fallback
+                // above is allowed to be missing.
+                return Err(anyhow::Error::msg(format!(
+                    "config file not found: {}",
+                    path.display()
+                )));
+            }
         }
 
         // Environment overrides with `__` as the nesting separator:

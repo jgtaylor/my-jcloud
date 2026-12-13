@@ -1,0 +1,90 @@
+# Podman Compose stack for my-jcloud.
+#
+#   cd deploy
+#   podman compose up -d          # build + start
+#   podman compose logs -f        # watch logs
+#   podman compose down           # stop (data volumes persist)
+#
+# Services:
+#   my-jcloud  - the storage server itself (built from ../Containerfile)
+#   authelia   - SSO / 2FA portal protecting the web UI
+#   caddy      - reverse proxy, automatic TLS, serves both hostnames
+#
+# Networking: one compose network; service names resolve via DNS
+# (my-jcloud:8080, authelia:9091) as referenced in Caddyfile.
+#
+# Ports published on the host:
+#   80/443/tcp    - HTTPS site (Caddy)
+#   2222/tcp      - rsync-over-SSH (straight to my-jcloud; Caddy is HTTP-only)
+#
+# NOTE (rootless podman): binding ports < 1024 requires
+#   sudo sysctl net.ipv4.ip_unprivileged_port_start=0
+# or run the stack rootful. Alternatively change the Caddy published ports
+# below to 8080/8443 and front them with your own proxy.
+#
+# BEFORE FIRST START:
+#   1. Edit authelia/config/users_database.yml  (admin password hash;
+#      generate with: cargo run --example hash_password -- 'your password')
+#   2. Edit authelia/config/config.yml          (secrets, your domains)
+#   3. Set JCLOUD_DOMAIN / JCLOUD_AUTH_DOMAIN below to your real hostnames
+#      and point DNS at this host.
+
+name: jcloud
+
+services:
+  my-jcloud:
+    build:
+      context: ..
+      dockerfile: Containerfile
+    container_name: my-jcloud
+    restart: unless-stopped
+    environment:
+      # Data lives in the named volume below; these defaults match the
+      # Containerfile and can be left alone.
+      MYJCLOUD_SERVER__DATA_DIR: /data
+    volumes:
+      - jcloud_data:/data
+      - ./my-jcloud/config.toml:/config/config.toml:ro,Z
+    ports:
+      # rsync-over-SSH: clients connect directly (Caddy does not proxy TCP).
+      - "2222:2222"
+    networks:
+      - jcloud
+
+  authelia:
+    image: ghcr.io/authelia/authelia:4.39.28
+    container_name: authelia
+    restart: unless-stopped
+    volumes:
+      - ./authelia/config:/config:Z
+      - authelia_data:/data
+    networks:
+      - jcloud
+
+  caddy:
+    image: docker.io/library/caddy:2-alpine
+    container_name: caddy
+    restart: unless-stopped
+    environment:
+      # Change these to your real domains before the first start.
+      JCLOUD_DOMAIN: cloud.example.com
+      JCLOUD_AUTH_DOMAIN: auth.cloud.example.com
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro,Z
+      - caddy_data:/data
+      - caddy_config:/config
+    ports:
+      - "80:80"
+      - "443:443"
+    networks:
+      - jcloud
+
+volumes:
+  jcloud_data:
+  authelia_data:
+  caddy_data:
+  caddy_config:
+
+networks:
+  jcloud:
+    driver: bridge

@@ -1,36 +1,42 @@
 # syntax=docker/dockerfile:1
 
 # --- Stage 1: Build Rust Binary ---
-FROM docker.io/library/rust:1.99-slim-trixie AS builder
+FROM docker.io/library/rust:1.99-slim-bookworm AS builder
 
 WORKDIR /app
 
-# Install build dependencies for OpenSSL/SQLite if needed
+# Install build dependencies for the C parts of the dependency tree
+# (ring/sqlite/zstd via cc, OpenSSL for TLS-free native builds).
 RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential \
     pkg-config \
     libssl-dev \
     && rm -rf /var/lib/apt/lists/*
 
-# Cache dependency compilation
+# Cache dependency compilation (stub sources; real sources land below).
+# The crate has both a lib and a bin target, so both must be stubbed.
 COPY Cargo.toml Cargo.lock ./
-RUN mkdir -p src templates static migrations && \
+RUN mkdir -p src templates migrations && \
     echo "fn main() {}" > src/main.rs && \
-    cargo build --release && \
+    touch src/lib.rs && \
+    cargo build --release --locked && \
     rm -rf src
 
-# Copy actual source, embedded templates, static assets, and SQLite migrations
+# Copy actual source, embedded templates, and SQLite migrations
 COPY src ./src
 COPY templates ./templates
-COPY static ./static
 COPY migrations ./migrations
 
-# Touch main.rs so Cargo rebuilds the application crate
-RUN touch src/main.rs && cargo build --release
+# Rebuild the application crate. `COPY` preserves source mtimes, which can
+# be older than the cached dependency build, so touch every .rs file to
+# force cargo to treat them as changed.
+RUN find src -name '*.rs' -exec touch {} + && cargo build --release --locked
 
 # --- Stage 2: Minimal Runtime Image ---
-FROM docker.io/library/debian:trixie-slim
+FROM docker.io/library/debian:bookworm-slim
 
-# Install rsync (required for ssh_rsync subprocess), ca-certificates, and zstd/sqlite3 CLI utilities
+# Install rsync (required for the ssh_rsync `rsync --server` subprocess),
+# ca-certificates, and the sqlite3/zstd CLI utilities for administration.
 RUN apt-get update && apt-get install -y --no-install-recommends \
     rsync \
     ca-certificates \
@@ -55,6 +61,9 @@ ENV MYJCLOUD_SERVER__DATA_DIR=/data
 
 EXPOSE 8080 2222
 
+# /config/config.toml is optional: the binary auto-detects it when mounted
+# (see docs/CONFIG_AND_PODMAN.md), falls back to built-in defaults otherwise,
+# and MYJCLOUD_* env vars override everything. Pass `--config <path>` as a
+# command argument to use a non-default location.
 ENTRYPOINT ["/usr/local/bin/my-jcloud"]
-CMD ["--config", "/config/config.toml"]
 

@@ -1,3 +1,9 @@
+# Standalone reference copy of the Authelia access-control rules.
+#
+# NOTE: these rules are embedded (with the domain placeholders replaced by
+# cloud.example.com) in authelia/config/configuration.yml, which is what the
+# compose stack actually loads. Keep the two in sync if you edit either.
+#
 access_control:
   rules:
     # Admin Management Suite requires membership in the jcloud-admins group
@@ -10,4 +16,3 @@ access_control:
     # Main Web UI and Login Flow v2 Browser Approval Page
     - domain: "example.com"
       policy: "two_factor"
-

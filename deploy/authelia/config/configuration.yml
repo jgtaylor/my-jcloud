@@ -1,0 +1,80 @@
+---
+###############################################################################
+##          Authelia configuration for my-jcloud (v4.39.28)                  ##
+##                                                                           ##
+##  Mounted at /config/configuration.yml (the container default).            ##
+##                                                                           ##
+##  BEFORE FIRST START:                                                      ##
+##    - Replace every value marked REPLACE-ME with a random string           ##
+##      (e.g. `openssl rand -hex 32`).                                       ##
+##    - Replace example.com / cloud.example.com / auth.cloud.example.com     ##
+##      with your real domains (they must match deploy/Caddyfile).           ##
+###############################################################################
+
+theme: light
+
+log:
+  level: info
+
+# TOTP for two-factor (the access-control rules below require it).
+totp:
+  issuer: my-jcloud
+
+webauthn:
+  display_name: my-jcloud
+
+identity_validation:
+  reset_password:
+    jwt_secret: 'REPLACE-ME-openssl-rand-hex-32'
+
+authentication_backend:
+  file:
+    path: /config/users_database.yml
+    watch: false
+
+password_policy:
+  standard:
+    enabled: true
+    min_length: 10
+
+session:
+  # Only used by Redis, but the schema requires a value either way.
+  secret: 'REPLACE-ME-openssl-rand-hex-32'
+  cookies:
+    # The parent domain shared by the app and the Authelia portal.
+    - domain: example.com
+      authelia_url: https://auth.cloud.example.com
+      default_redirection_url: https://cloud.example.com
+
+# Local SQLite storage for sessions/2FA state. Keep the database in the
+# persistent authelia_data volume by pointing at /data.
+storage:
+  local:
+    path: /data/db.sqlite3
+  encryption_key: 'REPLACE-ME-minimum-20-random-chars'
+
+# Notifications are written to this file (view it with
+# `podman exec authelia cat /config/notification.txt`). Swap for SMTP in
+# production if you want emailed one-time codes.
+notifier:
+  filesystem:
+    filename: /config/notification.txt
+
+access_control:
+  default_policy: deny
+  rules:
+    # Admin management suite: 2FA *and* membership of jcloud-admins.
+    - domain: cloud.example.com
+      resources:
+        - '^/admin(/.*)?$'
+      subject: 'group:jcloud-admins'
+      policy: two_factor
+
+    # Everything else on the app domain (web UI, settings, share pages,
+    # the browser side of Login Flow v2): any authenticated user, 2FA.
+    #
+    # Nextcloud client endpoints (/remote.php, /ocs, /status.php,
+    # /index.php/login/v2) never reach these rules: Caddy routes them
+    # around forward-auth (they use app passwords instead).
+    - domain: cloud.example.com
+      policy: two_factor

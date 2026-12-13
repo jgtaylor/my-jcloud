@@ -53,3 +53,55 @@ default_archive_days = 90
   - `8080/tcp` (HTTP/WebDAV for Caddy reverse proxy)
   - `2222/tcp` (Rsync-over-SSH)
 
+The image starts with built-in defaults when no config file is mounted;
+`MYJCLOUD_*` environment variables override everything (the `Containerfile`
+sets the sensible defaults for the container layout).
+
+## 4. Full Stack: Caddy + Authelia (`deploy/`)
+
+A complete reverse-proxy deployment lives in `deploy/`:
+
+| File | Purpose |
+| --- | --- |
+| `deploy/compose.yml` | `my-jcloud` + `authelia` + `caddy` podman compose stack. |
+| `deploy/Caddyfile` | App domain: SSO-protected web UI (`forward_auth`), Nextcloud client endpoints bypass it; separate vhost for the Authelia portal. |
+| `deploy/authelia/config/configuration.yml` | Authelia server config (sessions, storage, ACL rules incl. the `jcloud-admins` gate on `/admin`). |
+| `deploy/authelia/config/users_database.yml` | Authelia users with Argon2id password hashes. |
+| `deploy/my-jcloud/config.toml` | Optional app config (matches built-in defaults). |
+| `deploy/README.md` | Quickstart + traffic-flow explanation. |
+
+Quickstart:
+
+```sh
+# set your domains in deploy/compose.yml (JCLOUD_DOMAIN / JCLOUD_AUTH_DOMAIN)
+# generate secrets: openssl rand -hex 32  (paste into configuration.yml)
+# hash the admin password: cargo run --example hash_password -- 'password'
+cd deploy && podman compose up -d --build
+```
+
+### Rootless Podman & bind mounts
+
+Rootless podman maps the invoking host user to uid `0` inside the container
+and the remaining container uids to the subuid range (see `/etc/subuid`).
+The image runs as uid `1000` (`jcloud`), so a host directory owned by your
+user, bind-mounted at `/data`, appears as `root:root` inside the container
+and the `jcloud` process cannot write to it. Use:
+
+- **named volumes** (what `compose.yml` uses) — podman manages ownership; or
+- chown the host directory to the mapped uid (with the default
+  `100000:65536` subuid range, container uid `1000` ↔ host uid `100999`):
+  `sudo chown 100999:100999 /path/to/data`
+
+### Publishing ports 80/443 rootlessly
+
+Binding privileged ports requires
+`sudo sysctl net.ipv4.ip_unprivileged_port_start=0` (or run the stack
+rootful). Alternatively republish Caddy on `8080:80`/`8443:443` behind an
+existing proxy.
+
+### rsync-over-SSH
+
+Port `2222` is published straight from the `my-jcloud` container (Caddy is
+HTTP-only). Clients connect with `ssh -p 2222 <user>@host` using keys
+registered in the web UI; see `docs/SSH_RSYNC_SPEC.md`.
+
