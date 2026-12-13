@@ -97,7 +97,8 @@ async fn login_flow_v2_end_to_end() {
     let poll_token = start["poll"]["token"].as_str().expect("poll token").to_string();
     assert!(login_url.contains("loginToken="), "login url: {login_url}");
 
-    // 2. Poll before browser approval -> pending payload.
+    // 2. Poll before browser approval -> real Nextcloud semantics: 404 with
+    //    an empty body (client retries on the status code).
     let (status, body) = http_request(
         addr,
         "POST",
@@ -106,9 +107,8 @@ async fn login_flow_v2_end_to_end() {
         &format!(r#"{{"token":"{poll_token}"}}"#),
     )
     .await;
-    assert_eq!(status, 200, "pending poll: {body}");
-    let pending: serde_json::Value = serde_json::from_str(&body).expect("pending json");
-    assert!(pending["poll"]["token"].is_string(), "pending poll payload: {pending}");
+    assert_eq!(status, 404, "pending poll: {body}");
+    assert!(body.trim().is_empty(), "pending poll body must be empty: {body}");
 
     // 3. Browser approval with simulated Authelia headers.
     let token_param = login_url

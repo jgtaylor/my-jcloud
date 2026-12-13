@@ -113,6 +113,10 @@ async fn spawn_server(data_dir: PathBuf) -> TestServer {
             .service(
                 web::resource("/ocs/v2.php/cloud/user")
                     .route(web::get().to(my_jcloud::api::ocs::ocs_user)),
+            )
+            .service(
+                web::resource("/ocs/v1.php/cloud/user")
+                    .route(web::get().to(my_jcloud::api::ocs::ocs_user)),
             );
         app
     })
@@ -453,19 +457,24 @@ async fn auth_and_ocs() {
     .await;
     assert_eq!(status, 403, "other user's path -> 403");
 
-    // Capabilities (v1 and v2)
-    for path in [
-        "/ocs/v1.php/cloud/capabilities",
-        "/ocs/v2.php/cloud/capabilities",
+    // Capabilities (v1 and v2): desktop gates on `<statuscode>100</statuscode>`
+    // for v1 and parses `ocs.data.capabilities` from either format.
+    for (path, statuscode) in [
+        ("/ocs/v1.php/cloud/capabilities", 100),
+        ("/ocs/v2.php/cloud/capabilities", 200),
     ] {
         let (status, body) = http(server.addr, "GET", path, &[] as &[(&str, &str)], b"").await;
         assert_eq!(status, 200, "capabilities {path}");
         let xml = String::from_utf8_lossy(&body);
+        assert!(xml.contains(&format!("<statuscode>{statuscode}</statuscode>")), "statuscode {statuscode} in {path}: {xml}");
         assert!(xml.contains("<bigfilechunking>true</bigfilechunking>"), "bigfilechunking in {path}");
         assert!(xml.contains("remote.php/dav"), "webdav-root in {path}");
+        assert!(xml.contains("<chunking>1.0</chunking>"), "dav.chunking in {path}");
+        assert!(xml.contains("<undelete>false</undelete>"), "honest undelete=false in {path}");
     }
 
-    // User endpoint
+    // User endpoint (v2): single (not double-nested) <data>, both the
+    // camelCase `displayname` and the hyphenated `display-name` keys.
     let (status, body) = http(
         server.addr,
         "GET",
@@ -478,6 +487,54 @@ async fn auth_and_ocs() {
     let xml = String::from_utf8_lossy(&body);
     assert!(xml.contains("<id>ocsuser</id>"), "user id in {xml}");
     assert!(xml.contains("<quota>"), "quota block in {xml}");
+    assert_eq!(xml.matches("<data>").count(), 1, "single <data> element in {xml}");
+    assert!(xml.contains("<displayname>"), "displayname key in {xml}");
+    assert!(xml.contains("<display-name>"), "display-name key in {xml}");
+
+    // User endpoint (v1): route exists and carries statuscode 100.
+    let (status, body) = http(
+        server.addr,
+        "GET",
+        "/ocs/v1.php/cloud/user",
+        &auth_slice,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200, "ocs user v1");
+    let xml = String::from_utf8_lossy(&body);
+    assert!(xml.contains("<statuscode>100</statuscode>"), "v1 statuscode in {xml}");
+    assert!(xml.contains("<id>ocsuser</id>"), "v1 user id in {xml}");
+
+    // `?format=json` on capabilities: desktop's JsonApiJob parses this shape.
+    let (status, body) = http(
+        server.addr,
+        "GET",
+        "/ocs/v2.php/cloud/capabilities?format=json",
+        &[] as &[(&str, &str)],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200, "capabilities json");
+    let json: serde_json::Value = serde_json::from_str(&String::from_utf8_lossy(&body)).expect("capabilities json body");
+    assert_eq!(json["ocs"]["meta"]["statuscode"], 200);
+    assert_eq!(json["ocs"]["data"]["capabilities"]["dav"]["chunking"], "1.0");
+    assert_eq!(json["ocs"]["data"]["capabilities"]["files"]["undelete"], false);
+    assert_eq!(json["ocs"]["data"]["capabilities"]["core"]["webdav-root"], "remote.php/dav");
+
+    // `?format=json` on v1 user: statuscode 100 inside the envelope.
+    let (status, body) = http(
+        server.addr,
+        "GET",
+        "/ocs/v1.php/cloud/user?format=json",
+        &auth_slice,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200, "ocs user json");
+    let json: serde_json::Value = serde_json::from_str(&String::from_utf8_lossy(&body)).expect("user json body");
+    assert_eq!(json["ocs"]["meta"]["statuscode"], 100);
+    assert_eq!(json["ocs"]["data"]["id"], "ocsuser");
+    assert!(json["ocs"]["data"]["display-name"].is_string());
 
     server._handle.abort();
     std::fs::remove_dir_all(&data_dir).ok();

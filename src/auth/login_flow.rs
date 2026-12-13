@@ -228,15 +228,12 @@ pub async fn login_v2_poll(
     };
 
     let Some(plain) = session.generated_app_password else {
-        // Browser approval still pending: client keeps polling.
-        let base = config.server.external_url.trim_end_matches('/');
-        return Ok(HttpResponse::Ok().json(json!({
-            "poll": {
-                "token": session.poll_token,
-                "relocate": format!("{base}/index.php/login/v2/poll"),
-                "interval": 5,
-            },
-        })));
+        // Browser approval still pending. Real Nextcloud answers with 404 and
+        // an empty body until the flow is approved; clients poll on the
+        // status code. Returning 200 with a pending JSON payload makes the
+        // Android app deserialise a null `server` field and raise a spurious
+        // error alert, so mirror the 404 semantics here.
+        return Ok(HttpResponse::NotFound().body(""));
     };
 
     let Some(username) = session.username else {

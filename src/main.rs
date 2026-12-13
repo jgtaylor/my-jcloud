@@ -91,6 +91,11 @@ async fn run() -> anyhow::Result<()> {
                 web::resource("/ocs/v2.php/cloud/user")
                     .route(web::get().to(api::ocs::ocs_user)),
             )
+            .service(
+                // The desktop client only ever calls the v1 user endpoint.
+                web::resource("/ocs/v1.php/cloud/user")
+                    .route(web::get().to(api::ocs::ocs_user)),
+            )
             // Web UI (HTMX + askama)
             .service(
                 web::resource("/")

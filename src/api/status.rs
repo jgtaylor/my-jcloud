@@ -33,6 +33,7 @@ pub async fn status_php() -> impl Responder {
         "versionstring": "30.0.0",
         "edition": "",
         "productname": "my-jcloud",
+        "extendedSupport": false,
     });
     HttpResponse::Ok()
         .content_type("application/json")

@@ -95,6 +95,7 @@ async fn discovery_endpoints_over_tempdir_database() {
             "versionstring": "30.0.0",
             "edition": "",
             "productname": "my-jcloud",
+            "extendedSupport": false,
         })
     );
 
