@@ -175,19 +175,25 @@ degrades a core feature; the rest fix documented-but-unwired behavior.
 ### M11. Fix misleading `files.undelete=true` advertisement
 - `ocs.rs:46` advertises undelete with no trashbin implemented. Advertise
   `false` now (or implement trashbin — see D1 — and keep `true`).
+- Superseded by D1 (trashbin implemented): `true` is now honest and kept.
 
 ---
 
 ## Deferred (valuable, not required for basic sync)
 
 ### Protocol / compatibility hardening
-- **D1. Trashbin + restore** — NC DELETE moves to a 30-day-retention
-  trashbin (restore via Web UI or `/remote.php/dav/trashbin/...`); ours is
-  a hard delete. Desktop client does not require it (remote delete ⇒
-  local delete). Implement before re-advertising `undelete=true`.
-- **D2. `If-Match`/`If` → 412** — client sends `If-Match` on non-NEW PUTs;
-  412 maps to SoftError (conflict) client-side. We silently
-  last-write-win. Concurrent-edit correctness.
+- **D1. Trashbin + restore** — **DONE** (dev `9fbe170`+). NC DELETE moves to
+  a retention trashbin; ours is now a soft delete: `DELETE` relocates the
+  entry to `<trashbin>/<id>`, indexes it out, and its bytes keep counting
+  toward quota. Lazy purge after `retention.trashbin_retention_days`
+  (default 30). DAV API: `PROPFIND`/`DELETE` on
+  `/remote.php/dav/trashbin/<user>` (list/empty), `GET`/`PUT`/`DELETE` on
+  `.../<entry-id>` (download / restore-to-original-path, 409 if occupied /
+  permanent delete). `files.undelete=true` is now honest. Restore via the
+  Web UI is a deferred follow-up (DAV-only for now).
+- **D2. `If-Match`/`If` → 412** — **DONE** (dev `e6ec15d`). Non-NEW PUTs and
+  MOVEs honor `If`/`If-Match` (stateless entity-tag-list forms) → 412;
+  GET/HEAD `If-None-Match` → 304. Concurrent-edit correctness.
 - **D3. Quota → 507 InsufficientStorage** — we return 403
   (`handlers.rs:341-348`). Client treats 507 and 403 alike (NormalError),
   so functionally minor, but 507 is the documented code; add an
@@ -200,13 +206,15 @@ degrades a core feature; the rest fix documented-but-unwired behavior.
   because desktop picks Login Flow v2 via the `serverVersion >= 16` gate
   (our hardcoded "30" keeps it there). Proxies/scripts/future clients key
   off the challenge; cheap to add on the `Unauthorized` path.
-- **D6. OCS hardening** — enforce `OCS-APIRequest: true` (412 otherwise),
-  ETag/304 on capabilities, remove the stray `OCS-ApiRequest` *response*
-  header, consider configurable `status.php` version (hardcoded
-  `30.0.0.1` will age; the version feeds client feature gates).
+- **D6. OCS hardening** — **DONE** (dev `c1c6755`). `OCS-APIRequest: true`
+  enforced at the OCS choke point (412 otherwise); capabilities ETag/304;
+  stray `OCS-ApiRequest` response header removed; `server.version`
+  config field (default `30.0.0.1`) feeds `status.php`/capabilities.
 - **D7. Range/Content-Range + `Accept-Ranges` on GET/OPTIONS** —
-  interrupted downloads restart from scratch today (client tolerates);
-  needed for resumable downloads (rclone etc.).
+  **DONE** (dev `9fbe170`). Single byte ranges: 206 + `Content-Range`
+  (closed/open-ended/suffix forms), 416 + `bytes */<total>` for
+  unsatisfiable ranges, `Accept-Ranges: bytes` on DAV GET/HEAD/OPTIONS and
+  web-UI/share downloads. Resumable downloads (rclone etc.).
 - **D8. Upload staging cleanup** — NC has a 72 h TTL + background
   cleanup job; orphaned partial uploads accumulate forever once NG (M5)
   lands.

@@ -160,7 +160,7 @@ pub async fn capabilities(req: HttpRequest, config: web::Data<AppConfig>) -> Htt
          <files>\n  \
           <bigfilechunking>true</bigfilechunking>\n  \
           <unlimited_quota>{unlimited}</unlimited_quota>\n  \
-          <undelete>false</undelete>\n \
+          <undelete>true</undelete>\n \
          </files>\n \
          <dav>\n  \
           <chunking>1.0</chunking>\n \
@@ -187,7 +187,7 @@ pub async fn capabilities(req: HttpRequest, config: web::Data<AppConfig>) -> Htt
             "files": {
                 "bigfilechunking": true,
                 "unlimited_quota": unlimited,
-                "undelete": false,
+                "undelete": true,
             },
             "dav": { "chunking": "1.0" },
             "passwords": { "recovery_methods": ["email"] },

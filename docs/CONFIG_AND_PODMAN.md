@@ -39,6 +39,9 @@ host_key_path = "/data/ssh_host_ed25519_key"
 
 [retention]
 default_archive_days = 90
+# Days a soft-deleted entry stays in the trashbin before it is purged
+# (lazy purge on trashbin access; trashbin bytes count toward quota).
+trashbin_retention_days = 30
 ```
 
 ### Equivalent Environment Variables
