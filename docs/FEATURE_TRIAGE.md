@@ -1,0 +1,318 @@
+# Feature Triage: my-jcloud vs. Nextcloud Core
+
+Date: 2026-12-13 · Tree: `94da672` (phases 1–6 complete) · Status: audit only, no code changes yet.
+
+This document triages the gap between **my-jcloud as implemented** and the
+**real Nextcloud wire protocol** as exercised by the official clients. It
+synthesizes three parallel read-only audits:
+
+1. **Discovery & Auth** — `status.php`, OCS envelope/capabilities/user,
+   Login Flow v2.
+2. **WebDAV & Chunked Uploads** — PROPFIND property set, upload paths (V1
+   and NG/"chunked v2"), Sabre error semantics.
+3. **Cloud Storage Features** — shares, file drop, trashbin, versioning,
+   quota, lifecycle management vs. `docs/` promises and the DB schema.
+
+Primary triage criteria, in order:
+
+- **Does the official Nextcloud desktop/mobile client need it to sync?**
+- Does AGENTS.md / `docs/` promise it?
+- Is it cheap and low-risk?
+
+Client sources consulted (master unless tagged): `nextcloud/desktop`
+(35.1.0-alpha; min supported server 20.0.0), `nextcloud/server`,
+`nextcloud/android` (+ `android-library`, `NextcloudKit` for iOS),
+`sabre-io/dav`. Items not confirmed from primary sources are marked
+**UNVERIFIED**.
+
+---
+
+## Executive summary
+
+The plumbing is fundamentally sound: routes, auth (Login Flow v2 → app
+password → Basic auth verified end-to-end), PUT/MKCOL/MOVE/DELETE status
+codes, ETags, quota storage, OCS user endpoint, WAL+FK pragmas, rsync
+re-indexing, and the deploy stack all work.
+
+However, **out of the box the official desktop client fails at three
+independent discovery gates** and large-file uploads are broken:
+
+| Gate | Our behavior | Required behavior |
+| --- | --- | --- |
+| PROPFIND status | `200 OK` | **`207 Multi-Status`** (client parses only 207) |
+| `oc:id` property | never emitted (we emit `oc:fileid`, which the client does *not* map to `fileId`) | non-empty `oc:id` on every entry (hard gate: missing → "not accessible on the server") |
+| `oc:permissions` letters | files `RDWVN`, dirs `RDNVWM` | files `RGDNVW`, dirs `RGDNVCK` (no `G` → deletes/ignores remote files; no `C`/`K` → every new upload IGNORED) |
+
+Plus the OCS layer: desktop requests `format=json` (we return XML only),
+gates capabilities on `<statuscode>100</statuscode>` for v1 (we send 200),
+and calls `/ocs/v1.php/cloud/user` (route missing). And uploads: we never
+advertise `dav.chunking`, and the NG staging implementation is ~4 steps off
+the wire protocol the client actually speaks.
+
+Everything below is small, well-scoped work localized to
+`src/webdav/handlers.rs`, `src/api/ocs.rs`, `src/api/status.rs`,
+`src/auth/login_flow.rs`, and uploads-path resolution.
+
+---
+
+## MVP-now (blocking, or a broken promise)
+
+Ordered by impact. "Blocks" = official desktop client fails or silently
+degrades a core feature; the rest fix documented-but-unwired behavior.
+
+### M1. PROPFIND must return `207 Multi-Status`
+- `src/webdav/handlers.rs:301` returns `200 OK`.
+- Client parses a PROPFIND response **only if HTTP 207** (`LsColJob`,
+  `RequestEtagJob`, `PropfindJob` — `networkjobs.cpp:99,548,808,1061`).
+  Any other status → discovery retry/fail. **Sync cannot start.**
+- Fix: return `207` (keep `application/xml; charset=utf-8`, which is
+  already correct).
+
+### M2. Emit `oc:id` in every PROPFIND propstat
+- We emit `oc:fileid` (numeric cache id, `handlers.rs:230-242`); the
+  client maps the **`{owncloud.org/ns}id`** property to `RemoteInfo.fileId`
+  and *hard-fails* any entry whose `fileId` is empty (`discovery.cpp`
+  missing-data gate: `size == -1 || remotePerm.isNull() || etag.isEmpty() ||
+  fileId.isEmpty()` → `CSYNC_INSTRUCTION_ERROR`).
+- Fix: emit `<oc:id>` with a stable non-empty string per entry (reuse
+  `files_metadata.file_id`; synthesize for the root). Keep `oc:fileid`
+  (harmless; real NC emits it too).
+
+### M3. Fix permission letters
+- `handlers.rs:228`: files `"RDWVN"`, dirs `"RDNVWM"`.
+- Real NC (`DavUtil::getDavPermissions`): files `RGDNVW`, dirs `RGDNVCK`
+  (+ optional `S`/`R`/`M` for shares/mounts).
+- Without `G`: existing remote files are removed/ignored. Without `C`/`K`:
+  every new local upload into an existing remote dir is **IGNORED**
+  ("not allowed to add files/subfolders"). Spurious `M` on dirs triggers
+  the external-storage confirmation prompt.
+- Fix: `RGDNVW` / `RGDNVCK`; drop `M` unless a real mount exists.
+
+### M4. OCS envelope + capabilities (desktop receives *nothing* today)
+- `src/api/ocs.rs:8-24`: every response passes `statuscode 200`; v1 should
+  carry **`100`** (desktop's account wizard applies capabilities only when
+  `statusCode == 100`, `accountwizardcontroller.cpp:1242-1246`).
+- `?format=json` is ignored; desktop's `JsonApiJob` always appends
+  `format=json` and parses the body as JSON (`networkjobs.cpp:1107-1162`)
+  → XML body fails to parse even after the statuscode fix. Android does
+  the same (`GetCapabilitiesRemoteOperation.java:42-48`).
+- Fix: v1 `<statuscode>100</statuscode>`, v2 keeps HTTP-status semantics;
+  honor `format=json` (emit `{"ocs":{"meta":{...},"data":{...}}}`).
+- Content gaps (non-blocking, do with this change): add
+  `<dav><chunking>1.0</chunking></dav>` (see M5) and fix the misleading
+  `files.undelete=true` while no trashbin exists (M8).
+
+### M5. Chunked uploads: advertise `dav.chunking` and fix NG staging
+- We advertise no `dav` section → `chunkingNg()` false → client uses V1
+  for files > 100 MiB (`owncloudpropagator.cpp:410-422`). Our server
+  returns an `ETag` on every part (client marks the upload "finished"
+  after part 1, `propagateuploadv1.cpp:253-254`) and never assembles
+  parts → part files litter the tree and sync back → re-upload loop.
+- The NG path our server implements is 4 steps off-spec:
+  1. Staging resolves **inside the files root** (`storage.rs:11-13` +
+     `handlers.rs:35-85`); real NC keeps staging at `<data>/<uid>/uploads`,
+     a *sibling* of the files tree, invisible to discovery
+     (`UploadHome.php:107-124`). `src/auth/users.rs:38-41` already
+     provisions the correct sibling dir — resolve `uploads/*` against
+     `<data>/users/<user>/` instead.
+  2. Client `MKCOL`s `<uploads>/<transid>` with a `Destination` header;
+     our MKCOL 404s when the parent doesn't exist (`handlers.rs:381-386`)
+     and ignores `Destination`.
+  3. Client's final MOVE targets **`<staging>/.file`**; we only assemble
+     when the MOVE source is the staging *directory* (`handlers.rs:489`)
+     → 404. (Synthesize/accept `.file` as the assembly trigger; the
+     numeric-sort concat at `:494-510` is reusable.)
+  4. Client requires an **`OC-FileID` response header** on the assembly
+     MOVE ("Missing File ID from server", `propagateuploadng.cpp:497-530`);
+     we send none. Accept 201/204.
+- Chunk names are zero-padded `00001`…`10000` with `OC-Chunk-Offset`;
+  client resumes by PROPFIND on the staging dir (needs M1 anyway).
+- Also handle `OC-Total-Length` for quota (reject > quota with 507 before
+  accepting chunks — real NC `ChunkingV2Plugin`).
+
+### M6. `/ocs/v1.php/cloud/user` route + payload fixes
+- Desktop calls **v1 only** (`userinfo.cpp:92`, `account.cpp:726`); we
+  register v2 only (`src/main.rs:90-93`) → every call 404s → missing
+  display name in the client UI (account still syncs).
+- `ocs.rs:59-90` also: double `<data>` nesting (strict `ocs.data.*`
+  parsers miss it) and emits `<displayName>` (camelCase) while desktop
+  reads `display-name` (`userinfo.cpp:117`).
+- Fix: register the v1 route (same handler), unwrap the double `<data>`,
+  emit `<displayname>` and `<display-name>` (plus existing `id`, `email`,
+  quota keys; `-1` free = unlimited already matches NC).
+
+### M7. Honor `X-OC-Mtime` (+ echo `X-OC-MTime: accepted`)
+- Client sends `X-OC-Mtime` on every upload (`propagateupload.cpp:812`);
+  we ignore it → every synced file's mtime becomes upload time → client
+  may see the server copy as "newer" on the next reconcile (download-back
+  churn). V1 also warns without the response header
+  (`propagateuploadv1.cpp:342-345`).
+- Fix: parse the header on PUT/MOVE, set file mtime, echo acceptance.
+
+### M8. Public link shares: wire up the dead columns
+- `public_shares.password_hash` / `expires_at` exist
+  (`migrations/0001_init.sql:79-80`) but `create_share`
+  (`src/web/files.rs:370`) writes neither and `download()`
+  (`src/web/share.rs:84-139`) checks neither; expiry only decorates the
+  landing page. The UI/templates promise password-protected links.
+- Fix: write both columns on create; enforce password + expiry in
+  `download()` (403/410 semantics), not just the landing page.
+
+### M9. Login Flow v2 poll: `404` + empty body while pending
+- We return `200` + a pending JSON payload; real NC returns **404 empty**
+  until approval, one-shot 200 `{server, loginName, appPassword}` after.
+- Desktop and iOS tolerate our shape (they retry), but **Android NPEs on
+  the null `server` field of our pending payload** → spurious error alert
+  on every poll before approval (`LoginFlowV2.kt` ~120-137).
+- Fix: 404 empty while pending; keep one-shot 200 on approval.
+
+### M10. `status.php`: add `extendedSupport`
+- One field missing vs. real NC (`status.php` master emits `installed`,
+  `maintenance`, `needsDbUpgrade`, `version`, `versionstring`, `edition`,
+  `productname`, `extendedSupport`). No client found to read it
+  (**UNVERIFIED** none do) — trivial parity fix; do it while here.
+
+### M11. Fix misleading `files.undelete=true` advertisement
+- `ocs.rs:46` advertises undelete with no trashbin implemented. Advertise
+  `false` now (or implement trashbin — see D1 — and keep `true`).
+
+---
+
+## Deferred (valuable, not required for basic sync)
+
+### Protocol / compatibility hardening
+- **D1. Trashbin + restore** — NC DELETE moves to a 30-day-retention
+  trashbin (restore via Web UI or `/remote.php/dav/trashbin/...`); ours is
+  a hard delete. Desktop client does not require it (remote delete ⇒
+  local delete). Implement before re-advertising `undelete=true`.
+- **D2. `If-Match`/`If` → 412** — client sends `If-Match` on non-NEW PUTs;
+  412 maps to SoftError (conflict) client-side. We silently
+  last-write-win. Concurrent-edit correctness.
+- **D3. Quota → 507 InsufficientStorage** — we return 403
+  (`handlers.rs:341-348`). Client treats 507 and 403 alike (NormalError),
+  so functionally minor, but 507 is the documented code; add an
+  `InsufficientStorage` error variant when touching this path. (The
+  chunked-upload `OC-Total-Length` pre-check is in M5.)
+- **D4. Sabre error-code alignment** — PUT-on-dir 403→409, MKCOL-exists
+  403→405, MKCOL-parent-missing 404→409, MOVE/COPY dest-parent 409/415
+  (we auto-create). Client doesn't branch on these; low impact.
+- **D5. `WWW-Authenticate: Basic realm="…"` on 401s** — currently masked
+  because desktop picks Login Flow v2 via the `serverVersion >= 16` gate
+  (our hardcoded "30" keeps it there). Proxies/scripts/future clients key
+  off the challenge; cheap to add on the `Unauthorized` path.
+- **D6. OCS hardening** — enforce `OCS-APIRequest: true` (412 otherwise),
+  ETag/304 on capabilities, remove the stray `OCS-ApiRequest` *response*
+  header, consider configurable `status.php` version (hardcoded
+  `30.0.0.1` will age; the version feeds client feature gates).
+- **D7. Range/Content-Range + `Accept-Ranges` on GET/OPTIONS** —
+  interrupted downloads restart from scratch today (client tolerates);
+  needed for resumable downloads (rclone etc.).
+- **D8. Upload staging cleanup** — NC has a 72 h TTL + background
+  cleanup job; orphaned partial uploads accumulate forever once NG (M5)
+  lands.
+- **D9. ETag granularity** — sha256(mtime|size) at 1 s granularity misses
+  same-second same-size rewrites; consider a change counter or ctime.
+- **D10. `Depth: infinity` recursion** — we collapse to one level
+  (`handlers.rs:274-277`); fine for the desktop client (lists per-dir with
+  `Depth: 1`), needed for recursive-walking third-party tools. **UNVERIFIED**
+  against specific tool versions.
+- **D11. Login Flow parity niceties** — TTL 900 s→1200 s, tokens
+  64→128 chars, path-style `/login/v2/flow/<token>` URL. All invisible to
+  current clients; do only for byte-level parity.
+- **D12. More OCS user fields** — `groups`, `language`, `timezone`,
+  `additional_mail`, quota `quota` percentage key.
+- **D13. `oc:checksums`, `oc:quota-*` PROPFIND properties** — client
+  tolerates absence; transmission checksum verification would use the
+  former.
+- **D14. `Overwrite` header on MOVE/COPY** — our always-overwrite MOVE can
+  silently clobber where NC returns 412 (`Overwrite: F` + existing dest).
+  Low-probability sync edge, **UNVERIFIED** impact.
+- **D15. Housekeeping** — remove unused deps (`dav-server`,
+  `actix-files`, `quick-xml`, `rust-embed` — zero `use` in `src/`),
+  align AGENTS.md tech stack with reality; create the missing
+  `docs/API_SPEC.md` (referenced by AGENTS.md workflow; the audit
+  findings above are its seed content).
+
+### Product features (server-side, no client dependency)
+- **D16. File versioning** — retention patterns (e.g. 30 daily), 50 %-of-
+  free-space cap; no `versions` table today.
+- **D17. File Drop (upload-only public links)** — the shares table has no
+  upload flag; a Web-UI workflow feature.
+- **D18. Favorites (`oc:favorite` + PROPPATCH)** — UI-only; no PROPPATCH
+  in dispatch today.
+- **D19. External storage mounts** (SMB/SFTP/WebDAV) — no mounts table;
+  client syncs whatever the server exposes, so purely additive.
+- **D20. Activity feed** — extend the underused `lifecycle_audit_log`
+  (`migrations:100`; only ONBOARD rows are written today).
+- **D21. File locking (LOCK/UNLOCK + `d:lockdiscovery`)** — advisory only;
+  client resolves conflicts itself and never probes locks while
+  `files.locking` is unadvertised. (**UNVERIFIED:** desktop still reads
+  the capability; origin in current server master not found.)
+- **D22. Server-side encryption at rest** — plaintext on disk today.
+- **D23. Complete the offboarding lifecycle** — archiving works (real
+  `tar`+`zstd` streaming to `<data>/archives/<user>-<stamp>.tar.zst`,
+  sha256 stored in `user_archives`) but diverges from
+  `docs/MANAGEMENT_AND_LIFECYCLE.md`: no `offboarding → archived → purged`
+  state machine (one-shot `offboarded` status), no wipe-after-archive, no
+  purge path (`retain_until` never written,
+  `RetentionConfig.default_archive_days` never read), no checksum manifest
+  file, no audit rows for offboard/reindex.
+- **D24. SSH/rsync spec alignment** — argv parsing / `--safe-links` /
+  quota pre-check per `docs/SSH_RSYNC_SPEC.md:40-47` (currently
+  prefix-match + `sh -c`); `app_passwords.last_used_at` never updated.
+- **D25. `app_passwords.last_used_at`** hygiene (key-rotation UX).
+
+---
+
+## Out of Scope
+
+- **Federated cloud shares** — single-server product; no federation
+  endpoints in scope.
+- **End-to-end encryption** — optional client feature; needs a keys API;
+  deferred indefinitely (plaintext files).
+- **Direct links `/f/{id}`** — token-based `/s/<token>` shares already
+  cover the use case.
+- **Desktop VFS / block-access (Windows Cloud Files)** — purely
+  client-side; no server work beyond M5/D3 fixes.
+- **`/login/v2/end`** — does not exist in Nextcloud core (verified by grep
+  of `ClientFlowLoginV2Controller` + dev manual: init, poll, browser
+  login page only). Do not invent it.
+- **Browser approval landing URL shape** — query-param token vs.
+  NC's cookie-bound session path is invisible to clients (which only open
+  the returned `login` string). Minor security note: query tokens land in
+  browser history/referer; acceptable for a self-hosted MVP.
+- **Notes / contacts / calendar** — excluded per brief.
+- **Directory-zip GET, `oc:downloadURL`/`dDC`, share attributes,
+  `nc:is-encrypted` E2EE properties, PROPFIND REPORT/search** — not
+  exercised by sync.
+- **App-password format parity** (ours: 5×5 dash-joined uppercase vs.
+  NC's 72-char mixed case) — clients treat it as opaque; the dash-joined
+  form is legacy-OC style and fine.
+
+---
+
+## Verification plan before declaring MVP done
+
+1. **Live desktop-client sync session** against a staging instance
+   (items M1–M7 are source-verified; client behavior on our *fixed*
+   server has not been observed end-to-end).
+2. Confirm Android completes Login Flow without the spurious alert after
+   M9.
+3. **UNVERIFIED items** carried from the audits: whether any client reads
+   `status.php extendedSupport`; Android's hard-failure semantics when
+   capabilities parsing fails; real consumers of `webdav-root`
+   (`remote.php/dav` vs NC default `remote.php/webdav` — desktop hardcodes
+   paths, so our divergence is inert); origin of `files.locking` in
+   current server master; 424 FailedDependency (historical ownCloud
+   semantics; no client branch found); live captures were against
+   NC 35.0.4.3 — master-source claims may differ per deployment.
+
+## Source references
+
+- Login Flow v2: https://docs.nextcloud.com/server/stable/developer_manual/client_apis/LoginFlow/index.html
+- WebDAV basic ops & properties: https://docs.nextcloud.com/server/stable/developer_manual/client_apis/WebDAV/basic.html
+- Chunked uploads: https://docs.nextcloud.com/server/stable/developer_manual/client_apis/WebDAV/chunking.html
+- Trashbin: https://docs.nextcloud.com/server/stable/developer_manual/client_apis/WebDAV/trashbin.html · user manual "Deleted file management"
+- Versioning: https://docs.nextcloud.com/server/stable/admin_manual/configuration_files/file_versioning.html
+- Sharing: https://docs.nextcloud.com/server/stable/user_manual/en/files/sharing.html · File Drop: https://nextcloud.com/file-drop/
+- Client/server sources: `nextcloud/desktop`, `nextcloud/server`, `nextcloud/android`, `sabre-io/dav` (GitHub master; specific file:line citations in the audit reports).
