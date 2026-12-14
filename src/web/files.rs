@@ -483,6 +483,11 @@ pub async fn upload(
     let result: Result<(Vec<String>, String), AppError> = async {
         let mut dir = String::new();
         let mut saved: Vec<String> = Vec::new();
+        let mut saved_paths: Vec<PathBuf> = Vec::new();
+        // Browsers cannot put per-file metadata in a multipart body except as
+        // extra fields, so the template sends one `mtime` (epoch seconds,
+        // `File.lastModified`) per file; pair them with written files by order.
+        let mut mtimes: Vec<String> = Vec::new();
         let mut target_dir: Option<PathBuf> = None;
         while let Some(field) = multipart.next().await {
             let mut field = field.map_err(|e| AppError::BadRequest(e.to_string()))?;
@@ -502,6 +507,9 @@ pub async fn upload(
                     dir = String::from_utf8_lossy(&buf).trim_matches('/').to_string();
                     target_dir = Some(resolve_dir(&root, &dir)?);
                 }
+                Some("mtime") => {
+                    mtimes.push(String::from_utf8_lossy(&buf).trim().to_string());
+                }
                 Some("file") => {
                     let target_dir = target_dir
                         .as_ref()
@@ -516,14 +524,36 @@ pub async fn upload(
                     if file_name.is_empty() {
                         continue;
                     }
-                    std::fs::write(target_dir.join(&file_name), &buf)?;
+                    let path = target_dir.join(&file_name);
+                    std::fs::write(&path, &buf)?;
                     saved.push(file_name);
+                    saved_paths.push(path);
                 }
                 _ => {}
             }
         }
         if saved.is_empty() {
             return Err(AppError::BadRequest("no file received".to_string()));
+        }
+        // Restore the client-supplied modification times before indexing, so
+        // stored etags and `ls -l`/PROPFIND reflect the source file, not the
+        // upload clock.
+        for (path, m) in saved_paths.iter().zip(mtimes.iter()) {
+            if let Ok(secs) = m.parse::<i64>() {
+                let st = if secs >= 0 {
+                    std::time::SystemTime::UNIX_EPOCH
+                        .checked_add(std::time::Duration::from_secs(secs as u64))
+                } else {
+                    std::time::SystemTime::UNIX_EPOCH
+                        .checked_sub(std::time::Duration::from_secs((-secs) as u64))
+                };
+                if let Some(st) = st {
+                    let _ = std::fs::set_times(
+                        path,
+                        std::fs::FileTimes::new().set_modified(st),
+                    );
+                }
+            }
         }
         for name in &saved {
             let abs = root.join(&dir).join(name);

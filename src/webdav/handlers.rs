@@ -248,6 +248,28 @@ fn xml_escape(s: &str) -> String {
         .replace('"', "&quot;")
 }
 
+/// Copy a source entry's access/modify times onto a freshly created
+/// destination so a server-side COPY keeps the timestamps `ls -l` reports
+/// (real Nextcloud preserves them; `std::fs::copy` alone does not).
+fn preserve_times(src: &Path, dst: &Path) {
+    let Ok(meta) = std::fs::metadata(src) else {
+        return;
+    };
+    let mut times = FileTimes::new();
+    let mut changed = false;
+    if let Ok(t) = meta.modified() {
+        times = times.set_modified(t);
+        changed = true;
+    }
+    if let Ok(t) = meta.accessed() {
+        times = times.set_accessed(t);
+        changed = true;
+    }
+    if changed {
+        let _ = std::fs::set_times(dst, times);
+    }
+}
+
 /// Parse the `X-OC-Mtime` epoch-seconds header the desktop client sends on
 /// uploads and assembly MOVEs, so server mtimes match the client's local
 /// copy (otherwise every synced file looks "newer" on the server and gets
@@ -807,7 +829,7 @@ async fn copy_resource(
         )));
     }
 
-    // Recursive copy on disk.
+    // Recursive copy on disk, timestamps included.
     fn copy_tree(src: &Path, dst: &Path) -> Result<(), AppError> {
         let meta = std::fs::metadata(src)?;
         if meta.is_dir() {
@@ -817,8 +839,10 @@ async fn copy_resource(
                 let child_dst = dst.join(entry.file_name());
                 copy_tree(&child_src, &child_dst)?;
             }
+            preserve_times(src, dst);
         } else {
             std::fs::copy(src, dst)?;
+            preserve_times(src, dst);
         }
         Ok(())
     }

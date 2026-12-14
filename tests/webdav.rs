@@ -793,3 +793,98 @@ async fn mtime_and_root_propfind() {
     server._handle.abort();
     std::fs::remove_dir_all(&data_dir).ok();
 }
+
+/// Server-side COPY must carry the source's timestamps onto the copy so
+/// `ls -l` on the destination shows the original modify time, not the copy
+/// clock (real Nextcloud preserves them).
+#[actix_web::test]
+async fn copy_preserves_mtime() {
+    let data_dir = temp_data_dir("copy-mtime");
+    let server = spawn_server(data_dir.clone()).await;
+    let (username, password, _user_id) = seed_user(&server, "copyman").await;
+    let auth = basic(&username, &password);
+    let auth_slice: Vec<(String, String)> = vec![(auth.0.clone(), auth.1.clone())];
+
+    // Source with a distinctive mtime (1600000000 = 2020-09-13T08:26:40Z).
+    let mut put_headers: Vec<(String, String)> = auth_slice.clone();
+    put_headers.push(("X-OC-Mtime".to_string(), "1600000000".to_string()));
+    let (status, _, _) = http_with_headers(
+        server.addr,
+        "PUT",
+        "/remote.php/dav/files/copyman/origin.txt",
+        &put_headers,
+        b"original content",
+    )
+    .await;
+    assert_eq!(status, 201, "PUT source");
+
+    // COPY without any mtime header.
+    let (status, _, _) = http_with_headers(
+        server.addr,
+        "COPY",
+        "/remote.php/dav/files/copyman/origin.txt",
+        &[(auth.0.as_str(), auth.1.as_str()),
+          ("Destination", "/remote.php/dav/files/copyman/copy.txt")],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 201, "COPY");
+
+    let src_meta = std::fs::metadata(server.data_dir.join("users/copyman/files/origin.txt"))
+        .expect("source on disk");
+    let dst_meta = std::fs::metadata(server.data_dir.join("users/copyman/files/copy.txt"))
+        .expect("copy on disk");
+    assert_eq!(
+        dst_meta.modified().expect("copy mtime"),
+        src_meta.modified().expect("source mtime"),
+        "file COPY must preserve mtime on disk (ls -l view)"
+    );
+
+    // Recursive directory COPY keeps child timestamps as well.
+    let (status, _) = http(
+        server.addr,
+        "MKCOL",
+        "/remote.php/dav/files/copyman/dirsrc",
+        &auth_slice,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 201, "MKCOL dirsrc");
+    let (status, _) = http(
+        server.addr,
+        "PUT",
+        "/remote.php/dav/files/copyman/dirsrc/child.txt",
+        &auth_slice,
+        b"child",
+    )
+    .await;
+    assert_eq!(status, 201, "PUT child");
+
+    let (status, _, _) = http_with_headers(
+        server.addr,
+        "COPY",
+        "/remote.php/dav/files/copyman/dirsrc",
+        &[(auth.0.as_str(), auth.1.as_str()),
+          ("Destination", "/remote.php/dav/files/copyman/dircopy")],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 201, "COPY directory");
+
+    let src_child = std::fs::metadata(
+        server.data_dir.join("users/copyman/files/dirsrc/child.txt"),
+    )
+    .expect("child on disk");
+    let dst_child = std::fs::metadata(
+        server.data_dir.join("users/copyman/files/dircopy/child.txt"),
+    )
+    .expect("copied child on disk");
+    assert_eq!(
+        dst_child.modified().expect("child mtime"),
+        src_child.modified().expect("source child mtime"),
+        "directory COPY must preserve child mtimes"
+    );
+
+    server._handle.abort();
+    std::fs::remove_dir_all(&data_dir).ok();
+}

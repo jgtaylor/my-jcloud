@@ -62,8 +62,24 @@
 
 <form hx-select="body" hx-post="/files/upload" enctype="multipart/form-data" class="mt-4 flex gap-2 items-center">
     <input type="hidden" name="dir" value="{{ dir }}">
-    <input type="file" name="file" required class="text-sm">
+    <input type="file" name="file" id="upload-file" required class="text-sm">
+    <input type="hidden" name="mtime" id="upload-mtime" value="">
     <button type="submit" class="bg-gray-900 text-white px-4 py-1.5 rounded text-sm">Upload</button>
     <span class="text-xs text-gray-500">quota: {{ used_display }} / {{ quota_display }}</span>
 </form>
+<script>
+    // The multipart body only carries bytes, so pass the chosen file's
+    // last-modified time alongside it; the server restores it on disk so the
+    // copy keeps its original create/modify timestamp.
+    (() => {
+        const fileInput = document.getElementById("upload-file");
+        const mtimeInput = document.getElementById("upload-mtime");
+        if (!fileInput || !mtimeInput) return;
+        fileInput.addEventListener("change", () => {
+            mtimeInput.value = fileInput.files.length
+                ? Math.floor(fileInput.files[0].lastModified / 1000)
+                : "";
+        });
+    })();
+</script>
 {% endblock %}

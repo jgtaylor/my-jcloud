@@ -251,6 +251,63 @@ async fn file_browser_flow() {
     std::fs::remove_dir_all(&data_dir).ok();
 }
 
+/// The web upload form sends the chosen file's `lastModified` alongside the
+/// bytes; the server must restore it so `ls -l` shows the source timestamp
+/// rather than the upload clock.
+#[actix_web::test]
+async fn upload_preserves_mtime() {
+    let data_dir = temp_data_dir("upload-mtime");
+    let server = spawn_server(data_dir.clone()).await;
+
+    let boundary = "----jcloudtestboundary";
+    let mut multipart: Vec<u8> = Vec::new();
+    multipart.extend_from_slice(
+        format!("--{boundary}\r\nContent-Disposition: form-data; name=\"dir\"\r\n\r\n\r\n").as_bytes(),
+    );
+    // 1600000000 = 2020-09-13T08:26:40Z, as File.lastModified/1000.
+    multipart.extend_from_slice(
+        format!("--{boundary}\r\nContent-Disposition: form-data; name=\"mtime\"\r\n\r\n1600000000\r\n").as_bytes(),
+    );
+    multipart.extend_from_slice(
+        format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"stamped.txt\"\r\nContent-Type: text/plain\r\n\r\n"
+        )
+        .as_bytes(),
+    );
+    multipart.extend_from_slice(b"old but real");
+    multipart.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+
+    let (status, _) = http(
+        server.addr,
+        "POST",
+        "/files/upload",
+        &[
+            ("Remote-User".to_string(), "upman".to_string()),
+            (
+                "Content-Type".to_string(),
+                format!("multipart/form-data; boundary={boundary}"),
+            ),
+        ],
+        &multipart,
+    )
+    .await;
+    assert_eq!(status, 200, "upload");
+
+    let uploaded = data_dir.join("users/upman/files/stamped.txt");
+    assert!(uploaded.is_file(), "file written to disk");
+    let meta = std::fs::metadata(&uploaded).expect("uploaded file");
+    let expected = std::time::SystemTime::UNIX_EPOCH
+        + std::time::Duration::from_secs(1_600_000_000);
+    assert_eq!(
+        meta.modified().expect("mtime"),
+        expected,
+        "upload must restore the client-reported mtime"
+    );
+
+    server._handle.abort();
+    std::fs::remove_dir_all(&data_dir).ok();
+}
+
 /// Settings: generate app passwords and manage SSH keys.
 #[actix_web::test]
 async fn settings_flow() {
