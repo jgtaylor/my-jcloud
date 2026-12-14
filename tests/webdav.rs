@@ -1043,6 +1043,171 @@ async fn used_bytes(pool: &sqlx::SqlitePool, user_id: &str) -> i64 {
         .expect("used_bytes query")
 }
 
+/// Extract one response header's value (case-insensitive) from a raw header
+/// block.
+fn header_value(headers: &str, name: &str) -> Option<String> {
+    headers
+        .lines()
+        .find(|l| {
+            l.to_lowercase()
+                .starts_with(&format!("{}:", name.to_lowercase()))
+        })
+        .and_then(|l| l.split_once(':').map(|(_, v)| v.trim().to_string()))
+}
+
+/// D2 conditional requests: stale `If-Match` on PUT -> 412 with the body
+/// untouched, matching `If-Match` succeeds, a stateless `If` entity-tag list
+/// is honored, `If-None-Match` on GET -> 304, and MOVE honors `If-Match`.
+#[actix_web::test]
+async fn conditional_requests() {
+    let data_dir = temp_data_dir("cond");
+    let server = spawn_server(data_dir.clone()).await;
+    let (username, password, _user_id) = seed_user(&server, "conduser").await;
+    let auth = basic(&username, &password);
+    let auth_slice: Vec<(String, String)> = vec![(auth.0.clone(), auth.1.clone())];
+    let path = "/remote.php/dav/files/conduser/cond.txt";
+
+    // Create the file and capture its ETag.
+    let (status, headers, _) = http_with_headers(server.addr, "PUT", path, &auth_slice, b"one").await;
+    assert_eq!(status, 201, "initial PUT");
+    let etag1 = header_value(&headers, "ETag").expect("ETag on PUT response");
+
+    // Stale If-Match -> 412; the stored body must be untouched.
+    let (status, _, _) = http_with_headers(
+        server.addr,
+        "PUT",
+        path,
+        &[
+            (auth.0.as_str(), auth.1.as_str()),
+            ("If-Match", "\"0000dead\""),
+        ],
+        b"two",
+    )
+    .await;
+    assert_eq!(status, 412, "stale If-Match -> 412");
+    let (status, body) = http(server.addr, "GET", path, &auth_slice, b"").await;
+    assert_eq!(status, 200, "GET after failed precondition");
+    assert_eq!(body, b"one", "body unchanged after 412");
+
+    // Matching If-Match -> 204 and the ETag moves.
+    let (status, headers, _) = http_with_headers(
+        server.addr,
+        "PUT",
+        path,
+        &[
+            (auth.0.as_str(), auth.1.as_str()),
+            ("If-Match", etag1.as_str()),
+        ],
+        b"two-longer-body",
+    )
+    .await;
+    assert_eq!(status, 204, "matching If-Match PUT");
+    let etag2 = header_value(&headers, "ETag").expect("ETag on matching PUT");
+    assert_ne!(etag2, etag1, "etag advanced");
+    let (status, body) = http(server.addr, "GET", path, &auth_slice, b"").await;
+    assert_eq!(body, b"two-longer-body");
+
+    // Stateful-looking If header: a stateless entity-tag list is honored.
+    let (status, _, _) = http_with_headers(
+        server.addr,
+        "PUT",
+        path,
+        &[
+            (auth.0.as_str(), auth.1.as_str()),
+            ("If", format!("({etag1})").as_str()),
+        ],
+        b"v3",
+    )
+    .await;
+    assert_eq!(status, 412, "stale If list -> 412");
+    let (status, _, _) = http_with_headers(
+        server.addr,
+        "PUT",
+        path,
+        &[
+            (auth.0.as_str(), auth.1.as_str()),
+            ("If", format!("({etag2})").as_str()),
+        ],
+        b"v3",
+    )
+    .await;
+    assert_eq!(status, 204, "matching If list PUT");
+
+    // Wildcard If-Match always passes on an existing resource.
+    let (status, _, _) = http_with_headers(
+        server.addr,
+        "PUT",
+        path,
+        &[
+            (auth.0.as_str(), auth.1.as_str()),
+            ("If-Match", "*"),
+        ],
+        b"v4",
+    )
+    .await;
+    assert_eq!(status, 204, "If-Match: * passes");
+
+    // Conditional GET: If-None-Match with the current etag -> 304.
+    let (_, headers, _) = http_with_headers(server.addr, "GET", path, &auth_slice, b"").await;
+    let current = header_value(&headers, "ETag").expect("ETag");
+    let (status, _, _) = http_with_headers(
+        server.addr,
+        "GET",
+        path,
+        &[
+            (auth.0.as_str(), auth.1.as_str()),
+            ("If-None-Match", current.as_str()),
+        ],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 304, "matching If-None-Match -> 304");
+    let (status, body) = http(
+        server.addr,
+        "GET",
+        path,
+        &[
+            (auth.0.as_str(), auth.1.as_str()),
+            ("If-None-Match", "\"nope\""),
+        ],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200, "stale If-None-Match -> 200");
+    assert_eq!(body, b"v4");
+
+    // MOVE honors If-Match on the source.
+    let (status, _, _) = http_with_headers(
+        server.addr,
+        "MOVE",
+        path,
+        &[
+            (auth.0.as_str(), auth.1.as_str()),
+            ("Destination", "/remote.php/dav/files/conduser/moved.txt"),
+            ("If-Match", "\"stale\""),
+        ],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 412, "MOVE stale If-Match -> 412");
+    let (status, _, _) = http_with_headers(
+        server.addr,
+        "MOVE",
+        path,
+        &[
+            (auth.0.as_str(), auth.1.as_str()),
+            ("Destination", "/remote.php/dav/files/conduser/moved.txt"),
+            ("If-Match", current.as_str()),
+        ],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 201, "MOVE matching If-Match");
+
+    server._handle.abort();
+    std::fs::remove_dir_all(&data_dir).ok();
+}
+
 /// Incremental index maintenance: directory ETags propagate on every write
 /// (and stop at unchanged ancestors), parent rows are auto-created for
 /// PUT-into-new-directories, and used_bytes stays exact across overwrites

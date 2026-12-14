@@ -8,3 +8,4 @@ target/*
 data-dev/
 data-*/
 design/
+deploy/authelia/config/notification.txt

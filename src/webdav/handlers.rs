@@ -178,8 +178,8 @@ async fn run(
                 .to_string();
             propfind(pool, &user, username, &root, &abs, &rel, &depth, tree).await
         }
-        "GET" => serve(&abs, false).await,
-        "HEAD" => serve(&abs, true).await,
+        "GET" => serve(&headers, &abs, false).await,
+        "HEAD" => serve(&headers, &abs, true).await,
         "PUT" => {
             put(payload, &headers, pool, &user, &root, &abs, tree).await
         }
@@ -206,7 +206,11 @@ fn options() -> HttpResponse {
         .finish()
 }
 
-async fn serve(abs: &Path, head_only: bool) -> Result<HttpResponse, AppError> {
+async fn serve(
+    headers: &HeaderMap,
+    abs: &Path,
+    head_only: bool,
+) -> Result<HttpResponse, AppError> {
     let meta = std::fs::metadata(abs)
         .map_err(|_| AppError::NotFound(abs.display().to_string()))?;
     if meta.is_dir() {
@@ -217,6 +221,17 @@ async fn serve(abs: &Path, head_only: bool) -> Result<HttpResponse, AppError> {
     }
 
     let etag = storage::etag_of(abs).await?;
+
+    // Conditional GET/HEAD: an `If-None-Match` that matches the current ETag
+    // answers 304 Not Modified with no body.
+    if let Some(inm) = headers.get("If-None-Match").and_then(|v| v.to_str().ok()) {
+        if etag_list_matches(inm, &etag) {
+            let mut response = HttpResponse::NotModified();
+            response.insert_header(("ETag", etag));
+            return Ok(response.finish());
+        }
+    }
+
     let content_type = storage::mime_for(abs);
     let last_modified = storage::http_date(&meta);
     let mut response = HttpResponse::Ok();
@@ -238,6 +253,87 @@ fn xml_escape(s: &str) -> String {
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;")
+}
+
+/// Compare a client-supplied entity-tag list against the current ETag,
+/// handling `*`, comma-separated lists, `W/` weak prefixes, and quotes.
+/// Our ETags are weak by construction, so the weak prefix is ignored.
+fn etag_list_matches(requested: &str, current: &str) -> bool {
+    let current = current.trim_matches('"');
+    requested.split(',').any(|token| {
+        let token = token.trim();
+        token == "*" || {
+            token
+                .trim_start_matches("W/")
+                .trim_matches('"')
+                .trim()
+                .eq_ignore_ascii_case(current)
+        }
+    })
+}
+
+/// Evaluate an `If-Match` / `If` precondition against the current ETag.
+///
+/// Returns `Ok(true)` when the precondition passes (or no supported
+/// condition is present), `Ok(false)` when it definitively fails (412),
+/// and `Err` for a malformed value. The `If` header is parsed in its
+/// stateless entity-tag-list form only (`(etag, etag)`); state-carrying
+/// forms (`[ID, tag]`) are ignored — the desktop client uses plain
+/// `If-Match` on non-NEW PUTs, and full state tracking is out of scope.
+fn check_precondition(
+    headers: &HeaderMap,
+    current_etag: &str,
+) -> Result<bool, AppError> {
+    // An `If` header takes precedence over `If-Match` (RFC 9110 §9.4).
+    if let Some(if_header) = headers.get("If").and_then(|v| v.to_str().ok()) {
+        let trimmed = if_header.trim();
+        // State-carrying condition lists start with '['; ignore those.
+        if trimmed.starts_with('[') {
+            return Ok(true);
+        }
+        let inner = trimmed
+            .strip_prefix('(')
+            .and_then(|s| s.strip_suffix(')'))
+            .ok_or_else(|| {
+                AppError::BadRequest(format!("malformed If header: {if_header}"))
+            })?;
+        return Ok(etag_list_matches(inner, current_etag));
+    }
+    if let Some(if_match) = headers.get("If-Match").and_then(|v| v.to_str().ok()) {
+        return Ok(etag_list_matches(if_match, current_etag));
+    }
+    Ok(true)
+}
+
+/// Current ETag of an existing entry: the indexed `files_metadata` row when
+/// present, otherwise a fresh on-disk hash (never-indexed entries). Returns
+/// `None` when the entry does not exist.
+async fn current_etag(
+    pool: &sqlx::SqlitePool,
+    user: &UserRow,
+    root: &Path,
+    abs: &Path,
+) -> Result<Option<String>, AppError> {
+    if !abs.exists() {
+        return Ok(None);
+    }
+    let rel = abs
+        .strip_prefix(root)
+        .unwrap_or(abs)
+        .to_string_lossy()
+        .to_string();
+    if rel.is_empty() {
+        return Ok(Some(storage::etag_of(abs).await?));
+    }
+    let row: Option<String> = sqlx::query_scalar("SELECT etag FROM files_metadata WHERE user_id = ? AND rel_path = ?")
+        .bind(&user.id)
+        .bind(&rel)
+        .fetch_optional(pool)
+        .await?;
+    Ok(Some(match row {
+        Some(etag) => etag,
+        None => storage::etag_of(abs).await?,
+    }))
 }
 
 /// Copy a source entry's access/modify times onto a freshly created
@@ -437,6 +533,26 @@ async fn put(
     if abs.exists() && abs.is_dir() {
         return Err(AppError::Forbidden(format!(
             "cannot PUT onto directory {}",
+            abs.display()
+        )));
+    }
+
+    // Precondition (D2): the desktop client sends `If-Match` on non-NEW PUTs
+    // so a concurrent server-side change surfaces as 412 (client maps it to
+    // a SoftError/conflict) instead of a silent last-write-win. An `If`
+    // header with a stateless entity-tag list is honored too. Checked before
+    // the body is streamed so a failed precondition costs no I/O.
+    if let Some(current) = current_etag(pool, user, root, abs).await? {
+        if !check_precondition(headers, &current)? {
+            return Err(AppError::PreconditionFailed(format!(
+                "If-Match/If precondition failed for {}",
+                abs.display()
+            )));
+        }
+    } else if headers.contains_key("If-Match") || headers.contains_key("If") {
+        // Precondition names a resource that does not exist (sabre behavior).
+        return Err(AppError::PreconditionFailed(format!(
+            "precondition failed: {} does not exist",
             abs.display()
         )));
     }
@@ -655,6 +771,18 @@ async fn move_resource(
     // the files root even when the source is staging; indexing and quota
     // bookkeeping walk the files root too.
     let files_root = storage::user_root(config, &user.username);
+
+    // Precondition (D2): honor `If-Match`/`If` on the source so a stale
+    // client move does not clobber a concurrently-changed file (412).
+    if let Some(current) = current_etag(pool, user, &files_root, abs).await? {
+        if !check_precondition(&req.headers(), &current)? {
+            return Err(AppError::PreconditionFailed(format!(
+                "If-Match/If precondition failed for {}",
+                abs.display()
+            )));
+        }
+    }
+
     let dest_abs = storage::resolve_within(&files_root, &dest_rel)?;
     let dest_parent = dest_abs
         .parent()
