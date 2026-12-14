@@ -7,7 +7,7 @@
 
 ## Verdict
 
-**WebDAV interop is effectively 100 % for the operations exercised.** Mounting, root discovery, directory listing, HTML preview, recursive delete, folder creation, rename-with-live-collision-check, move, and drag-and-drop upload all behaved correctly from the client's point of view. The session surfaced **one real bug** (B1, below), which was fixed and verified during the same session.
+**WebDAV interop is effectively 100 % for the operations exercised.** Mounting, root discovery, directory listing, HTML preview, recursive delete, folder creation, rename-with-live-collision-check, move, and drag-and-drop upload all behaved correctly from the client's point of view. The session surfaced **one real bug** (B1, below), fixed and verified during the same session; a follow-up check (B2) found that inbound copies dropped the source timestamps, also fixed.
 
 ## Reconstructed session
 
@@ -54,6 +54,28 @@ Final state verified on disk and in SQLite: `dog shit/` containing the moved PDF
 `propstat()`/`propfind()` propagated `std::io::Error(NotFound)` as `AppError::Io`, which maps to **503 Service Unavailable**. KIO uses existence `PROPFIND`s (rename dialog, upload destination checks), so every miss looked like "server down": 26 retries during the rename dialog and one before the JPEG upload.
 
 Fix (in `src/webdav/handlers.rs`): a small `fs_error()` helper translates `ENOENT` to `AppError::NotFound` (404); other I/O errors keep their 503 mapping. `serve()`, `delete()`, and `copy()` already mapped ENOENT correctly. Verified post-fix: `PROPFIND /remote.php/dav/files/jgtaylor/no-such-file` → **404**, existing paths → 207. `cargo test`: 18/18.
+
+### B2 — inbound copies dropped the source timestamps (fixed)
+
+After the session, `ls -l` showed copied-in files carrying the *upload clock*
+instead of their original modify time. Root causes and fixes:
+
+- **Server-side `COPY`** used `std::fs::copy`, which does not carry
+  atime/mtime. Fixed with a `preserve_times()` helper in
+  `src/webdav/handlers.rs`: both the flat file copy and the recursive
+  directory copy now set access + modify times from the source.
+- **Web UI upload** (`POST /files/upload`) had no way to carry metadata in a
+  multipart body. The form now sends an extra `mtime` field (the file input's
+  `lastModified`, epoch seconds) and the server restores it before indexing,
+  so stored etags and listings reflect the source file.
+- **WebDAV `PUT`** already honoured the `X-OC-Mtime` header (and echoes
+  `X-OC-MTime: accepted`), so Nextcloud desktop, rclone, and the ownCloud web
+  UI keep timestamps on upload. KIO 6.13 sends no mtime header at all —
+  verified against the `kio_http.so` binary — so KIO copies inherently get
+  upload-time mtimes; that matches its behaviour against a real Nextcloud.
+
+Verified by two new tests (`copy_preserves_mtime`, `upload_preserves_mtime`)
+plus live probes: 20/20 tests pass.
 
 ### Auth note (dev-only, expected)
 
