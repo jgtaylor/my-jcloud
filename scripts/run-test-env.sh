@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# Launch a my-jcloud test instance with the standard IRL-test parameters.
+#
+# Usage: scripts/run-test-env.sh [DATA_DIR_NAME]
+#
+#   DATA_DIR_NAME defaults to data-test-YYYYMMDD. A missing directory is
+#   created (fresh database, empty file tree, new SSH host key); an existing
+#   one is reused and its log appended to.
+#
+# All settings are injected through MYJCLOUD_* environment variables, so the
+# instance behaves exactly like the documented dev setup: port 8081, external
+# URL http://localhost:8081, verbose request tracing, dev-user auth fallback,
+# and its SSH host key inside the data directory. Whatever currently holds
+# port 8081 is stopped first (the SSH/rsync listener on 2222 belongs to the
+# same binary and dies with it).
+set -euo pipefail
+
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$REPO"
+
+PORT=8081
+DATA_DIR_NAME="${1:-data-test-$(date +%Y%m%d)}"
+DATA_DIR="$REPO/$DATA_DIR_NAME"
+LOG="$DATA_DIR/my-jcloud.log"
+
+# Stop whatever currently holds the HTTP port.
+pids="$(ss -ltnp "sport = :$PORT" 2>/dev/null \
+  | grep -oE 'pid=[0-9]+' | grep -oE '[0-9]+' | sort -u || true)"
+for pid in $pids; do
+  echo "stopping process on :$PORT (pid $pid)"
+  kill "$pid" 2>/dev/null || echo "warning: could not stop pid $pid" >&2
+done
+for _ in 1 2 3 4 5; do
+  ss -ltn "sport = :$PORT" 2>/dev/null | grep -q ":$PORT" || break
+  sleep 1
+done
+if ss -ltn "sport = :$PORT" 2>/dev/null | grep -q ":$PORT"; then
+  echo "warning: port $PORT is still occupied; startup may fail" >&2
+fi
+
+if [ -d "$DATA_DIR" ]; then
+  echo "reusing data dir $DATA_DIR (log will append)"
+else
+  echo "creating fresh data dir $DATA_DIR"
+fi
+mkdir -p "$DATA_DIR"
+{
+  echo "=== run-test-env $(date -u +%FT%TZ) data_dir=$DATA_DIR_NAME port=$PORT ==="
+} | tee -a "$LOG"
+
+export RUST_LOG="my_jcloud=trace,sqlx=debug,actix_web=info,actix_http=off,actix_server=off,mio=off"
+export MYJCLOUD_SERVER__PORT="$PORT"
+export MYJCLOUD_SERVER__DATA_DIR="$DATA_DIR"
+export MYJCLOUD_SERVER__EXTERNAL_URL="http://localhost:$PORT"
+export MYJCLOUD_SSH_RSYNC__HOST_KEY_PATH="$DATA_DIR/ssh_host_ed25519_key"
+export MYJCLOUD_AUTH__DEV_USER=jgtaylor
+
+echo "data dir : $DATA_DIR"
+echo "log      : $LOG"
+echo "web UI   : http://localhost:$PORT/files"
+echo "WebDAV   : http://localhost:$PORT/remote.php/dav/files/jgtaylor"
+echo
+
+cargo run 2>&1 | tee -a "$LOG"
