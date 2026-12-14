@@ -1,5 +1,6 @@
-use actix_web::{HttpRequest, HttpResponse, web};
+use actix_web::{HttpRequest, HttpResponse, ResponseError, web};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 use crate::auth::extractor::authenticate_dav;
 use crate::config::AppConfig;
@@ -20,6 +21,32 @@ fn wants_json(req: &HttpRequest) -> bool {
         })
 }
 
+/// Real Nextcloud gates every OCS controller on the `OCS-APIRequest: true`
+/// request header and answers 412 Precondition Failed otherwise (browsers
+/// hitting the endpoints directly with curl-style GETs are rejected; both
+/// official clients always send it).
+fn ocs_api_request_satisfied(req: &HttpRequest) -> bool {
+    req.headers()
+        .get("OCS-APIRequest")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.eq_ignore_ascii_case("true"))
+}
+
+/// Compare a client-supplied entity-tag list (`If-None-Match`, possibly
+/// `W/`-prefixed and comma-separated) against the current ETag. Weak
+/// prefixes and surrounding quotes are ignored — our ETags are weak by
+/// construction.
+fn etag_list_matches(requested: &str, current: &str) -> bool {
+    requested.split(',').any(|token| {
+        token
+            .trim()
+            .trim_start_matches("W/")
+            .trim_matches('"')
+            .trim()
+            .eq_ignore_ascii_case(current.trim_matches('"'))
+    })
+}
+
 /// Render an OCS envelope (`<ocs><meta>...</meta><data>...</data></ocs>`) in
 /// either XML or JSON wire format.
 ///
@@ -27,13 +54,29 @@ fn wants_json(req: &HttpRequest) -> bool {
 /// legacy numeric code the Nextcloud desktop client expects before it will
 /// apply the returned capabilities. v2 requests carry the HTTP-equivalent
 /// `200`. `?format=json` renders `{"ocs":{"meta":{...},"data":{...}}}`.
-fn ocs_response(req: &HttpRequest, data_xml: &str, data_json: &Value) -> HttpResponse {
+///
+/// When `with_etag` is set, the response carries an `ETag` derived from the
+/// rendered body and a matching `If-None-Match` request answers 304 — the
+/// capabilities document changes only with configuration, so clients can
+/// cache it aggressively.
+fn ocs_response(
+    req: &HttpRequest,
+    data_xml: &str,
+    data_json: &Value,
+    with_etag: bool,
+) -> HttpResponse {
+    if !ocs_api_request_satisfied(req) {
+        return AppError::PreconditionFailed(
+            "OCS-APIRequest header must be set to true".to_string(),
+        )
+        .error_response();
+    }
+
     let status_code = if req.uri().path().starts_with("/ocs/v1.php") {
         100
     } else {
         200
     };
-    let header = ("OCS-ApiRequest", "true");
 
     if wants_json(req) {
         let body = json!({
@@ -46,10 +89,8 @@ fn ocs_response(req: &HttpRequest, data_xml: &str, data_json: &Value) -> HttpRes
                 "data": data_json,
             }
         });
-        HttpResponse::Ok()
-            .content_type("application/json; charset=utf-8")
-            .insert_header(header)
-            .body(body.to_string())
+        let rendered = body.to_string();
+        ocs_reply(req, "application/json; charset=utf-8", rendered, with_etag)
     } else {
         let xml = format!(
             "<?xml version=\"1.0\"?>\n<ocs>\n \
@@ -62,27 +103,59 @@ fn ocs_response(req: &HttpRequest, data_xml: &str, data_json: &Value) -> HttpRes
              </data>\n\
             </ocs>\n"
         );
-        HttpResponse::Ok()
-            .content_type("application/xml; charset=utf-8")
-            .insert_header(header)
-            .body(xml)
+        ocs_reply(req, "application/xml; charset=utf-8", xml, with_etag)
     }
+}
+
+/// Final OCS response construction: optional ETag/304 handling. Real
+/// Nextcloud sends no `OCS-ApiRequest` response header (clients signal the
+/// requirement on the request side only), so none is emitted here.
+fn ocs_reply(
+    req: &HttpRequest,
+    content_type: &str,
+    body: String,
+    with_etag: bool,
+) -> HttpResponse {
+    let etag = format!("\"{}\"", hex::encode(&Sha256::digest(body.as_bytes())[..8]));
+
+    if with_etag {
+        if let Some(inm) = req
+            .headers()
+            .get("If-None-Match")
+            .and_then(|v| v.to_str().ok())
+        {
+            if etag_list_matches(inm, &etag) {
+                return HttpResponse::NotModified()
+                    .content_type(content_type)
+                    .insert_header(("ETag", etag))
+                    .finish();
+            }
+        }
+        return HttpResponse::Ok()
+            .content_type(content_type)
+            .insert_header(("ETag", etag))
+            .body(body);
+    }
+
+    HttpResponse::Ok().content_type(content_type).body(body)
 }
 
 /// `GET /ocs/v1.php/cloud/capabilities` and `/ocs/v2.php/cloud/capabilities`
 ///
 /// Advertises the server capabilities Nextcloud clients use to decide how
-/// to sync: chunked uploads (`dav.chunking`), WebDAV root, no locking, no
-/// trashbin (so `files.undelete` is honestly `false`).
+/// to sync: chunked uploads (`dav.chunking`), WebDAV root, no locking, and
+/// honest trashbin state. Responses are ETagged; a cached `If-None-Match`
+/// that still matches answers 304.
 pub async fn capabilities(req: HttpRequest, config: web::Data<AppConfig>) -> HttpResponse {
     let unlimited = config.auth.default_quota_gb == 0;
     let url = config.server.external_url.clone();
+    let version = config.server.version.clone();
     let data_xml = format!(
         "<capabilities>\n \
          <core>\n  \
           <pollinterval>60</pollinterval>\n  \
           <webdav-root>remote.php/dav</webdav-root>\n  \
-          <server><version>30.0.0.1</version><product name=\"my-jcloud\" version=\"30.0.0.1\" url=\"{url}\" /></server>\n \
+          <server><version>{version}</version><product name=\"my-jcloud\" version=\"{version}\" url=\"{url}\" /></server>\n \
          </core>\n \
          <files>\n  \
           <bigfilechunking>true</bigfilechunking>\n  \
@@ -95,7 +168,7 @@ pub async fn capabilities(req: HttpRequest, config: web::Data<AppConfig>) -> Htt
          <passwords>\n  \
           <recovery_methods>email</recovery_methods>\n \
          </passwords>\n\
-        </capabilities>"
+        </capabilities>",
     );
     let data_json = json!({
         "capabilities": {
@@ -103,10 +176,10 @@ pub async fn capabilities(req: HttpRequest, config: web::Data<AppConfig>) -> Htt
                 "pollinterval": 60,
                 "webdav-root": "remote.php/dav",
                 "server": {
-                    "version": "30.0.0.1",
+                    "version": version,
                     "product": {
                         "name": "my-jcloud",
-                        "version": "30.0.0.1",
+                        "version": version,
                         "url": url,
                     },
                 },
@@ -120,7 +193,7 @@ pub async fn capabilities(req: HttpRequest, config: web::Data<AppConfig>) -> Htt
             "passwords": { "recovery_methods": ["email"] },
         }
     });
-    ocs_response(&req, &data_xml, &data_json)
+    ocs_response(&req, &data_xml, &data_json, true)
 }
 
 /// `GET /ocs/v1.php/cloud/user` and `/ocs/v2.php/cloud/user`
@@ -169,7 +242,7 @@ pub async fn ocs_user(
         },
         "email": user.email,
     });
-    Ok(ocs_response(&req, &data_xml, &data_json))
+    Ok(ocs_response(&req, &data_xml, &data_json, false))
 }
 
 fn xml_escape(s: &str) -> String {

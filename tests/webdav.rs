@@ -83,9 +83,16 @@ struct TestServer {
 }
 
 async fn spawn_server(data_dir: PathBuf) -> TestServer {
+    spawn_server_with(data_dir, None).await
+}
+
+async fn spawn_server_with(data_dir: PathBuf, version: Option<&str>) -> TestServer {
     let mut cfg = config::AppConfig::default();
     cfg.server.data_dir = data_dir.clone();
     cfg.server.external_url = "http://jcloud.test".to_string();
+    if let Some(v) = version {
+        cfg.server.version = v.to_string();
+    }
     let pool = db::init_pool(&data_dir).await.expect("init pool");
 
     let server = HttpServer::new(move || {
@@ -559,7 +566,6 @@ async fn auth_and_ocs() {
     let server = spawn_server(data_dir.clone()).await;
     let (username, password, _user_id) = seed_user(&server, "ocsuser").await;
     let auth = basic(&username, &password);
-    let auth_slice: [(String, String); 1] = [(auth.0.clone(), auth.1.clone())];
 
     // No credentials -> 401
     let (status, _) = http(
@@ -598,12 +604,20 @@ async fn auth_and_ocs() {
     assert_eq!(status, 403, "other user's path -> 403");
 
     // Capabilities (v1 and v2): desktop gates on `<statuscode>100</statuscode>`
-    // for v1 and parses `ocs.data.capabilities` from either format.
+    // for v1 and parses `ocs.data.capabilities` from either format. Both
+    // official clients send `OCS-APIRequest: true` on every OCS call.
     for (path, statuscode) in [
         ("/ocs/v1.php/cloud/capabilities", 100),
         ("/ocs/v2.php/cloud/capabilities", 200),
     ] {
-        let (status, body) = http(server.addr, "GET", path, &[] as &[(&str, &str)], b"").await;
+        let (status, body) = http(
+            server.addr,
+            "GET",
+            path,
+            &[("OCS-APIRequest", "true")],
+            b"",
+        )
+        .await;
         assert_eq!(status, 200, "capabilities {path}");
         let xml = String::from_utf8_lossy(&body);
         assert!(xml.contains(&format!("<statuscode>{statuscode}</statuscode>")), "statuscode {statuscode} in {path}: {xml}");
@@ -619,7 +633,7 @@ async fn auth_and_ocs() {
         server.addr,
         "GET",
         "/ocs/v2.php/cloud/user",
-        &auth_slice,
+        &[("OCS-APIRequest", "true"), (auth.0.as_str(), auth.1.as_str())],
         b"",
     )
     .await;
@@ -636,7 +650,7 @@ async fn auth_and_ocs() {
         server.addr,
         "GET",
         "/ocs/v1.php/cloud/user",
-        &auth_slice,
+        &[("OCS-APIRequest", "true"), (auth.0.as_str(), auth.1.as_str())],
         b"",
     )
     .await;
@@ -650,7 +664,7 @@ async fn auth_and_ocs() {
         server.addr,
         "GET",
         "/ocs/v2.php/cloud/capabilities?format=json",
-        &[] as &[(&str, &str)],
+        &[("OCS-APIRequest", "true")],
         b"",
     )
     .await;
@@ -666,7 +680,7 @@ async fn auth_and_ocs() {
         server.addr,
         "GET",
         "/ocs/v1.php/cloud/user?format=json",
-        &auth_slice,
+        &[("OCS-APIRequest", "true"), (auth.0.as_str(), auth.1.as_str())],
         b"",
     )
     .await;
@@ -675,6 +689,126 @@ async fn auth_and_ocs() {
     assert_eq!(json["ocs"]["meta"]["statuscode"], 100);
     assert_eq!(json["ocs"]["data"]["id"], "ocsuser");
     assert!(json["ocs"]["data"]["display-name"].is_string());
+
+    server._handle.abort();
+    std::fs::remove_dir_all(&data_dir).ok();
+}
+
+/// D6 OCS hardening: the `OCS-APIRequest: true` request header is enforced
+/// (412 otherwise), capabilities responses are ETagged with 304 support, no
+/// stray `OCS-ApiRequest` response header is emitted, and the reported
+/// version is configurable.
+#[actix_web::test]
+async fn ocs_hardening() {
+    let data_dir = temp_data_dir("ocs-hardening");
+    let server = spawn_server_with(data_dir.clone(), Some("9.8.7.6")).await;
+    let (username, password, _user_id) = seed_user(&server, "hardening").await;
+    let auth = basic(&username, &password);
+
+    // Missing header -> 412 (real server precondition).
+    let (status, _) = http(
+        server.addr,
+        "GET",
+        "/ocs/v2.php/cloud/capabilities",
+        &[] as &[(&str, &str)],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 412, "missing OCS-APIRequest -> 412");
+
+    // Header present but not "true" -> 412.
+    let (status, _) = http(
+        server.addr,
+        "GET",
+        "/ocs/v2.php/cloud/capabilities",
+        &[("OCS-APIRequest", "false")],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 412, "OCS-APIRequest: false -> 412");
+
+    // With the header: 200, ETag present, no stray response header.
+    let (status, headers, body) = http_with_headers(
+        server.addr,
+        "GET",
+        "/ocs/v2.php/cloud/capabilities",
+        &[("OCS-APIRequest", "true")],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200, "capabilities with header");
+    assert!(
+        !headers.to_lowercase().contains("ocs-apirequest:"),
+        "no stray OCS-ApiRequest response header: {headers}"
+    );
+    let etag = headers
+        .lines()
+        .find(|l| l.to_lowercase().starts_with("etag:"))
+        .and_then(|l| l.split_once(':').map(|(_, v)| v.trim().to_string()))
+        .expect("ETag header on capabilities");
+    assert!(etag.starts_with('"') && etag.ends_with('"'), "quoted etag: {etag}");
+    let _ = body;
+
+    // If-None-Match with the current etag -> 304; a stale one -> 200.
+    let (status, _, _) = http_with_headers(
+        server.addr,
+        "GET",
+        "/ocs/v2.php/cloud/capabilities",
+        &[("OCS-APIRequest", "true"), ("If-None-Match", etag.as_str())],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 304, "matching If-None-Match -> 304");
+
+    let (status, _, _) = http_with_headers(
+        server.addr,
+        "GET",
+        "/ocs/v2.php/cloud/capabilities",
+        &[("OCS-APIRequest", "true"), ("If-None-Match", "\"deadbeef\"")],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200, "stale If-None-Match -> 200");
+
+    // The configured version surfaces on status.php and capabilities.
+    let (status, body) = http(
+        server.addr,
+        "GET",
+        "/status.php",
+        &[] as &[(&str, &str)],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200, "status.php");
+    let json: serde_json::Value = serde_json::from_str(&String::from_utf8_lossy(&body)).expect("status json");
+    assert_eq!(json["version"], "9.8.7.6");
+    assert_eq!(json["versionstring"], "9.8.7");
+
+    let (status, body) = http(
+        server.addr,
+        "GET",
+        "/ocs/v2.php/cloud/capabilities",
+        &[("OCS-APIRequest", "true")],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200, "capabilities");
+    let xml = String::from_utf8_lossy(&body);
+    assert!(
+        xml.contains("<version>9.8.7.6</version>"),
+        "configurable version in capabilities: {xml}"
+    );
+
+    // The user endpoint enforces the header too.
+    let (status, _) = http(
+        server.addr,
+        "GET",
+        "/ocs/v2.php/cloud/user",
+        &[(auth.0.as_str(), auth.1.as_str())],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 412, "ocs user without OCS-APIRequest -> 412");
 
     server._handle.abort();
     std::fs::remove_dir_all(&data_dir).ok();

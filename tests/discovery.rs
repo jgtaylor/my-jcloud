@@ -60,9 +60,12 @@ async fn discovery_endpoints_over_tempdir_database() {
     assert_eq!(mode, "wal");
 
     // Start a real HTTP server on an ephemeral port.
+    let mut cfg = config::AppConfig::default();
+    cfg.server.data_dir = data_dir.clone();
     let server = HttpServer::new(move || {
         App::new()
             .app_data(actix_web::web::Data::new(pool.clone()))
+            .app_data(actix_web::web::Data::new(cfg.clone()))
             .service(api::status::healthz)
             .service(api::status::status_php)
     })
