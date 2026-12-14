@@ -100,6 +100,17 @@ results comparable, and the parameters (port, external URL) must stay
 identical so client mounts and bookmarks keep working. To re-test from a
 pristine state with the exact same parameters:
 
+The easy way is the helper script, which stops whatever holds port 8081,
+creates (or reuses) a fresh data directory, and launches with all the
+parameters below already set:
+
+```sh
+scripts/run-test-env.sh                  # fresh data-test-<date>/
+scripts/run-test-env.sh data-test-xyz    # or pick the directory yourself
+```
+
+To do it by hand instead:
+
 1. Stop the running instance (it holds port 8081 and the SSH/rsync port 2222).
 2. Point `MYJCLOUD_SERVER__DATA_DIR` at a **new** directory — the server
    creates the SQLite DB, the `users/<name>/files` tree, and the SSH host key
