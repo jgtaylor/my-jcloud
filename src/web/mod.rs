@@ -38,6 +38,24 @@ pub fn size_display(bytes: i64) -> String {
     }
 }
 
+/// Quota used percentage (0–100); `-1` when the quota is unlimited.
+pub fn quota_percent(used_bytes: i64, quota_bytes: i64) -> i64 {
+    if quota_bytes < 0 {
+        -1
+    } else {
+        ((used_bytes.max(0) as i128 * 100) / quota_bytes as i128).clamp(0, 100) as i64
+    }
+}
+
+/// Human-readable space remaining on the quota; empty when unlimited.
+pub fn quota_available_display(used_bytes: i64, quota_bytes: i64) -> String {
+    if quota_bytes < 0 {
+        String::new()
+    } else {
+        size_display(quota_bytes - used_bytes.max(0))
+    }
+}
+
 /// Percent-encode a path for use inside HTML href attributes.
 pub fn url_encode_path(rel: &str) -> String {
     let mut out = String::with_capacity(rel.len());

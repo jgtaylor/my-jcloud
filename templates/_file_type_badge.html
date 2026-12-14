@@ -1,0 +1,32 @@
+{# Type-colored file badge. Rendered inside the files table; expects `entry` in scope. #}
+{% if entry.is_dir %}
+<span class="inline-flex items-center justify-center w-8 h-8 shrink-0 rounded-sm bg-light-secondary-container dark:bg-dark-secondary-container text-light-on-secondary-container dark:text-dark-on-secondary-container">
+    <span class="material-symbols-outlined text-[18px]" style="font-variation-settings: 'FILL' 1;" aria-hidden="true">folder</span>
+</span>
+{% else %}
+{% if entry.name.to_lowercase().ends_with(".pdf") %}
+<span class="inline-flex items-center justify-center w-8 h-8 shrink-0 rounded-sm bg-light-error-container dark:bg-dark-error-container text-light-on-error-container dark:text-dark-on-error-container">
+    <span class="material-symbols-outlined text-[18px]" aria-hidden="true">picture_as_pdf</span>
+</span>
+{% else if entry.name.to_lowercase().ends_with(".png") || entry.name.to_lowercase().ends_with(".jpg") || entry.name.to_lowercase().ends_with(".jpeg") || entry.name.to_lowercase().ends_with(".gif") || entry.name.to_lowercase().ends_with(".webp") || entry.name.to_lowercase().ends_with(".svg") || entry.name.to_lowercase().ends_with(".bmp") %}
+<span class="inline-flex items-center justify-center w-8 h-8 shrink-0 rounded-sm bg-light-surface-container-high dark:bg-dark-surface-container-high text-light-secondary dark:text-dark-secondary">
+    <span class="material-symbols-outlined text-[18px]" aria-hidden="true">image</span>
+</span>
+{% else if entry.name.to_lowercase().ends_with(".zip") || entry.name.to_lowercase().ends_with(".tar") || entry.name.to_lowercase().ends_with(".gz") || entry.name.to_lowercase().ends_with(".tgz") || entry.name.to_lowercase().ends_with(".7z") || entry.name.to_lowercase().ends_with(".rar") || entry.name.to_lowercase().ends_with(".bz2") || entry.name.to_lowercase().ends_with(".xz") %}
+<span class="inline-flex items-center justify-center w-8 h-8 shrink-0 rounded-sm bg-light-tertiary-container dark:bg-dark-tertiary-container text-light-on-tertiary-container dark:text-dark-on-tertiary-container">
+    <span class="material-symbols-outlined text-[18px]" aria-hidden="true">folder_zip</span>
+</span>
+{% else if entry.name.to_lowercase().ends_with(".xlsx") || entry.name.to_lowercase().ends_with(".xls") || entry.name.to_lowercase().ends_with(".csv") || entry.name.to_lowercase().ends_with(".ods") || entry.name.to_lowercase().ends_with(".tsv") %}
+<span class="inline-flex items-center justify-center w-8 h-8 shrink-0 rounded-sm bg-light-surface-container-high dark:bg-dark-surface-container-high text-light-primary dark:text-dark-primary">
+    <span class="material-symbols-outlined text-[18px]" aria-hidden="true">table_chart</span>
+</span>
+{% else if entry.name.to_lowercase().ends_with(".py") || entry.name.to_lowercase().ends_with(".js") || entry.name.to_lowercase().ends_with(".ts") || entry.name.to_lowercase().ends_with(".rs") || entry.name.to_lowercase().ends_with(".go") || entry.name.to_lowercase().ends_with(".java") || entry.name.to_lowercase().ends_with(".c") || entry.name.to_lowercase().ends_with(".cpp") || entry.name.to_lowercase().ends_with(".h") || entry.name.to_lowercase().ends_with(".sh") || entry.name.to_lowercase().ends_with(".yml") || entry.name.to_lowercase().ends_with(".yaml") || entry.name.to_lowercase().ends_with(".toml") || entry.name.to_lowercase().ends_with(".json") || entry.name.to_lowercase().ends_with(".xml") || entry.name.to_lowercase().ends_with(".html") || entry.name.to_lowercase().ends_with(".css") || entry.name.to_lowercase().ends_with(".sql") || entry.name.to_lowercase().ends_with(".ini") || entry.name.to_lowercase().ends_with(".cfg") || entry.name.to_lowercase().ends_with(".conf") %}
+<span class="inline-flex items-center justify-center w-8 h-8 shrink-0 rounded-sm bg-light-surface-container-high dark:bg-dark-surface-container-high text-light-primary dark:text-dark-primary">
+    <span class="material-symbols-outlined text-[18px]" aria-hidden="true">code</span>
+</span>
+{% else %}
+<span class="inline-flex items-center justify-center w-8 h-8 shrink-0 rounded-sm bg-light-surface-container-high dark:bg-dark-surface-container-high text-light-on-surface-variant dark:text-dark-on-surface-variant">
+    <span class="material-symbols-outlined text-[18px]" aria-hidden="true">description</span>
+</span>
+{% endif %}
+{% endif %}

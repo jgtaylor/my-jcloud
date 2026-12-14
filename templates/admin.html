@@ -1,56 +1,237 @@
 {% extends "base.html" %}
 {% block title %}Admin — my-jcloud{% endblock %}
+
+{% block breadcrumb %}
+<nav aria-label="Breadcrumb">
+    <ol class="flex flex-wrap items-center gap-gutter-xs">
+        <li class="inline-flex items-center gap-gutter-xs">
+            <a href="/files?dir=" class="inline-flex items-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low hover:text-light-on-surface dark:hover:text-dark-on-surface transition-colors duration-[100ms] ease-state-change">
+                <span class="material-symbols-outlined text-[18px] text-light-primary dark:text-dark-primary" aria-hidden="true">hard_drive</span>
+                <span class="font-body text-body-sm whitespace-nowrap">All Files</span>
+            </a>
+            <span class="material-symbols-outlined text-[16px] text-light-on-surface-variant dark:text-dark-on-surface-variant" aria-hidden="true">chevron_right</span>
+        </li>
+        <li aria-current="page" class="inline-flex items-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded bg-light-surface-container-low dark:bg-dark-surface-container-low">
+            <span class="material-symbols-outlined text-[18px] text-light-primary dark:text-dark-primary" aria-hidden="true">admin_panel_settings</span>
+            <span class="font-label text-label-lg text-light-on-surface dark:text-dark-on-surface whitespace-nowrap">Admin Console</span>
+        </li>
+    </ol>
+</nav>
+{% endblock %}
+
 {% block content %}
-<h1 class="text-2xl font-semibold mb-6">Admin dashboard</h1>
+<!-- Page heading -->
+<div class="flex flex-col gap-gutter-xs">
+    <h1 class="font-headline text-headline-lg text-light-on-surface dark:text-dark-on-surface text-balance">User &amp; Storage Administration</h1>
+    <p class="font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant text-pretty">Provision accounts, re-index user volumes, and manage offboarding lifecycles.</p>
+</div>
 
 {% if !message.is_empty() %}
-<div class="bg-green-50 border border-green-200 rounded px-4 py-3 text-sm mb-4">{{ message }}</div>
+<div id="admin-message" role="status" class="rounded border border-light-primary dark:border-dark-primary bg-light-secondary-container dark:bg-dark-secondary-container px-gutter-lg py-gutter-md flex items-center justify-between gap-gutter-md">
+    <div class="flex items-center gap-gutter-sm">
+        <span class="material-symbols-outlined text-[18px] text-light-on-secondary-container dark:text-dark-on-secondary-container" aria-hidden="true">check_circle</span>
+        <span class="font-body text-body-md text-light-on-secondary-container dark:text-dark-on-secondary-container">{{ message }}</span>
+    </div>
+    <button id="dismiss-message-btn" type="button" aria-label="Dismiss message" class="inline-flex items-center justify-center w-7 h-7 rounded text-light-on-secondary-container dark:text-dark-on-secondary-container hover:bg-light-surface-container-lowest/30 dark:hover:bg-dark-surface-container-lowest/30">
+        <span class="material-symbols-outlined text-[18px]" aria-hidden="true">close</span>
+    </button>
+</div>
 {% endif %}
 
-<section class="bg-white rounded-lg shadow p-6 mb-6">
-    <h2 class="font-semibold mb-3">Onboard a user</h2>
-    <form hx-select="body" hx-post="/admin/user" class="flex gap-2">
-        <input type="text" name="username" placeholder="username" required
-               class="border rounded px-3 py-1.5 text-sm w-40">
-        <input type="email" name="email" placeholder="email" required
-               class="border rounded px-3 py-1.5 text-sm flex-1">
-        <input type="number" name="quota_gb" placeholder="quota GiB" min="1"
-               class="border rounded px-3 py-1.5 text-sm w-28">
-        <button type="submit" class="bg-gray-900 text-white px-4 py-1.5 rounded text-sm">Create</button>
+<!-- KPI stat cards -->
+<section aria-label="Storage and user metrics" class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-gutter-lg items-stretch">
+    <div class="h-full rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest p-gutter-lg flex flex-col justify-between gap-gutter-sm">
+        <div class="flex items-center justify-between gap-gutter-sm">
+            <span class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Total Users</span>
+            <span class="material-symbols-outlined text-[18px] text-light-primary dark:text-dark-primary" aria-hidden="true">group</span>
+        </div>
+        <div class="flex items-baseline justify-between gap-gutter-sm">
+            <span class="font-headline text-headline-lg tabular-nums text-light-on-surface dark:text-dark-on-surface">{{ total_users }}</span>
+            <span class="font-label text-label-md tabular-nums text-light-on-surface-variant dark:text-dark-on-surface-variant">{{ active_users }} active</span>
+        </div>
+    </div>
+
+    <div class="h-full rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest p-gutter-lg flex flex-col justify-between gap-gutter-sm">
+        <div class="flex items-center justify-between gap-gutter-sm">
+            <span class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Active Storage Used</span>
+            <span class="material-symbols-outlined text-[18px] text-light-primary dark:text-dark-primary" aria-hidden="true">hard_drive</span>
+        </div>
+        <div class="flex items-baseline justify-between gap-gutter-sm">
+            <span class="font-headline text-headline-lg tabular-nums text-light-on-surface dark:text-dark-on-surface">{{ total_used_display }}</span>
+            <span class="font-mono text-mono-sm tabular-nums text-light-on-surface-variant dark:text-dark-on-surface-variant">of {{ total_quota_display }}</span>
+        </div>
+    </div>
+
+    <div class="h-full rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest p-gutter-lg flex flex-col justify-between gap-gutter-sm">
+        <div class="flex items-center justify-between gap-gutter-sm">
+            <span class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Active Accounts</span>
+            <span class="material-symbols-outlined text-[18px] text-light-primary dark:text-dark-primary" aria-hidden="true">check_circle</span>
+        </div>
+        <div class="flex items-baseline justify-between gap-gutter-sm">
+            <span class="font-headline text-headline-lg tabular-nums text-light-on-surface dark:text-dark-on-surface">{{ active_users }}</span>
+            <span class="font-label text-label-md tabular-nums text-light-on-surface-variant dark:text-dark-on-surface-variant">enabled</span>
+        </div>
+    </div>
+
+    <div class="h-full rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest p-gutter-lg flex flex-col justify-between gap-gutter-sm">
+        <div class="flex items-center justify-between gap-gutter-sm">
+            <span class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Offboarded</span>
+            <span class="material-symbols-outlined text-[18px] text-light-tertiary dark:text-dark-tertiary" aria-hidden="true">inventory_2</span>
+        </div>
+        <div class="flex items-baseline justify-between gap-gutter-sm">
+            <span class="font-headline text-headline-lg tabular-nums text-light-on-surface dark:text-dark-on-surface">{{ offboarded_users }}</span>
+            <span class="font-label text-label-md tabular-nums text-light-tertiary dark:text-dark-tertiary">archived volumes</span>
+        </div>
+    </div>
+</section>
+
+<!-- Create user -->
+<section aria-labelledby="create-user-heading" class="rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest p-gutter-lg flex flex-col gap-gutter-md">
+    <div class="flex items-center justify-between gap-gutter-md">
+        <h2 id="create-user-heading" class="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">Create User</h2>
+        <span class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Provisions home directory &amp; default quota</span>
+    </div>
+
+    <form hx-target="body" hx-post="/admin/user" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-gutter-md items-end">
+        <div class="lg:col-span-3 flex flex-col gap-gutter-xs">
+            <label for="new-username" class="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">Username</label>
+            <input id="new-username" type="text" name="username" placeholder="e.g., mchen" required
+                   class="w-full px-gutter-md py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest text-body-md font-body text-light-on-surface dark:text-dark-on-surface placeholder:text-light-on-surface-variant dark:placeholder:text-dark-on-surface-variant focus:border-light-primary dark:focus:border-dark-primary focus:ring-1 focus:ring-light-primary dark:focus:ring-dark-primary focus:outline-none">
+        </div>
+        <div class="lg:col-span-4 flex flex-col gap-gutter-xs">
+            <label for="new-email" class="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">Email</label>
+            <input id="new-email" type="email" name="email" placeholder="maya.chen@jcloud.internal" required
+                   class="w-full px-gutter-md py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest text-body-md font-body text-light-on-surface dark:text-dark-on-surface placeholder:text-light-on-surface-variant dark:placeholder:text-dark-on-surface-variant focus:border-light-primary dark:focus:border-dark-primary focus:ring-1 focus:ring-light-primary dark:focus:ring-dark-primary focus:outline-none">
+        </div>
+        <div class="lg:col-span-2 flex flex-col gap-gutter-xs">
+            <label for="new-quota" class="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">Quota (GiB)</label>
+            <input id="new-quota" type="number" name="quota_gb" placeholder="25" min="1"
+                   class="w-full px-gutter-md py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest font-mono text-mono-sm tabular-nums text-light-on-surface dark:text-dark-on-surface placeholder:text-light-on-surface-variant dark:placeholder:text-dark-on-surface-variant focus:border-light-primary dark:focus:border-dark-primary focus:ring-1 focus:ring-light-primary dark:focus:ring-dark-primary focus:outline-none">
+        </div>
+        <div class="lg:col-span-3 flex justify-end">
+            <button type="submit" class="w-full inline-flex items-center justify-center gap-gutter-sm px-gutter-lg py-gutter-sm rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary hover:opacity-90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-light-primary dark:focus-visible:outline-dark-primary transition-opacity duration-[100ms] ease-state-change">
+                <span class="material-symbols-outlined text-[18px]" aria-hidden="true">person_add</span>
+                <span class="font-label text-label-lg whitespace-nowrap">Create User</span>
+            </button>
+        </div>
     </form>
 </section>
 
-<section class="bg-white rounded-lg shadow p-6">
-    <h2 class="font-semibold mb-3">Users</h2>
-    <table class="w-full text-sm">
-        <thead><tr class="text-left text-gray-500">
-            <th>Username</th><th>Email</th><th>Role</th><th>Status</th>
-            <th class="text-right">Quota</th><th class="text-right">Used</th><th></th>
-        </tr></thead>
-        <tbody>
-        {% for row in users %}
-        <tr>
-            <td>{{ row.username }}</td>
-            <td>{{ row.email }}</td>
-            <td>{{ row.role }}</td>
-            <td>{{ row.status }}</td>
-            <td class="text-right">{{ row.quota_display }}</td>
-            <td class="text-right">{{ row.used_display }}</td>
-            <td class="text-right whitespace-nowrap">
-                {% if row.status == "active" %}
-                <button hx-select="body" hx-post="/admin/offboard" hx-vals='{"id": "{{ row.id }}"}'
-                        class="text-gray-500 hover:text-red-600">offboard</button>
-                {% else %}
-                <button hx-select="body" hx-post="/admin/onboard" hx-vals='{"id": "{{ row.id }}"}'
-                        class="text-gray-500 hover:text-green-700">re-enable</button>
-                {% endif %}
-            </td>
-        </tr>
-        {% endfor %}
-        </tbody>
-    </table>
-    <form hx-select="body" hx-post="/admin/reindex" class="mt-4">
-        <button type="submit" class="bg-gray-900 text-white px-4 py-1.5 rounded text-sm">Re-index all users</button>
-    </form>
+<!-- User lifecycle management -->
+<section aria-labelledby="users-table-heading" class="flex flex-col gap-gutter-md">
+    <div class="flex flex-wrap items-center justify-between gap-gutter-md">
+        <div class="flex items-center gap-gutter-md">
+            <h2 id="users-table-heading" class="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">User Lifecycle Management</h2>
+            <span class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Showing {{ users.len() }} accounts</span>
+        </div>
+        <form hx-target="body" hx-post="/admin/reindex">
+            <button type="submit" class="inline-flex items-center justify-center gap-gutter-sm px-gutter-lg py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low transition-colors duration-[100ms] ease-state-change">
+                <span class="material-symbols-outlined text-[18px]" aria-hidden="true">refresh</span>
+                <span class="font-label text-label-lg whitespace-nowrap">Re-index all users</span>
+            </button>
+        </form>
+    </div>
+
+    <div class="w-full overflow-x-auto rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest">
+        <table class="w-full text-left border-collapse">
+            <thead>
+                <tr class="bg-light-surface-container-low dark:bg-dark-surface-container-low">
+                    <th scope="col" class="px-gutter-lg py-gutter-md whitespace-nowrap">
+                        <span class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Username</span>
+                    </th>
+                    <th scope="col" class="px-gutter-lg py-gutter-md whitespace-nowrap">
+                        <span class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Email</span>
+                    </th>
+                    <th scope="col" class="px-gutter-lg py-gutter-md whitespace-nowrap">
+                        <span class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Role</span>
+                    </th>
+                    <th scope="col" class="px-gutter-lg py-gutter-md whitespace-nowrap">
+                        <span class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Status</span>
+                    </th>
+                    <th scope="col" class="px-gutter-lg py-gutter-md whitespace-nowrap">
+                        <span class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Quota</span>
+                    </th>
+                    <th scope="col" class="px-gutter-lg py-gutter-md text-right whitespace-nowrap">
+                        <span class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Actions</span>
+                    </th>
+                </tr>
+            </thead>
+            <tbody class="divide-y divide-light-outline-variant dark:divide-dark-outline-variant">
+                {% for row in users %}
+                <tr class="hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low transition-colors duration-[100ms] ease-state-change">
+                    <td class="px-gutter-lg py-gutter-md whitespace-nowrap">
+                        <div class="flex items-center gap-gutter-sm">
+                            <span class="inline-flex items-center justify-center w-8 h-8 rounded-full bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-md" aria-hidden="true">{{ row.initials }}</span>
+                            <span class="font-label text-label-lg text-light-on-surface dark:text-dark-on-surface">{{ row.username }}</span>
+                        </div>
+                    </td>
+                    <td class="px-gutter-lg py-gutter-md whitespace-nowrap">
+                        <span class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">{{ row.email }}</span>
+                    </td>
+                    <td class="px-gutter-lg py-gutter-md whitespace-nowrap">
+                        {% if row.role == "admin" %}
+                        <span class="inline-flex items-center px-gutter-sm py-gutter-xs rounded-sm bg-light-secondary-container dark:bg-dark-secondary-container text-light-on-secondary-container dark:text-dark-on-secondary-container">
+                            <span class="font-label text-label-md">Admin</span>
+                        </span>
+                        {% else %}
+                        <span class="inline-flex items-center px-gutter-sm py-gutter-xs rounded-sm bg-light-surface-container-high dark:bg-dark-surface-container-high text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                            <span class="font-label text-label-md">Member</span>
+                        </span>
+                        {% endif %}
+                    </td>
+                    <td class="px-gutter-lg py-gutter-md whitespace-nowrap">
+                        {% if row.status == "active" %}
+                        <span class="inline-flex items-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded-full border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low text-light-on-surface dark:text-dark-on-surface">
+                            <span class="w-1.5 h-1.5 rounded-full bg-light-primary dark:bg-dark-primary"></span>
+                            <span class="font-label text-label-md">Active</span>
+                        </span>
+                        {% else %}
+                        <span class="inline-flex items-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded-full bg-light-tertiary-container dark:bg-dark-tertiary-container text-light-on-tertiary-container dark:text-dark-on-tertiary-container">
+                            <span class="font-label text-label-md">{{ row.status }}</span>
+                        </span>
+                        {% endif %}
+                    </td>
+                    <td class="px-gutter-lg py-gutter-md whitespace-nowrap">
+                        <div class="flex flex-col gap-gutter-xs w-32">
+                            <span class="font-mono text-mono-sm tabular-nums text-light-on-surface dark:text-dark-on-surface">{{ row.used_display }} / {{ row.quota_display }}</span>
+                            {% if row.quota_percent >= 0 %}
+                            <div class="w-full h-1.5 rounded-full bg-light-surface-container-highest dark:bg-dark-surface-container-highest overflow-hidden">
+                                <div class="h-full rounded-full bg-light-primary dark:bg-dark-primary" style="width: {{ row.quota_percent }}%;"></div>
+                            </div>
+                            {% endif %}
+                        </div>
+                    </td>
+                    <td class="px-gutter-lg py-gutter-md whitespace-nowrap text-right">
+                        {% if row.status == "active" %}
+                        <button type="button" hx-target="body" hx-post="/admin/offboard" hx-vals='{"id": "{{ row.id }}"}'
+                                class="inline-flex items-center justify-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-error-container dark:hover:bg-dark-error-container hover:text-light-error dark:hover:text-dark-error transition-colors duration-[100ms] ease-state-change">
+                            <span class="font-label text-label-md whitespace-nowrap">Offboard</span>
+                        </button>
+                        {% else %}
+                        <button type="button" hx-target="body" hx-post="/admin/onboard" hx-vals='{"id": "{{ row.id }}"}'
+                                class="inline-flex items-center justify-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high transition-colors duration-[100ms] ease-state-change">
+                            <span class="font-label text-label-md whitespace-nowrap">Re-enable</span>
+                        </button>
+                        {% endif %}
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
 </section>
+{% endblock %}
+
+{% block scripts %}
+<script>
+    (function () {
+        var dismissBtn = document.getElementById('dismiss-message-btn');
+        var message = document.getElementById('admin-message');
+        if (dismissBtn && message) {
+            dismissBtn.addEventListener('click', function () {
+                message.classList.add('hidden');
+            });
+        }
+    })();
+</script>
 {% endblock %}

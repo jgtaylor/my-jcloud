@@ -4,22 +4,424 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>{% block title %}my-jcloud{% endblock %}</title>
+
+    <!-- Fonts: Wix Madefor Display (headlines), Instrument Sans (UI), Spline Sans Mono (numerals), Material Symbols (icons) -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600;700&amp;family=Spline+Sans+Mono:wght@400;500&amp;family=Wix+Madefor+Display:wght@600;700&amp;display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+
+    <!-- Tailwind CSS v4 browser build + my-jcloud design tokens -->
+    <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
+    <style type="text/tailwindcss">
+        @custom-variant dark (&:where(.dark, .dark *));
+        @theme {
+            /* Semantic status hues: file badges, sync states, destructive actions only */
+            --color-success: #16A34A;
+            --color-warning: #D97706;
+            --color-info: #0284C7;
+
+            /* Light mode palette */
+            --color-light-primary: #3525CD;
+            --color-light-on-primary: #FFFFFF;
+            --color-light-primary-container: #4F46E5;
+            --color-light-on-primary-container: #DAD7FF;
+            --color-light-secondary: #58579B;
+            --color-light-on-secondary: #FFFFFF;
+            --color-light-secondary-container: #E2DFFF;
+            --color-light-on-secondary-container: #1D00A5;
+            --color-light-tertiary: #7E3000;
+            --color-light-on-tertiary: #FFFFFF;
+            --color-light-tertiary-container: #FFDBCC;
+            --color-light-on-tertiary-container: #571F00;
+            --color-light-error: #BA1A1A;
+            --color-light-on-error: #FFFFFF;
+            --color-light-error-container: #FFDAD6;
+            --color-light-on-error-container: #93000A;
+            --color-light-background: #FCF8FF;
+            --color-light-on-background: #1B1B24;
+            --color-light-surface: #FCF8FF;
+            --color-light-surface-dim: #DCD8E5;
+            --color-light-surface-bright: #FFFFFF;
+            --color-light-surface-container-lowest: #FFFFFF;
+            --color-light-surface-container-low: #F5F2FF;
+            --color-light-surface-container: #F0ECF9;
+            --color-light-surface-container-high: #EAE6F4;
+            --color-light-surface-container-highest: #E4E1EE;
+            --color-light-on-surface: #1B1B24;
+            --color-light-surface-variant: #E3E0F4;
+            --color-light-on-surface-variant: #464555;
+            --color-light-outline: #777587;
+            --color-light-outline-variant: #C7C4D8;
+            --color-light-inverse-surface: #302F39;
+            --color-light-inverse-on-surface: #F3EFFC;
+            --color-light-inverse-primary: #C3C0FF;
+
+            /* Dark mode palette */
+            --color-dark-primary: #C3C0FF;
+            --color-dark-on-primary: #1D00A5;
+            --color-dark-primary-container: #4F46E5;
+            --color-dark-on-primary-container: #DAD7FF;
+            --color-dark-secondary: #C3C0FF;
+            --color-dark-on-secondary: #2A276A;
+            --color-dark-secondary-container: #413F82;
+            --color-dark-on-secondary-container: #E2DFFF;
+            --color-dark-tertiary: #FFB695;
+            --color-dark-on-tertiary: #571F00;
+            --color-dark-tertiary-container: #7B2F00;
+            --color-dark-on-tertiary-container: #FFDBCC;
+            --color-dark-error: #FFB4AB;
+            --color-dark-on-error: #690005;
+            --color-dark-error-container: #93000A;
+            --color-dark-on-error-container: #FFDAD6;
+            --color-dark-background: #13121B;
+            --color-dark-on-background: #E4E1EE;
+            --color-dark-surface: #13121B;
+            --color-dark-surface-dim: #0E0D16;
+            --color-dark-surface-bright: #393842;
+            --color-dark-surface-container-lowest: #0E0D16;
+            --color-dark-surface-container-low: #1B1B24;
+            --color-dark-surface-container: #1F1F28;
+            --color-dark-surface-container-high: #2A2933;
+            --color-dark-surface-container-highest: #35343E;
+            --color-dark-on-surface: #E4E1EE;
+            --color-dark-surface-variant: #464555;
+            --color-dark-on-surface-variant: #C7C4D8;
+            --color-dark-outline: #918FA1;
+            --color-dark-outline-variant: #464555;
+            --color-dark-inverse-surface: #E4E1EE;
+            --color-dark-inverse-on-surface: #302F39;
+            --color-dark-inverse-primary: #4D44E3;
+
+            /* Corner radii: crisp and utilitarian */
+            --radius-sm: 6px;
+            --radius: 8px;
+            --radius-md: 12px;
+            --radius-lg: 16px;
+
+            /* 4px base grid */
+            --spacing-gutter-xs: 4px;
+            --spacing-gutter-sm: 8px;
+            --spacing-gutter-md: 12px;
+            --spacing-gutter-lg: 16px;
+            --spacing-gutter-xl: 24px;
+            --spacing-section: 32px;
+            --spacing-page-margin: 24px;
+
+            /* Typography */
+            --font-display: "Wix Madefor Display", sans-serif;
+            --font-headline: "Wix Madefor Display", sans-serif;
+            --font-title: "Instrument Sans", sans-serif;
+            --font-body: "Instrument Sans", sans-serif;
+            --font-label: "Instrument Sans", sans-serif;
+            --font-mono: "Spline Sans Mono", monospace;
+
+            --text-display-md: 36px;
+            --text-display-md--line-height: 44px;
+            --text-display-md--letter-spacing: -0.5px;
+            --text-display-md--font-weight: 700;
+            --text-display-md-mobile: 28px;
+            --text-display-md-mobile--line-height: 34px;
+            --text-display-md-mobile--letter-spacing: -0.25px;
+            --text-display-md-mobile--font-weight: 700;
+            --text-headline-lg: 24px;
+            --text-headline-lg--line-height: 32px;
+            --text-headline-lg--letter-spacing: -0.25px;
+            --text-headline-lg--font-weight: 600;
+            --text-headline-md: 20px;
+            --text-headline-md--line-height: 28px;
+            --text-headline-md--letter-spacing: -0.15px;
+            --text-headline-md--font-weight: 600;
+            --text-title-md: 16px;
+            --text-title-md--line-height: 24px;
+            --text-title-md--letter-spacing: 0px;
+            --text-title-md--font-weight: 600;
+            --text-body-lg: 15px;
+            --text-body-lg--line-height: 22px;
+            --text-body-lg--letter-spacing: 0px;
+            --text-body-lg--font-weight: 400;
+            --text-body-md: 14px;
+            --text-body-md--line-height: 20px;
+            --text-body-md--letter-spacing: 0px;
+            --text-body-md--font-weight: 400;
+            --text-body-sm: 13px;
+            --text-body-sm--line-height: 18px;
+            --text-body-sm--letter-spacing: 0px;
+            --text-body-sm--font-weight: 400;
+            --text-label-lg: 14px;
+            --text-label-lg--line-height: 20px;
+            --text-label-lg--letter-spacing: 0.1px;
+            --text-label-lg--font-weight: 500;
+            --text-label-md: 12px;
+            --text-label-md--line-height: 16px;
+            --text-label-md--letter-spacing: 0.2px;
+            --text-label-md--font-weight: 500;
+            --text-label-sm: 11px;
+            --text-label-sm--line-height: 14px;
+            --text-label-sm--letter-spacing: 0.4px;
+            --text-label-sm--font-weight: 600;
+            --text-mono-sm: 12px;
+            --text-mono-sm--line-height: 18px;
+            --text-mono-sm--letter-spacing: 0px;
+            --text-mono-sm--font-weight: 400;
+
+            /* Snappy, functional motion */
+            --ease-state-change: ease-out;
+            --ease-surface-enter: cubic-bezier(0.2, 0, 0, 1);
+            --ease-surface-exit: cubic-bezier(0.3, 0, 1, 1);
+        }
+    </style>
+    <style>
+        .material-symbols-outlined, .material-symbols-rounded, .material-symbols-sharp, .material-icons {
+            display: inline-block;
+            width: 1em;
+            height: 1em;
+            line-height: 1 !important;
+            box-sizing: content-box;
+            overflow: hidden;
+            white-space: nowrap;
+            direction: ltr;
+            vertical-align: middle;
+        }
+        [hidden] { display: none !important; }
+        /* Tailwind v4 orders `.inline-flex` after `.hidden` inside @layer utilities,
+           so pin the display:none toggle for JS show/hide outside the cascade layers. */
+        .hidden { display: none !important; }
+        details > summary { list-style: none; }
+        details > summary::-webkit-details-marker { display: none; }
+        @media (prefers-reduced-motion: reduce) {
+            *, *::before, *::after { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; }
+        }
+    </style>
+
     <script src="https://unpkg.com/htmx.org@2.0.4"></script>
     <script defer src="https://unpkg.com/alpinejs@3.17.6/dist/cdn.min.js"></script>
-    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4">
+
+    <!-- Apply the saved theme before first paint -->
+    <script>
+        (function () {
+            try {
+                if (localStorage.getItem('my-jcloud-theme') === 'dark') {
+                    document.documentElement.classList.add('dark');
+                }
+            } catch (e) {}
+        })();
+    </script>
 </head>
-<body class="bg-gray-100 text-gray-900 min-h-screen">
-    <nav class="bg-gray-900 text-white px-6 py-3 flex items-center gap-6">
-        <span class="font-bold">my-jcloud</span>
-        <a href="/files" class="hover:underline">Files</a>
-        <a href="/settings" class="hover:underline">Settings</a>
-        {% if is_admin %}
-        <a href="/admin" class="hover:underline">Admin</a>
-        {% endif %}
-        <span class="ml-auto text-sm text-gray-300">{{ user_display }} ({{ user_name }})</span>
-    </nav>
-    <main class="max-w-5xl mx-auto px-6 py-8">
-        {% block content %}{% endblock %}
-    </main>
+<body class="bg-light-surface dark:bg-dark-surface text-light-on-surface dark:text-dark-on-surface font-body antialiased">
+    {% block shell %}
+    <div class="min-h-screen flex bg-light-surface dark:bg-dark-surface">
+
+        <!-- Mobile sidebar backdrop -->
+        <div id="sidebar-backdrop" class="fixed inset-0 z-30 bg-light-inverse-surface/40 dark:bg-dark-surface-dim/60 lg:hidden hidden" aria-hidden="true"></div>
+
+        <!-- Left sidebar -->
+        <aside id="sidebar" class="fixed inset-y-0 left-0 z-40 w-[260px] shrink-0 flex flex-col justify-between border-r border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low transform -translate-x-full lg:translate-x-0 lg:static transition-transform duration-[180ms] ease-surface-enter">
+            <div class="flex flex-col gap-gutter-xl p-gutter-xl">
+                <!-- Brand -->
+                <div class="flex items-center justify-between">
+                    <a href="/files" class="flex items-center gap-gutter-md focus-visible:outline focus-visible:outline-2 focus-visible:outline-light-primary dark:focus-visible:outline-dark-primary rounded">
+                        <span class="inline-flex items-center justify-center w-9 h-9 rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary">
+                            <span class="material-symbols-outlined text-[20px]" aria-hidden="true">cloud_done</span>
+                        </span>
+                        <div class="flex flex-col">
+                            <span class="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">my-jcloud</span>
+                            <span class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Self-Hosted Node</span>
+                        </div>
+                    </a>
+                    <button id="close-sidebar-btn" type="button" aria-label="Close navigation" class="lg:hidden inline-flex items-center justify-center w-8 h-8 rounded text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high">
+                        <span class="material-symbols-outlined text-[20px]" aria-hidden="true">close</span>
+                    </button>
+                </div>
+
+                <!-- Primary navigation -->
+                <nav aria-label="Main navigation" class="flex flex-col gap-gutter-xs">
+                    {% if active_nav == "files" %}
+                    <a href="/files" aria-current="page" class="flex items-center gap-gutter-md px-gutter-md py-gutter-sm rounded bg-light-secondary-container dark:bg-dark-secondary-container text-light-on-secondary-container dark:text-dark-on-secondary-container transition-colors duration-[100ms] ease-state-change">
+                        <span class="material-symbols-outlined text-[20px]" style="font-variation-settings: 'FILL' 1;" aria-hidden="true">folder</span>
+                        <span class="font-label text-label-lg whitespace-nowrap">All Files</span>
+                    </a>
+                    {% else %}
+                    <a href="/files" class="flex items-center gap-gutter-md px-gutter-md py-gutter-sm rounded text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high hover:text-light-on-surface dark:hover:text-dark-on-surface transition-colors duration-[100ms] ease-state-change">
+                        <span class="material-symbols-outlined text-[20px]" aria-hidden="true">folder</span>
+                        <span class="font-label text-label-lg whitespace-nowrap">All Files</span>
+                    </a>
+                    {% endif %}
+                    {% if active_nav == "settings" %}
+                    <a href="/settings" aria-current="page" class="flex items-center gap-gutter-md px-gutter-md py-gutter-sm rounded bg-light-secondary-container dark:bg-dark-secondary-container text-light-on-secondary-container dark:text-dark-on-secondary-container transition-colors duration-[100ms] ease-state-change">
+                        <span class="material-symbols-outlined text-[20px]" style="font-variation-settings: 'FILL' 1;" aria-hidden="true">settings</span>
+                        <span class="font-label text-label-lg whitespace-nowrap">Settings</span>
+                    </a>
+                    {% else %}
+                    <a href="/settings" class="flex items-center gap-gutter-md px-gutter-md py-gutter-sm rounded text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high hover:text-light-on-surface dark:hover:text-dark-on-surface transition-colors duration-[100ms] ease-state-change">
+                        <span class="material-symbols-outlined text-[20px]" aria-hidden="true">settings</span>
+                        <span class="font-label text-label-lg whitespace-nowrap">Settings</span>
+                    </a>
+                    {% endif %}
+                    {% if is_admin %}
+                    {% if active_nav == "admin" %}
+                    <a href="/admin" aria-current="page" class="flex items-center gap-gutter-md px-gutter-md py-gutter-sm rounded bg-light-secondary-container dark:bg-dark-secondary-container text-light-on-secondary-container dark:text-dark-on-secondary-container transition-colors duration-[100ms] ease-state-change">
+                        <span class="material-symbols-outlined text-[20px]" style="font-variation-settings: 'FILL' 1;" aria-hidden="true">admin_panel_settings</span>
+                        <span class="font-label text-label-lg whitespace-nowrap">Admin Console</span>
+                    </a>
+                    {% else %}
+                    <a href="/admin" class="flex items-center gap-gutter-md px-gutter-md py-gutter-sm rounded text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high hover:text-light-on-surface dark:hover:text-dark-on-surface transition-colors duration-[100ms] ease-state-change">
+                        <span class="material-symbols-outlined text-[20px]" aria-hidden="true">admin_panel_settings</span>
+                        <span class="font-label text-label-lg whitespace-nowrap">Admin Console</span>
+                    </a>
+                    {% endif %}
+                    {% endif %}
+                </nav>
+            </div>
+
+            <!-- Storage quota progress widget -->
+            <div class="p-gutter-xl">
+                <div class="rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest p-gutter-lg flex flex-col gap-gutter-sm">
+                    <div class="flex items-center justify-between gap-gutter-sm">
+                        <div class="flex items-center gap-gutter-xs">
+                            <span class="material-symbols-outlined text-[18px] text-light-primary dark:text-dark-primary" aria-hidden="true">database</span>
+                            <span class="font-label text-label-lg text-light-on-surface dark:text-dark-on-surface">Storage</span>
+                        </div>
+                        {% if quota_percent < 0 %}
+                        <span class="font-mono text-mono-sm text-light-primary dark:text-dark-primary">Unlimited</span>
+                        {% else %}
+                        <span class="font-mono text-mono-sm tabular-nums text-light-primary dark:text-dark-primary">{{ quota_percent }}%</span>
+                        {% endif %}
+                    </div>
+
+                    {% if quota_percent >= 0 %}
+                    <div class="w-full h-2 rounded-full bg-light-surface-container-highest dark:bg-dark-surface-container-highest overflow-hidden" role="progressbar" aria-valuenow="{{ quota_percent }}" aria-valuemin="0" aria-valuemax="100" aria-label="Storage quota used">
+                        <div class="h-full rounded-full bg-light-primary dark:bg-dark-primary" style="width: {{ quota_percent }}%;"></div>
+                    </div>
+                    {% endif %}
+
+                    <div class="flex flex-col gap-gutter-xs">
+                        <span class="font-body text-body-sm tabular-nums text-light-on-surface dark:text-dark-on-surface">{{ used_display }} of {{ quota_display }} used</span>
+                        {% if quota_percent >= 0 %}
+                        <span class="font-label text-label-md tabular-nums text-light-on-surface-variant dark:text-dark-on-surface-variant">{{ quota_available_display }} available</span>
+                        {% else %}
+                        <span class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">No quota configured</span>
+                        {% endif %}
+                    </div>
+                </div>
+            </div>
+        </aside>
+
+        <!-- Main workspace -->
+        <div class="flex-1 min-w-0 flex flex-col">
+
+            <!-- Top bar: breadcrumb + identity + theme toggle -->
+            <header class="sticky top-0 z-20 flex items-center justify-between gap-gutter-lg px-page-margin py-gutter-lg border-b border-light-outline-variant dark:border-dark-outline-variant bg-light-surface dark:bg-dark-surface">
+                <div class="flex items-center gap-gutter-md min-w-0">
+                    <button id="open-sidebar-btn" type="button" aria-label="Open navigation" class="lg:hidden inline-flex items-center justify-center w-9 h-9 rounded border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low">
+                        <span class="material-symbols-outlined text-[20px]" aria-hidden="true">menu</span>
+                    </button>
+                    {% block breadcrumb %}
+                    <nav aria-label="Breadcrumb">
+                        <ol class="flex flex-wrap items-center gap-gutter-xs">
+                            <li aria-current="page" class="inline-flex items-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded bg-light-surface-container-low dark:bg-dark-surface-container-low">
+                                <span class="material-symbols-outlined text-[18px] text-light-primary dark:text-dark-primary" aria-hidden="true">cloud_done</span>
+                                <span class="font-label text-label-lg text-light-on-surface dark:text-dark-on-surface whitespace-nowrap">my-jcloud</span>
+                            </li>
+                        </ol>
+                    </nav>
+                    {% endblock %}
+                </div>
+
+                <div class="flex items-center gap-gutter-md shrink-0">
+                    <!-- Signed-in identity -->
+                    <div class="hidden sm:flex items-center gap-gutter-sm" title="{{ user_name }}">
+                        <span class="inline-flex items-center justify-center w-8 h-8 rounded-full bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-md" aria-hidden="true">{{ user_display.chars().next().unwrap_or_default() }}</span>
+                        <span class="font-label text-label-lg text-light-on-surface dark:text-dark-on-surface whitespace-nowrap">{{ user_display }}</span>
+                    </div>
+                    <!-- Theme toggle -->
+                    <button id="theme-toggle-btn" type="button" aria-label="Toggle dark mode" title="Toggle dark mode" class="inline-flex items-center justify-center w-9 h-9 rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low hover:text-light-on-surface dark:hover:text-dark-on-surface transition-colors duration-[100ms] ease-state-change">
+                        <span id="theme-icon" class="material-symbols-outlined text-[18px]" aria-hidden="true">dark_mode</span>
+                    </button>
+                </div>
+            </header>
+
+            <!-- Page content -->
+            <main class="flex-1 p-page-margin flex flex-col gap-gutter-xl max-w-[1440px] w-full mx-auto pb-24">
+                {% block content %}{% endblock %}
+            </main>
+        </div>
+    </div>
+
+    <!-- Shell behaviour: theme toggle + mobile drawer (re-runs after every HTMX body swap) -->
+    <script>
+        (function () {
+            var htmlEl = document.documentElement;
+            var themeBtn = document.getElementById('theme-toggle-btn');
+            var themeIcon = document.getElementById('theme-icon');
+
+            function applyTheme(isDark) {
+                if (isDark) {
+                    htmlEl.classList.add('dark');
+                    if (themeIcon) themeIcon.textContent = 'light_mode';
+                } else {
+                    htmlEl.classList.remove('dark');
+                    if (themeIcon) themeIcon.textContent = 'dark_mode';
+                }
+            }
+
+            try {
+                applyTheme(localStorage.getItem('my-jcloud-theme') === 'dark');
+            } catch (e) {}
+
+            if (themeBtn) {
+                themeBtn.addEventListener('click', function () {
+                    var nextDark = !htmlEl.classList.contains('dark');
+                    applyTheme(nextDark);
+                    try {
+                        localStorage.setItem('my-jcloud-theme', nextDark ? 'dark' : 'light');
+                    } catch (e) {}
+                });
+            }
+
+            var sidebar = document.getElementById('sidebar');
+            var backdrop = document.getElementById('sidebar-backdrop');
+            var openBtn = document.getElementById('open-sidebar-btn');
+            var closeBtn = document.getElementById('close-sidebar-btn');
+
+            function toggleSidebar(open) {
+                if (!sidebar || !backdrop) return;
+                if (open) {
+                    sidebar.classList.remove('-translate-x-full');
+                    backdrop.classList.remove('hidden');
+                } else {
+                    sidebar.classList.add('-translate-x-full');
+                    backdrop.classList.add('hidden');
+                }
+            }
+
+            if (openBtn) openBtn.addEventListener('click', function () { toggleSidebar(true); });
+            if (closeBtn) closeBtn.addEventListener('click', function () { toggleSidebar(false); });
+            if (backdrop) backdrop.addEventListener('click', function () { toggleSidebar(false); });
+
+            // HTMX does not auto-process forms inserted by Alpine's x-if
+            // templates (share forms, upload/new-folder panels), so wire them
+            // up manually as soon as they appear in the DOM.
+            if (window.htmx && window.MutationObserver) {
+                var processNode = function (node) {
+                    if (node.nodeType !== 1) return;
+                    var isHx = node.matches && node.matches('[hx-post],[hx-get],[hx-vals]');
+                    if (isHx) window.htmx.process(node);
+                    if (node.querySelectorAll) {
+                        node.querySelectorAll('[hx-post],[hx-get],[hx-vals]').forEach(function (el) {
+                            window.htmx.process(el);
+                        });
+                    }
+                };
+                new MutationObserver(function (mutations) {
+                    mutations.forEach(function (m) {
+                        m.addedNodes.forEach(processNode);
+                    });
+                }).observe(document.body, { childList: true, subtree: true });
+            }
+        })();
+    </script>
+    {% block scripts %}{% endblock %}
+    {% endblock %}
 </body>
 </html>

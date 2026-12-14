@@ -4,7 +4,7 @@ use askama::Template;
 use crate::auth::extractor::authenticate_dav;
 use crate::config::AppConfig;
 use crate::error::AppError;
-use crate::web::render;
+use crate::web::{quota_available_display, quota_percent, render, size_display};
 
 #[derive(Template)]
 #[template(path = "settings.html")]
@@ -12,6 +12,12 @@ struct SettingsTemplate {
     user_name: String,
     user_display: String,
     is_admin: bool,
+    active_nav: String,
+    used_display: String,
+    quota_display: String,
+    quota_percent: i64,
+    quota_available_display: String,
+    ssh_host: String,
     app_passwords: Vec<AppPasswordRow>,
     ssh_keys: Vec<SshKeyRow>,
     new_app_password: String,
@@ -53,11 +59,27 @@ async fn load_and_render(
     .bind(&user.id)
     .fetch_all(pool)
     .await;
+    let ssh_host = config
+        .server
+        .external_url
+        .trim_start_matches("https://")
+        .trim_start_matches("http://")
+        .split([':', '/'])
+        .next()
+        .filter(|host| !host.is_empty())
+        .unwrap_or("localhost")
+        .to_string();
     match (app_passwords, ssh_keys) {
         (Ok(passwords), Ok(keys)) => render(SettingsTemplate {
             user_name: user.username.clone(),
             user_display: user.display_name.clone(),
             is_admin: user.role == "admin",
+            active_nav: "settings".to_string(),
+            used_display: size_display(user.used_bytes),
+            quota_display: size_display(user.quota_bytes),
+            quota_percent: quota_percent(user.used_bytes, user.quota_bytes),
+            quota_available_display: quota_available_display(user.used_bytes, user.quota_bytes),
+            ssh_host,
             app_passwords: passwords,
             ssh_keys: keys,
             new_app_password,
