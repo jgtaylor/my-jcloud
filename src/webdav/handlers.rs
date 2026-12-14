@@ -23,6 +23,17 @@ pub enum DavTree {
     Staging,
 }
 
+/// Map a filesystem error onto `AppError`, translating ENOENT into a proper
+/// 404 instead of 503. Clients (KIO, Nextcloud Desktop) PROPFIND resources
+/// to test existence before acting on them; a 503 there makes them retry or
+/// surface a misleading "service unavailable" error.
+fn fs_error(e: std::io::Error, path: &Path) -> AppError {
+    match e.kind() {
+        std::io::ErrorKind::NotFound => AppError::NotFound(path.display().to_string()),
+        _ => AppError::Io(e),
+    }
+}
+
 /// `GET/PUT/... /remote.php/dav/files/{username}`
 pub async fn files_root(
     req: HttpRequest,
@@ -279,7 +290,7 @@ async fn propstat(
         format!("{prefix}/{}", xml_escape(&rel))
     };
 
-    let meta = std::fs::metadata(abs)?;
+    let meta = std::fs::metadata(abs).map_err(|e| fs_error(e, abs))?;
     let is_dir = meta.is_dir();
     let etag = storage::etag_of(abs).await?;
     let size = if is_dir { 0 } else { meta.len() as i64 };
@@ -365,9 +376,10 @@ async fn propfind(
     xml.push_str(&propstat(pool, user, root, username, &dav_base, abs).await?);
 
     if depth_level >= 1 {
-        let meta = std::fs::metadata(abs)?;
+        let meta = std::fs::metadata(abs).map_err(|e| fs_error(e, abs))?;
         if meta.is_dir() {
-            let mut children: Vec<PathBuf> = std::fs::read_dir(abs)?
+            let mut children: Vec<PathBuf> = std::fs::read_dir(abs)
+                .map_err(|e| fs_error(e, abs))?
                 .filter_map(|e| e.ok())
                 .map(|e| e.path())
                 .collect();
