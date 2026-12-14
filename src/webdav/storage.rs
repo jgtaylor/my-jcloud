@@ -468,6 +468,76 @@ pub async fn recompute_used_bytes(
     Ok(())
 }
 
+/// Outcome of parsing a `Range` header against a resource of `total` bytes.
+pub enum RangePlan {
+    /// The requested range cannot be satisfied — answer 416 with
+    /// `Content-Range: bytes */<total>`.
+    Unsatisfiable,
+    /// A single satisfiable range (inclusive, 0-based).
+    Single { start: u64, end: u64 },
+}
+
+/// Parse a `Range` header value (RFC 9110 §14.2) against a resource of
+/// `total` bytes.
+///
+/// Returns `None` when the header is absent, malformed, or not a `bytes=`
+/// unit specifier — callers then serve the whole entity. Only the *first*
+/// range specifier is honored; multipart byterange responses are not
+/// produced (clients that send multiple ranges get the first one).
+pub fn parse_range(value: &str, total: u64) -> Option<RangePlan> {
+    let value = value.trim();
+    let spec = value
+        .get(..6)
+        .filter(|p| p.eq_ignore_ascii_case("bytes="))
+        .map(|_| &value[6..])?;
+    let spec = spec.split(',').next()?.trim();
+    if spec.is_empty() {
+        return None;
+    }
+    let (start_s, end_s) = spec.split_once('-')?;
+    if total == 0 {
+        return Some(RangePlan::Unsatisfiable);
+    }
+    match (start_s.is_empty(), end_s.is_empty()) {
+        // Suffix range: the last N bytes.
+        (true, false) => {
+            let n: u64 = end_s.trim().parse().ok()?;
+            if n == 0 {
+                return Some(RangePlan::Unsatisfiable);
+            }
+            let start = total.saturating_sub(n);
+            Some(RangePlan::Single {
+                start,
+                end: total - 1,
+            })
+        }
+        // Open-ended range: from the start offset to EOF.
+        (false, true) => {
+            let start: u64 = start_s.trim().parse().ok()?;
+            if start >= total {
+                return Some(RangePlan::Unsatisfiable);
+            }
+            Some(RangePlan::Single {
+                start,
+                end: total - 1,
+            })
+        }
+        // Closed range.
+        (false, false) => {
+            let start: u64 = start_s.trim().parse().ok()?;
+            let end: u64 = end_s.trim().parse().ok()?;
+            if start > end || start >= total {
+                return Some(RangePlan::Unsatisfiable);
+            }
+            Some(RangePlan::Single {
+                start,
+                end: end.min(total - 1),
+            })
+        }
+        (true, true) => Some(RangePlan::Unsatisfiable),
+    }
+}
+
 /// RFC-7231 formatted last-modified timestamp for HTTP headers.
 pub fn http_date(meta: &std::fs::Metadata) -> String {
     meta.modified()
@@ -477,4 +547,16 @@ pub fn http_date(meta: &std::fs::Metadata) -> String {
             dt.format("%a, %d %b %Y %H:%M:%S GMT").to_string()
         })
         .unwrap_or_else(|| "Thu, 01 Jan 1970 00:00:00 GMT".to_string())
+}
+#[cfg(test)]
+mod range_tests {
+    use super::*;
+    #[test]
+    fn parse_basics() {
+        assert!(matches!(parse_range("bytes=0-3", 10), Some(RangePlan::Single{start:0,end:3})));
+        assert!(matches!(parse_range("bytes=7-", 10), Some(RangePlan::Single{start:7,end:9})));
+        assert!(matches!(parse_range("bytes=-2", 10), Some(RangePlan::Single{start:8,end:9})));
+        assert!(matches!(parse_range("bytes=20-25", 10), Some(RangePlan::Unsatisfiable)));
+        assert!(parse_range("items=0-3", 10).is_none());
+    }
 }

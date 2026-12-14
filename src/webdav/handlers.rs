@@ -203,6 +203,7 @@ fn options() -> HttpResponse {
             "Allow",
             "OPTIONS, GET, HEAD, PUT, DELETE, MKCOL, MOVE, COPY, PROPFIND",
         ))
+        .insert_header(("Accept-Ranges", "bytes"))
         .finish()
 }
 
@@ -234,15 +235,51 @@ async fn serve(
 
     let content_type = storage::mime_for(abs);
     let last_modified = storage::http_date(&meta);
+    let total = meta.len();
     let mut response = HttpResponse::Ok();
     response
         .content_type(content_type)
         .insert_header(("ETag", etag))
         .insert_header(("Last-Modified", last_modified))
-        .insert_header(("Content-Length", meta.len()));
+        .insert_header(("Accept-Ranges", "bytes"))
+        .insert_header(("Content-Length", total));
     if head_only {
         return Ok(response.finish());
     }
+
+    // Byte-range support (D7): interrupted downloads can resume instead of
+    // restarting from scratch (rclone and similar tools rely on this).
+    // Only single ranges are served; unsatisfiable ranges answer 416.
+    if let Some(range_value) = headers.get("Range").and_then(|v| v.to_str().ok()) {
+        if let Some(plan) = storage::parse_range(range_value, total) {
+            match plan {
+                storage::RangePlan::Unsatisfiable => {
+                    let mut resp = response;
+                    resp.insert_header(("Content-Range", format!("bytes */{total}")));
+                    resp.insert_header(("Content-Length", 0));
+                    return Ok(resp
+                        .status(actix_web::http::StatusCode::RANGE_NOT_SATISFIABLE)
+                        .finish());
+                }
+                storage::RangePlan::Single { start, end } => {
+                    let len = end - start + 1;
+                    let mut resp = response;
+                    resp.insert_header((
+                        "Content-Range",
+                        format!("bytes {start}-{end}/{total}"),
+                    ));
+                    resp.insert_header(("Content-Length", len));
+                    let mut file = tokio::fs::File::open(abs).await?;
+                    use tokio::io::{AsyncReadExt, AsyncSeekExt};
+                    file.seek(std::io::SeekFrom::Start(start)).await?;
+                    return Ok(resp
+                        .status(actix_web::http::StatusCode::PARTIAL_CONTENT)
+                        .streaming(tokio_util::io::ReaderStream::new(file.take(len))));
+                }
+            }
+        }
+    }
+
     // Stream the file from disk; ReaderStream yields `Result<Bytes, io::Error>`.
     let file = tokio::fs::File::open(abs).await?;
     Ok(response.streaming(tokio_util::io::ReaderStream::new(file)))

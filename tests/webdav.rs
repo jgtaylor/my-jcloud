@@ -1023,6 +1023,153 @@ async fn copy_preserves_mtime() {
     std::fs::remove_dir_all(&data_dir).ok();
 }
 
+/// D7 range requests: single-range GETs answer 206 with correct
+/// `Content-Range` (closed, open-ended, and suffix forms), unsatisfiable
+/// ranges answer 416, and `Accept-Ranges: bytes` is advertised on
+/// GET/HEAD/OPTIONS.
+#[actix_web::test]
+async fn range_requests() {
+    let data_dir = temp_data_dir("ranges");
+    let server = spawn_server(data_dir.clone()).await;
+    let (username, password, _user_id) = seed_user(&server, "ranger").await;
+    let auth = basic(&username, &password);
+    let auth_slice: Vec<(String, String)> = vec![(auth.0.clone(), auth.1.clone())];
+    let path = "/remote.php/dav/files/ranger/range.bin";
+
+    let contents: Vec<u8> = (b'0'..=b'9').collect(); // 10 bytes
+    let (status, _) = http(server.addr, "PUT", path, &auth_slice, &contents).await;
+    assert_eq!(status, 201, "PUT source");
+
+    // Closed range -> 206 + exact slice.
+    let (status, headers, body) = http_with_headers(
+        server.addr,
+        "GET",
+        path,
+        &[
+            (auth.0.as_str(), auth.1.as_str()),
+            ("Range", "bytes=0-3"),
+        ],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 206, "closed range");
+    assert_eq!(body, &b"0123"[..], "closed range body");
+    assert!(
+        header_value(&headers, "Content-Range").as_deref() == Some("bytes 0-3/10"),
+        "content-range: {:?}",
+        header_value(&headers, "Content-Range")
+    );
+    assert_eq!(
+        header_value(&headers, "Accept-Ranges").as_deref(),
+        Some("bytes"),
+        "accept-ranges on GET"
+    );
+
+    // Open-ended range -> from offset to EOF.
+    let (status, headers, body) = http_with_headers(
+        server.addr,
+        "GET",
+        path,
+        &[
+            (auth.0.as_str(), auth.1.as_str()),
+            ("Range", "bytes=7-"),
+        ],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 206, "open-ended range");
+    assert_eq!(body, &b"789"[..], "open-ended range body");
+    assert!(
+        header_value(&headers, "Content-Range").as_deref() == Some("bytes 7-9/10"),
+        "content-range open-ended: {:?}",
+        header_value(&headers, "Content-Range")
+    );
+
+    // Suffix range -> last N bytes.
+    let (status, _, body) = http_with_headers(
+        server.addr,
+        "GET",
+        path,
+        &[
+            (auth.0.as_str(), auth.1.as_str()),
+            ("Range", "bytes=-2"),
+        ],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 206, "suffix range");
+    assert_eq!(body, &b"89"[..], "suffix range body");
+
+    // Unsatisfiable range -> 416 + Content-Range: bytes */10.
+    let (status, headers, _) = http_with_headers(
+        server.addr,
+        "GET",
+        path,
+        &[
+            (auth.0.as_str(), auth.1.as_str()),
+            ("Range", "bytes=20-25"),
+        ],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 416, "unsatisfiable range");
+    assert!(
+        header_value(&headers, "Content-Range").as_deref() == Some("bytes */10"),
+        "content-range unsatisfiable: {:?}",
+        header_value(&headers, "Content-Range")
+    );
+
+    // Malformed Range values fall back to the whole entity.
+    let (status, _, body) = http_with_headers(
+        server.addr,
+        "GET",
+        path,
+        &[
+            (auth.0.as_str(), auth.1.as_str()),
+            ("Range", "items=0-3"),
+        ],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200, "unknown range unit -> 200");
+    assert_eq!(body, contents, "whole entity served");
+
+    // HEAD advertises Accept-Ranges.
+    let (status, headers, _) = http_with_headers(
+        server.addr,
+        "HEAD",
+        path,
+        &auth_slice,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200, "HEAD");
+    assert_eq!(
+        header_value(&headers, "Accept-Ranges").as_deref(),
+        Some("bytes"),
+        "accept-ranges on HEAD"
+    );
+
+    // OPTIONS advertises Accept-Ranges.
+    let (status, headers, _) = http_with_headers(
+        server.addr,
+        "OPTIONS",
+        path,
+        &auth_slice,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200, "OPTIONS");
+    assert_eq!(
+        header_value(&headers, "Accept-Ranges").as_deref(),
+        Some("bytes"),
+        "accept-ranges on OPTIONS"
+    );
+
+    server._handle.abort();
+    std::fs::remove_dir_all(&data_dir).ok();
+}
+
 async fn row_etag(pool: &sqlx::SqlitePool, user_id: &str, rel: &str) -> String {
     sqlx::query_scalar::<_, String>(
         "SELECT etag FROM files_metadata WHERE user_id = ? AND rel_path = ?",
