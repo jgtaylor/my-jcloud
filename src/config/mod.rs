@@ -69,6 +69,11 @@ pub struct AuthConfig {
     pub default_quota_gb: u64,
     /// Group (from `Remote-Groups`) whose members receive `role = 'admin'`.
     pub admin_group: String,
+    /// Dev convenience: identity to use when no reverse-proxy headers are
+    /// present, so the web UI works on a bare localhost without Caddy +
+    /// Authelia. The user is provisioned (if missing) with admin rights.
+    /// Left unset in production, where headers are always injected.
+    pub dev_user: Option<String>,
 }
 
 impl Default for AuthConfig {
@@ -78,6 +83,7 @@ impl Default for AuthConfig {
             auto_create_users: true,
             default_quota_gb: 25,
             admin_group: "jcloud-admins".to_string(),
+            dev_user: None,
         }
     }
 }

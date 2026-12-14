@@ -158,6 +158,14 @@ async fn run(
     let abs = storage::resolve_within(&root, &rel)?;
 
     let method = req.method().as_str();
+    tracing::debug!(
+        method,
+        user = %user.username,
+        tree = match tree { DavTree::Files => "files", DavTree::Staging => "staging" },
+        rel = %rel,
+        abs = %abs.display(),
+        "webdav dispatch"
+    );
     match method {
         "PROPFIND" => {
             let depth = headers

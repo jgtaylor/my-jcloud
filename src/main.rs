@@ -16,6 +16,10 @@ async fn main() -> std::io::Result<()> {
         .with(tracing_subscriber::fmt::layer())
         .init();
 
+    // Bridge `log` crate output (actix-web request/access/error logs) into
+    // the tracing subscriber so RUST_LOG covers everything uniformly.
+    tracing_log::LogTracer::init().ok();
+
     run().await.map_err(|err| std::io::Error::new(std::io::ErrorKind::Other, err))
 }
 
@@ -52,6 +56,9 @@ async fn run() -> anyhow::Result<()> {
         let app = App::new()
             .app_data(web::Data::new(pool.clone()))
             .app_data(web::Data::new(config.clone()))
+            // Request/access logging (bridged into tracing by LogTracer in
+            // main), so every WebDAV/OCS/UI request shows up in the log.
+            .wrap(actix_web::middleware::Logger::default())
             .service(api::status::healthz)
             .service(api::status::status_php)
             .service(auth::login_flow::login_v2_start)

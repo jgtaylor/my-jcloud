@@ -136,6 +136,10 @@ pub async fn create_user(
 /// `Remote-Email` / `Remote-Groups` injected by Caddy + Authelia and
 /// auto-provisions the user on first login if `auth.auto_create_users`.
 /// Returns an error when the identity is missing or not permitted.
+///
+/// When no headers are present and `auth.dev_user` is configured, that
+/// username is used instead (with admin rights) so the web UI works on a
+/// bare localhost without a reverse proxy.
 pub async fn authenticate_from_headers(
     pool: &SqlitePool,
     config: &AppConfig,
@@ -143,9 +147,13 @@ pub async fn authenticate_from_headers(
     remote_email: Option<&str>,
     remote_groups: &[String],
 ) -> Result<UserRow, AppError> {
-    let username = remote_user.ok_or_else(|| {
-        AppError::Unauthorized("missing Remote-User header".to_string())
-    })?;
+    let dev_fallback = remote_user.is_none() && config.auth.dev_user.is_some();
+    let username = match (remote_user, config.auth.dev_user.as_deref()) {
+        (Some(u), _) => Some(u),
+        (None, Some(dev)) => Some(dev),
+        (None, None) => None,
+    }
+    .ok_or_else(|| AppError::Unauthorized("missing Remote-User header".to_string()))?;
 
     match get_user_by_username(pool, username).await? {
         Some(user) => {
@@ -162,9 +170,12 @@ pub async fn authenticate_from_headers(
                 .filter(|e| !e.is_empty())
                 .map(|e| e.to_string())
                 .unwrap_or_else(|| format!("{username}@users.local"));
-            let role = if remote_groups
-                .iter()
-                .any(|g| g == &config.auth.admin_group)
+            // The dev fallback always gets admin rights (no proxy supplies
+            // groups); header auth follows the admin_group membership.
+            let role = if dev_fallback
+                || remote_groups
+                    .iter()
+                    .any(|g| g == &config.auth.admin_group)
             {
                 "admin"
             } else {
