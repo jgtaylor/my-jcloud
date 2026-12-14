@@ -4,6 +4,13 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.89"
 
+[profile.dev]
+# Free CPU win for dev/test rounds: large WebDAV transfers showed the stock
+# debug build burning a full core (per-request tree walks + sqlx logging at
+# opt-level 0). opt-level 2 keeps `cargo run` fast to compile while making
+# dev builds competitive with release for benchmarking.
+opt-level = 2
+
 [dependencies]
 # Web & Async Runtime
 actix-web = "4.23.0"

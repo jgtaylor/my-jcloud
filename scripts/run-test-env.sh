@@ -9,10 +9,16 @@
 #
 # All settings are injected through MYJCLOUD_* environment variables, so the
 # instance behaves exactly like the documented dev setup: port 8081, external
-# URL http://localhost:8081, verbose request tracing, dev-user auth fallback,
-# and its SSH host key inside the data directory. Whatever currently holds
-# port 8081 is stopped first (the SSH/rsync listener on 2222 belongs to the
-# same binary and dies with it).
+# URL http://localhost:8081, request tracing, dev-user auth fallback, and its
+# SSH host key inside the data directory. Whatever currently holds port 8081
+# is stopped first (the SSH/rsync listener on 2222 belongs to the same binary
+# and dies with it).
+#
+# The server runs as a release build (opt-level 3, no debug assertions) and
+# sqlx query logging is off by default: both were measured to matter during
+# large transfers (see docs/IRL_TESTS.md, "CPU during large transfers").
+# RUST_LOG can still be overridden from the environment if more detail is
+# needed for a test round.
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -48,7 +54,9 @@ mkdir -p "$DATA_DIR"
   echo "=== run-test-env $(date -u +%FT%TZ) data_dir=$DATA_DIR_NAME port=$PORT ==="
 } | tee -a "$LOG"
 
-export RUST_LOG="my_jcloud=trace,sqlx=debug,actix_web=info,actix_http=off,actix_server=off,mio=off"
+# sqlx=warn (not debug): ~10 logged queries per request dominated CPU during
+# bulk transfers. Override RUST_LOG externally if a round needs query detail.
+export RUST_LOG="${RUST_LOG:-my_jcloud=trace,sqlx=warn,actix_web=info,actix_http=off,actix_server=off,mio=off}"
 export MYJCLOUD_SERVER__PORT="$PORT"
 export MYJCLOUD_SERVER__DATA_DIR="$DATA_DIR"
 export MYJCLOUD_SERVER__EXTERNAL_URL="http://localhost:$PORT"
@@ -61,4 +69,4 @@ echo "web UI   : http://localhost:$PORT/files"
 echo "WebDAV   : http://localhost:$PORT/remote.php/dav/files/jgtaylor"
 echo
 
-cargo run 2>&1 | tee -a "$LOG"
+cargo run --release 2>&1 | tee -a "$LOG"
