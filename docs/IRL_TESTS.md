@@ -237,7 +237,8 @@ once ETag propagation and quota accounting become incremental.
 propagation — store directory ETags in the database and recompute only the
 changed path plus its ancestors from child *rows* instead of disk walks —
 and delta-based `used_bytes` (± size per operation) instead of full-tree
-recomputation.
+recomputation. **Implemented and measured — see "Incremental ETag +
+delta-quota fix" below.**
 
 ## Bulk transfer session — 9,826 files / 6.8 GB (2026-12-14)
 
@@ -290,3 +291,63 @@ one core while each PUT walks an ever-larger tree. At the observed growth
 rate the cost is quadratic in transfer size; the deferred incremental-ETag
 + delta-quota fix is what makes the small-file phase stop degrading as the
 tree grows.
+
+## Incremental ETag + delta-quota fix — O(N²) → O(N) (2026-12-14)
+
+The deferred fix above is implemented: directory ETags are now propagated
+through `files_metadata` rows instead of disk walks, and `used_bytes` is
+maintained with O(1) deltas on the hot paths.
+
+**What changed (`src/webdav/storage.rs`, `src/webdav/handlers.rs`):**
+
+- **Directory ETags from the index:** `children_digest` hashes the sorted
+  `name:child_etag` list from `files_metadata` rows — one indexed query per
+  directory, exactly the value `etag_of` used to produce by walking the
+  subtree. `propagate_etags` walks ancestors upward and stops at the first
+  unchanged level; it auto-creates missing parent rows (PUT/MKCOL create
+  parents on disk, so propagation must index them, as the old recursive
+  `sync_entry` did).
+- **`sync_tree` restructured:** raw upserts with placeholder directory ETags,
+  then one bottom-up digest pass deepest-first — a full re-index is O(entries)
+  instead of O(entries × depth × subtree).
+- **Delta quota:** PUT applies `written − old_size`, DELETE subtracts an
+  indexed subtree sum, chunked-assembly MOVE adds the assembled file size.
+  `recompute_used_bytes` is now a single SQL aggregate, kept for the
+  one-shot paths (rsync completion, admin re-index, web-UI bulk upload),
+  which now prune stale rows before re-indexing.
+- **PROPFIND** reads each entry's ETag from its row (one indexed lookup that
+  also returns the file id); directory listings no longer re-walk subtrees.
+  Never-indexed entries fall back to a disk hash.
+
+**A/B measurement** — identical synthetic tree (4,256 × 1 KiB files across
+437 directories), release builds, old binary vs new binary, same machine:
+
+| metric | before | after | speedup |
+| --- | --- | --- | --- |
+| shallow overwrite (mean) | 27.1 ms | 0.5 ms | **54×** |
+| deep new-path PUT, auto-created dirs (mean) | 13.2 ms | 0.7 ms | **19×** |
+| bulk 2,000 small files (throughput) | 30.4 files/s (65.7 s) | 1,475.6 files/s (1.4 s) | **49×** |
+| 1 MiB PUT (mean) | 38.8 ms | 1.5 ms | **26×** |
+| server CPU per bulk PUT | 37.2 ms | 0.64 ms | **58×** |
+| admin re-index, 4,256 files | 71.3 s | 0.4 s | **~180×** |
+
+![PUT latency before/after](assets/irl-tests/etag-fix-latency.png)
+
+![CPU per PUT and re-index](assets/irl-tests/etag-fix-cpu.png)
+
+![Throughput vs tree growth](assets/irl-tests/etag-fix-throughput.png)
+
+The old binary also *degrades as the tree grows* — a mid-run re-measurement
+at 6,379 files showed shallow PUTs climb 27.1 → 37.9 ms and bulk throughput
+drop 30.4 → 26.6 files/s, while the new binary's per-write cost is flat in
+tree size. The 21-test suite passes, including a new test covering ETag
+propagation, parent-row auto-creation, sibling early-exit, and exact quota
+deltas across overwrites and subtree deletes.
+
+Projected effect on the earlier sessions: the 9,826-file / 10.8-minute
+transfer's small-file phase (8,254 files at 15.7 PUTs/s while the median PUT
+climbed 22 → 120 ms) no longer degrades with tree size — server-side write
+cost becomes flat and the ~1-core pin drops to near zero. The ceiling then
+shifts to the client (KIO's serial request pipeline and PROPFIND chatter)
+and to SQLite WAL commits, so expect client-side throughput to bound the
+session rather than server CPU.

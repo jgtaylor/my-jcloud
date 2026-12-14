@@ -151,11 +151,18 @@ impl Drop for RsyncHandler {
             let config = self.shared.config.clone();
             handle.spawn(async move {
                 let root = crate::webdav::storage::user_root(&config, &username);
+                // Drop stale rows first: rsync may have deleted files on disk,
+                // and the re-index below only adds/updates what exists now.
+                if let Err(err) =
+                    crate::webdav::storage::remove_metadata(&pool, &user_id, "").await
+                {
+                    tracing::warn!(%err, %username, "re-index after rsync: pruning failed");
+                    return;
+                }
                 match crate::webdav::storage::sync_tree(&pool, &user_id, &root).await {
                     Ok(()) => {
                         if let Err(err) =
-                            crate::webdav::storage::recompute_used_bytes(&pool, &user_id, &root)
-                                .await
+                            crate::webdav::storage::recompute_used_bytes(&pool, &user_id).await
                         {
                             tracing::warn!(%err, %username, "re-index after rsync: quota recompute failed");
                         }

@@ -189,10 +189,10 @@ async fn run(
         "GET" => serve(&abs, false).await,
         "HEAD" => serve(&abs, true).await,
         "PUT" => {
-            put(payload, &headers, pool, config, &user, username, &root, &abs, tree).await
+            put(payload, &headers, pool, &user, &root, &abs, tree).await
         }
         "MKCOL" => mkcol(pool, &user, &root, &abs, tree).await,
-        "DELETE" => delete(pool, config, &user, &root, &abs, &rel).await,
+        "DELETE" => delete(pool, &user, &root, &abs, &rel).await,
         "MOVE" => {
             move_resource(req, pool, config, &user, &abs, &rel, tree).await
         }
@@ -314,7 +314,6 @@ async fn propstat(
 
     let meta = std::fs::metadata(abs).map_err(|e| fs_error(e, abs))?;
     let is_dir = meta.is_dir();
-    let etag = storage::etag_of(abs).await?;
     let size = if is_dir { 0 } else { meta.len() as i64 };
     let content_type = if is_dir {
         "httpd/unix-directory".to_string()
@@ -328,15 +327,25 @@ async fn propstat(
     // existing directory is silently ignored.
     let perms = if is_dir { "RGDNVCK" } else { "RGDNVW" };
     let last_modified = storage::http_date(&meta);
-    let file_id: Option<i64> = if rel.is_empty() {
+    // One indexed lookup for both the file id and the ETag: directory rows
+    // carry the propagated ETag, so listing a directory no longer re-walks
+    // every child subtree. Never-indexed entries fall back to a disk hash
+    // (files: one stat; directories: subtree walk, rare).
+    let row: Option<(i64, String)> = if rel.is_empty() {
         None
     } else {
-        sqlx::query_scalar("SELECT file_id FROM files_metadata WHERE user_id = ? AND rel_path = ?")
+        sqlx::query_as("SELECT file_id, etag FROM files_metadata WHERE user_id = ? AND rel_path = ?")
             .bind(&user.id)
             .bind(&rel)
             .fetch_optional(pool)
             .await?
     };
+    let etag = match &row {
+        Some((_, etag)) => etag.clone(),
+        None if is_dir => storage::children_digest(pool, &user.id, &rel).await?,
+        None => storage::etag_of(abs).await?,
+    };
+    let file_id: Option<i64> = row.map(|(id, _)| id);
     let oc_fileid = match file_id {
         Some(id) => format!("<oc:fileid>{id}</oc:fileid>"),
         None => String::new(),
@@ -428,9 +437,7 @@ async fn put(
     mut payload: actix_web::web::Payload,
     headers: &HeaderMap,
     pool: &sqlx::SqlitePool,
-    config: &AppConfig,
     user: &UserRow,
-    username: &str,
     root: &Path,
     abs: &Path,
     tree: DavTree,
@@ -500,12 +507,13 @@ async fn put(
 
     // Staging chunks live outside the files tree: never index them and never
     // count them toward used_bytes (the OC-Total-Length pre-check above is
-    // what enforces quota for in-flight chunked uploads).
+    // what enforces quota for in-flight chunked uploads). Files-tree writes
+    // apply an O(1) quota delta (bytes written minus the old file size) —
+    // sync_entry propagates the directory ETags incrementally.
     if tree == DavTree::Files {
         storage::sync_entry(pool, &user.id, root, abs).await?;
+        storage::adjust_used_bytes(pool, &user.id, written - old_size).await?;
     }
-    storage::recompute_used_bytes(pool, &user.id, &storage::user_root(config, username))
-        .await?;
 
     let etag = storage::etag_of(abs).await?;
     let mut response = if existed {
@@ -553,7 +561,6 @@ async fn mkcol(
 
 async fn delete(
     pool: &sqlx::SqlitePool,
-    config: &AppConfig,
     user: &UserRow,
     root: &Path,
     abs: &Path,
@@ -569,24 +576,14 @@ async fn delete(
     } else {
         std::fs::remove_file(abs)?;
     }
+    // Quota delta from one indexed subtree sum (staging deletes match no
+    // rows, so files-tree quota is untouched — same guarantee as before,
+    // now without walking the whole tree).
+    let removed = storage::subtree_used_bytes(pool, &user.id, rel).await?;
     storage::remove_metadata(pool, &user.id, rel).await?;
-    // Refresh the parent directory's etag after the subtree change.
-    if let Some(parent_rel) = Path::new(rel).parent() {
-        let parent_rel = parent_rel.to_string_lossy().to_string();
-        if !parent_rel.is_empty() {
-            let parent_abs = root.join(&parent_rel);
-            if parent_abs.exists() {
-                storage::sync_entry(pool, &user.id, root, &parent_abs).await?;
-            }
-        }
-    }
-    // Quota always reflects the files tree, even when deleting staging.
-    storage::recompute_used_bytes(
-        pool,
-        &user.id,
-        &storage::user_root(config, &user.username),
-    )
-    .await?;
+    // Propagate the ETag change upward through ancestor directory rows.
+    storage::propagate_etags(pool, &user.id, root, rel).await?;
+    storage::adjust_used_bytes(pool, &user.id, -removed).await?;
     Ok(HttpResponse::NoContent().finish())
 }
 
@@ -716,14 +713,13 @@ async fn move_resource(
         if let Some(st) = mtime {
             std::fs::set_times(&dest_abs, FileTimes::new().set_modified(st))?;
         }
+        // sync_entry indexes the assembled file and propagates its ETag
+        // change upward through the ancestor directory rows.
         storage::sync_entry(pool, &user.id, &files_root, &dest_abs).await?;
-        if let Some(parent_rel) = Path::new(&dest_rel).parent() {
-            let parent_abs = files_root.join(parent_rel.to_string_lossy().to_string());
-            if parent_abs.exists() {
-                storage::sync_entry(pool, &user.id, &files_root, &parent_abs).await?;
-            }
-        }
-        storage::recompute_used_bytes(pool, &user.id, &files_root).await?;
+        // The assembled file counts toward quota for the first time
+        // (staging chunks were never counted).
+        let dest_size = std::fs::metadata(&dest_abs).map(|m| m.len() as i64).unwrap_or(0);
+        storage::adjust_used_bytes(pool, &user.id, dest_size).await?;
 
         // The desktop client hard-requires an OC-FileID response header on
         // the assembly MOVE ("Missing File ID from server",
@@ -764,18 +760,12 @@ async fn move_resource(
     }
 
     storage::remove_metadata(pool, &user.id, rel).await?;
+    // Propagate the source-side parents (their child sets changed) and the
+    // destination side; a rename changes no bytes, so quota stays put.
+    storage::propagate_etags(pool, &user.id, &files_root, rel).await?;
     storage::sync_entry(pool, &user.id, &files_root, &dest_abs).await?;
     if is_dir {
         storage::sync_tree(pool, &user.id, &files_root).await?;
-    }
-    if let Some(parent_rel) = Path::new(rel).parent() {
-        let parent_rel = parent_rel.to_string_lossy().to_string();
-        if !parent_rel.is_empty() {
-            let parent_abs = files_root.join(&parent_rel);
-            if parent_abs.exists() {
-                storage::sync_entry(pool, &user.id, &files_root, &parent_abs).await?;
-            }
-        }
     }
     Ok(moved_response(mtime))
 }
@@ -853,6 +843,7 @@ async fn copy_resource(
         storage::sync_tree(pool, &user.id, &files_root).await?;
     }
     // Quota always reflects the files tree, even for staging-tree copies.
-    storage::recompute_used_bytes(pool, &user.id, &files_root).await?;
+    // Copies are rare, so a single aggregate recompute is fine here.
+    storage::recompute_used_bytes(pool, &user.id).await?;
     Ok(HttpResponse::Created().finish())
 }

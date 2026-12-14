@@ -315,14 +315,13 @@ pub async fn delete(
                 } else {
                     format!("{dir}/{}", form.name)
                 };
+                let removed =
+                    crate::webdav::storage::subtree_used_bytes(pool.get_ref(), &user.id, &rel)
+                        .await?;
                 crate::webdav::storage::remove_metadata(pool.get_ref(), &user.id, &rel).await?;
-                if !dir.is_empty() {
-                    let parent_abs = resolve_dir(&root, &dir)?;
-                    let _ =
-                        crate::webdav::storage::sync_entry(pool.get_ref(), &user.id, &root, &parent_abs)
-                            .await;
-                }
-                crate::webdav::storage::recompute_used_bytes(pool.get_ref(), &user.id, &root)
+                crate::webdav::storage::propagate_etags(pool.get_ref(), &user.id, &root, &rel)
+                    .await?;
+                crate::webdav::storage::adjust_used_bytes(pool.get_ref(), &user.id, -removed)
                     .await?;
                 Ok(())
             }
@@ -555,11 +554,15 @@ pub async fn upload(
                 }
             }
         }
+        let mut added: i64 = 0;
         for name in &saved {
             let abs = root.join(&dir).join(name);
             crate::webdav::storage::sync_entry(pool.get_ref(), &user.id, &root, &abs).await?;
+            if let Ok(meta) = std::fs::metadata(&abs) {
+                added += meta.len() as i64;
+            }
         }
-        crate::webdav::storage::recompute_used_bytes(pool.get_ref(), &user.id, &root).await?;
+        crate::webdav::storage::adjust_used_bytes(pool.get_ref(), &user.id, added).await?;
         Ok((saved, dir))
     }
     .await;
