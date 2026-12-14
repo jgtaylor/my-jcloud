@@ -119,13 +119,13 @@ To do it by hand instead:
 
 ```sh
 DATA=data-test-$(date +%Y%m%d)   # e.g. data-test-20261214
-RUST_LOG="my_jcloud=trace,sqlx=debug,actix_web=info,actix_http=off,actix_server=off,mio=off" \
+RUST_LOG="my_jcloud=trace,sqlx=warn,actix_web=info,actix_http=off,actix_server=off,mio=off" \
   MYJCLOUD_SERVER__PORT=8081 \
   MYJCLOUD_SERVER__DATA_DIR=$PWD/$DATA \
   MYJCLOUD_SERVER__EXTERNAL_URL=http://localhost:8081 \
   MYJCLOUD_SSH_RSYNC__HOST_KEY_PATH=$PWD/$DATA/ssh_host_ed25519_key \
   MYJCLOUD_AUTH__DEV_USER=jgtaylor \
-  cargo run 2>&1 | tee -a $DATA/my-jcloud.log
+  cargo run --release 2>&1 | tee -a $DATA/my-jcloud.log
 ```
 
 Notes:
@@ -139,3 +139,102 @@ Notes:
   production auth path (Authelia headers or Login Flow v2 app passwords).
 - A fresh instance starts with an empty file tree and a 25 GiB quota, so any
   test file you see afterwards was created by the test run itself.
+- The script defaults to a release build and `sqlx=warn` logging — see
+  [CPU during large transfers](#cpu-during-large-transfers) for why.
+
+## Client-side finding: kioworker fd exhaustion (not a server bug)
+
+During the 4,041-file Dolphin transfer on 2026-12-14, `kioworker` crashed
+four times (SIGTRAP). All four cores have identical stack traces ending in
+`g_main_context_new_with_flags` → `QEventDispatcherGlib`, with the GLib
+message:
+
+```
+GLib: "Creating pipes for GWakeup: Too many open files"
+```
+
+The workers run with a soft limit of 1024 file descriptors; `kio_http`
+accumulates roughly one fd per file during a bulk upload, so each worker
+dies at ~1,000 files, Dolphin restarts it, and the transfer resumes. The
+"weird" repeated 404s seen in the transfer dialog (e.g. the same file
+pre-checked five times) are the worker dying between the existence
+pre-check and the PUT; the retry then succeeds.
+
+Server-side evidence that this is purely client-side: 4,585 successful
+requests (4,112 PUTs + 473 MKCOLs), **every one a 201**, zero failed
+uploads, and all 4,160 404s matching the normal `PROPFIND → 404 → PUT`
+pre-check pattern. Workarounds if the crashes ever matter: launch Dolphin
+from a shell with `ulimit -n 65536`, or set `LimitNOFILE=65536` as a
+`systemctl --user` override for the dolphin service.
+
+## CPU during large transfers
+
+**Observation (2026-12-14):** during the 4,000-file WebDAV transfer, the
+`my-jcloud` process sat at 99–100% CPU (≈ one core, spread over the 8
+actix-rt worker threads) for the duration of the transfer.
+
+**Measurements** (stock debug build, `sqlx=debug` logging, tree growing
+from ~1,000 to ~4,000 files mid-transfer):
+
+| metric | value |
+| --- | --- |
+| process CPU, 4 s window mid-transfer | 95.5% (8 workers × ~12%) |
+| PUT server time, early phase (small tree) | 3–9 ms |
+| PUT server time, mid-transfer (~1,000 files) | 30–36 ms |
+| slowest PUTs, largest tree (~4,100 files) | up to 160 ms |
+| microbenchmark, 1 KiB PUT at top level | 10.5 ms |
+| microbenchmark, 1 KiB PUT at depth 10 | 37 ms |
+| SQL statements logged per PUT | ~9–10 |
+
+**Root cause — every write costs O(entire tree):**
+
+1. `sync_entry` (`src/webdav/storage.rs`) propagates ETags upward, and each
+   ancestor directory's ETag is recomputed by a *full recursive subtree
+   walk* (`etag_of_inner`). Uploading into a deep path (e.g. `.git/objects/…`)
+   re-walks every ancestor subtree per file.
+2. `recompute_used_bytes` walks the entire tree on every PUT/DELETE.
+3. The debug build (opt-level 0) plus per-query `sqlx=debug` logging amplify
+   both of the above.
+
+Cost is linear in tree size per operation, so an N-file transfer is
+quadratic overall — which is exactly why CPU climbed as the transfer
+progressed. The server never dropped a request; latency stayed low in
+absolute terms. It is simply burning cycles on redundant tree walks.
+
+**Free wins applied** (commits `c85ea1a` on dev / `8b5fc1d` on main):
+
+- `scripts/run-test-env.sh`: `cargo run --release` and `sqlx=warn` instead
+  of `sqlx=debug` (`RUST_LOG` remains overridable for query-detail rounds).
+- `Cargo.toml`: `[profile.dev] opt-level = 2` so ordinary `cargo run`
+  builds are competitive with release too.
+
+**After numbers** (release build + `sqlx=warn`, re-measured under the same
+Dolphin transfer; tree 4,256 files vs ~1,000–2,000 during the before
+measurements):
+
+| metric | before (debug, `sqlx=debug`) | after (release, `sqlx=warn`) |
+| --- | --- | --- |
+| mean PUT wall time under load | 62.6 ms (n=4,051) | 30.0 ms (n=2,066) |
+| CPU per PUT | ~56 ms (0.955 core @ ~17 PUT/s) | ~48 ms (0.94 core @ ~19.5 PUT/s) |
+| microbench shallow PUT, 1 KiB | 10.5 ms @ 1,015-file tree | 19.7 ms @ 4,256-file tree (≈4.7 ms normalized, **2.2×**) |
+| microbench deep PUT (depth 10), 1 KiB | 37 ms @ 1,015-file tree | 40 ms @ 4,256-file tree (≈9.5 ms normalized, **3.9×**) |
+| CPU under load | 95.5% | ~90% |
+| client throughput | ~1,022 PUTs/min | ~1,170 PUTs/min |
+
+Reading: the free wins buy roughly 2× per request, and the release build
+absorbs a 2–4× larger tree at the same CPU-per-PUT. But **CPU under heavy
+transfer still pins at ~1 core** — the per-operation O(N) tree walks
+(ancestor ETag subtree recomputation + full `used_bytes` recomputation) now
+dominate, and the client simply uses the freed headroom for ~15% more
+throughput. One 2.0 s PUT outlier (`Studio One Loops Vol 1.soundset`) was
+bulk-file body transfer, not algorithmic cost.
+
+Conclusion: only the deferred algorithmic fix below turns the O(N²)
+transfer into O(N); expect the ~1-core pin to drop by an order of magnitude
+once ETag propagation and quota accounting become incremental.
+
+**Deferred real fix (algorithmic, O(N²) → O(N)):** incremental ETag
+propagation — store directory ETags in the database and recompute only the
+changed path plus its ancestors from child *rows* instead of disk walks —
+and delta-based `used_bytes` (± size per operation) instead of full-tree
+recomputation.
