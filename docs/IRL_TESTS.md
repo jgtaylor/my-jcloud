@@ -92,3 +92,39 @@ RUST_LOG="my_jcloud=trace,sqlx=debug,actix_web=info,actix_http=off,actix_server=
 # graphs were generated from the access-log lines in data-dev/my-jcloud.log
 # (actix_web middleware logger: method, URI, status, bytes, UA, duration)
 ```
+
+## Clean test environment
+
+The `dev` testing setup is a stopgap: fresh state on every test round keeps
+results comparable, and the parameters (port, external URL) must stay
+identical so client mounts and bookmarks keep working. To re-test from a
+pristine state with the exact same parameters:
+
+1. Stop the running instance (it holds port 8081 and the SSH/rsync port 2222).
+2. Point `MYJCLOUD_SERVER__DATA_DIR` at a **new** directory — the server
+   creates the SQLite DB, the `users/<name>/files` tree, and the SSH host key
+   (`ssh_host_ed25519_key`, auto-generated if missing) from scratch.
+3. Re-run with the same environment as always:
+
+```sh
+DATA=data-test-$(date +%Y%m%d)   # e.g. data-test-20261214
+RUST_LOG="my_jcloud=trace,sqlx=debug,actix_web=info,actix_http=off,actix_server=off,mio=off" \
+  MYJCLOUD_SERVER__PORT=8081 \
+  MYJCLOUD_SERVER__DATA_DIR=$PWD/$DATA \
+  MYJCLOUD_SERVER__EXTERNAL_URL=http://localhost:8081 \
+  MYJCLOUD_SSH_RSYNC__HOST_KEY_PATH=$PWD/$DATA/ssh_host_ed25519_key \
+  MYJCLOUD_AUTH__DEV_USER=jgtaylor \
+  cargo run 2>&1 | tee -a $DATA/my-jcloud.log
+```
+
+Notes:
+
+- `EXTERNAL_URL` and `PORT` must stay `http://localhost:8081` / `8081`;
+  everything else (KDE mount URL, rsync targets) is derived from them.
+- The new data directory is git-ignored alongside `data-dev`
+  (`data-*` in `.gitignore`), so test state never enters git.
+- `MYJCLOUD_AUTH__DEV_USER=jgtaylor` keeps the no-credential fallback that
+  makes Dolphin mounting friction-free in dev; drop it only when testing the
+  production auth path (Authelia headers or Login Flow v2 app passwords).
+- A fresh instance starts with an empty file tree and a 25 GiB quota, so any
+  test file you see afterwards was created by the test run itself.
