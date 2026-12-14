@@ -71,8 +71,12 @@ fn short_hash(input: &str) -> String {
 
 /// Compute the (weak) ETag of a filesystem entry.
 ///
-/// Files: hash of (mtime, size). Directories: hash of the sorted list of
-/// child names + their etags, so a change anywhere below propagates upward.
+/// Files: hash of (mtime, size) — one `stat`, O(1). Directories: hash of the
+/// sorted list of child names + their etags, computed by walking the subtree
+/// from disk. Writes never pay for this walk anymore: directory rows are kept
+/// current by `propagate_etags` (children read from `files_metadata` instead
+/// of the filesystem), and `etag_of` on a directory now only serves
+/// never-indexed entries and on-demand GET/MOVE/COPY responses.
 pub async fn etag_of(path: &Path) -> Result<String, AppError> {
     etag_of_inner(path).await
 }
@@ -112,23 +116,132 @@ pub fn mime_for(path: &Path) -> String {
         .to_string()
 }
 
-/// Upsert one `files_metadata` row and refresh the parent directory's etag.
+/// Directory ETag derived from its *indexed* children: hash of the sorted
+/// `name:etag` list, exactly the shape `etag_of` produces for a directory —
+/// but reading `files_metadata` (one indexed query) instead of walking the
+/// subtree from disk. `dir_rel` is the directory's user-relative path; the
+/// files root uses `""`.
+pub async fn children_digest(
+    pool: &SqlitePool,
+    user_id: &str,
+    dir_rel: &str,
+) -> Result<String, AppError> {
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT rel_path, etag FROM files_metadata WHERE user_id = ? AND parent_path = ?",
+    )
+    .bind(user_id)
+    .bind(dir_rel)
+    .fetch_all(pool)
+    .await?;
+    let mut children: Vec<(String, String)> = Vec::with_capacity(rows.len());
+    for (rel, etag) in rows {
+        let name = rel.rsplit('/').next().unwrap_or(&rel).to_string();
+        children.push((name, etag));
+    }
+    children.sort();
+    let joined: String = children
+        .iter()
+        .map(|(name, etag)| format!("{name}:{etag}"))
+        .collect::<Vec<_>>()
+        .join("|");
+    Ok(format!("\"{}\"", short_hash(&joined)))
+}
+
+/// Recompute one directory row's ETag from its indexed children. Returns
+/// whether the stored value changed. A missing row is re-created from
+/// on-disk metadata when the directory exists (PUT/MKCOL auto-create parents;
+/// the old recursive `sync_entry` indexed them, so propagation must too);
+/// a directory that exists neither in the index nor on disk reports `true`
+/// and propagation harmlessly walks past it.
+async fn refresh_dir_etag(
+    pool: &SqlitePool,
+    user_id: &str,
+    root: &Path,
+    dir_rel: &str,
+) -> Result<bool, AppError> {
+    let digest = children_digest(pool, user_id, dir_rel).await?;
+    let stored: Option<String> =
+        sqlx::query_scalar("SELECT etag FROM files_metadata WHERE user_id = ? AND rel_path = ?")
+            .bind(user_id)
+            .bind(dir_rel)
+            .fetch_optional(pool)
+            .await?;
+    match stored {
+        Some(old) if old == digest => Ok(false),
+        Some(_) => {
+            sqlx::query("UPDATE files_metadata SET etag = ? WHERE user_id = ? AND rel_path = ?")
+                .bind(&digest)
+                .bind(user_id)
+                .bind(dir_rel)
+                .execute(pool)
+                .await?;
+            Ok(true)
+        }
+        None => {
+            let abs = root.join(dir_rel);
+            if !abs.is_dir() {
+                return Ok(true);
+            }
+            let now = now_utc();
+            sqlx::query(
+                "INSERT INTO files_metadata (user_id, rel_path, parent_path, etag, mime_type, \
+                 size_bytes, is_dir, updated_at) \
+                 VALUES (?, ?, ?, ?, 'httpd/unix-directory', 0, 1, ?) \
+                 ON CONFLICT(user_id, rel_path) DO UPDATE SET \
+                 etag = excluded.etag, updated_at = excluded.updated_at",
+            )
+            .bind(user_id)
+            .bind(dir_rel)
+            .bind(
+                Path::new(dir_rel)
+                    .parent()
+                    .map(|p| p.to_string_lossy().to_string())
+                    .unwrap_or_default(),
+            )
+            .bind(&digest)
+            .bind(&now)
+            .execute(pool)
+            .await?;
+            Ok(true)
+        }
+    }
+}
+
+/// Propagate an ETag change upward from `rel` (a user-relative path whose
+/// children just changed): recompute each ancestor directory's ETag from its
+/// indexed children rows and stop at the first level that did not change.
+/// Replaces the old recursive `sync_entry` on every parent, which re-walked
+/// each ancestor's whole subtree from disk.
+pub async fn propagate_etags(
+    pool: &SqlitePool,
+    user_id: &str,
+    root: &Path,
+    rel: &str,
+) -> Result<(), AppError> {
+    let mut current = Path::new(rel)
+        .parent()
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_default();
+    while !current.is_empty() {
+        let changed = refresh_dir_etag(pool, user_id, root, &current).await?;
+        if !changed {
+            break;
+        }
+        current = Path::new(&current)
+            .parent()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_default();
+    }
+    Ok(())
+}
+
+/// Upsert one `files_metadata` row and propagate its ETag change upward.
 pub async fn sync_entry(
     pool: &SqlitePool,
     user_id: &str,
     root: &Path,
     abs_path: &Path,
 ) -> Result<(), AppError> {
-    sync_entry_inner(pool, user_id, root, abs_path).await
-}
-
-fn sync_entry_inner<'a>(
-    pool: &'a SqlitePool,
-    user_id: &'a str,
-    root: &'a Path,
-    abs_path: &'a Path,
-) -> futures_util::future::BoxFuture<'a, Result<(), AppError>> {
-    Box::pin(async move {
     let rel_path = abs_path
         .strip_prefix(root)
         .unwrap_or(abs_path)
@@ -174,26 +287,26 @@ fn sync_entry_inner<'a>(
     .execute(pool)
     .await?;
 
-    // Propagate etag changes upward to the parent directory row.
-    if let Some(parent) = Path::new(&rel_path).parent() {
-        if !parent.as_os_str().is_empty() {
-            sync_entry(pool, user_id, root, &root.join(parent)).await?;
-        }
-    }
+    // Propagate ETag changes upward to ancestor directory rows, reading the
+    // (already-updated) children from the index instead of re-walking disk.
+    propagate_etags(pool, user_id, root, &rel_path).await?;
 
     Ok(())
-    })
 }
 
 /// Recursively index an entire directory tree beneath `root`.
 ///
 /// Every entry under `root` is upserted into `files_metadata`; the root
-/// itself has no row (`sync_entry` skips the empty relative path).
+/// itself has no row (`sync_entry` skips the empty relative path). Directory
+/// ETags are recomputed bottom-up afterwards — one indexed query per
+/// directory — so a full re-index costs O(entries) rather than the old
+/// O(entries × depth × subtree) of per-entry propagation.
 pub async fn sync_tree(pool: &SqlitePool, user_id: &str, root: &Path) -> Result<(), AppError> {
     if !root.exists() {
         return Ok(());
     }
     let mut stack = vec![root.to_path_buf()];
+    let mut dir_rels: Vec<String> = Vec::new();
     while let Some(dir) = stack.pop() {
         let mut entries: Vec<PathBuf> = std::fs::read_dir(&dir)?
             .filter_map(|e| e.ok())
@@ -201,12 +314,66 @@ pub async fn sync_tree(pool: &SqlitePool, user_id: &str, root: &Path) -> Result<
             .collect();
         entries.sort();
         for entry in entries {
+            let rel = entry
+                .strip_prefix(root)
+                .unwrap_or(&entry)
+                .to_string_lossy()
+                .to_string();
+            let parent_path = Path::new(&rel)
+                .parent()
+                .map(|p| p.to_string_lossy().to_string())
+                .unwrap_or_default();
             let meta = std::fs::metadata(&entry)?;
-            sync_entry(pool, user_id, root, &entry).await?;
+            let is_dir = meta.is_dir() as i8;
+            let size = if meta.is_dir() { 0 } else { meta.len() as i64 };
+            // Directory ETags are placeholders here; the bottom-up pass below
+            // overwrites them with digests of fully-indexed children.
+            let etag = if meta.is_dir() {
+                String::new()
+            } else {
+                etag_of(&entry).await?
+            };
+            let mime = if is_dir == 1 {
+                "httpd/unix-directory".to_string()
+            } else {
+                mime_for(&entry)
+            };
+            let now = now_utc();
+            sqlx::query(
+                "INSERT INTO files_metadata (user_id, rel_path, parent_path, etag, mime_type, \
+                 size_bytes, is_dir, updated_at) \
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?) \
+                 ON CONFLICT(user_id, rel_path) DO UPDATE SET \
+                 parent_path = excluded.parent_path, etag = excluded.etag, \
+                 mime_type = excluded.mime_type, size_bytes = excluded.size_bytes, \
+                 is_dir = excluded.is_dir, updated_at = excluded.updated_at",
+            )
+            .bind(user_id)
+            .bind(&rel)
+            .bind(&parent_path)
+            .bind(&etag)
+            .bind(&mime)
+            .bind(size)
+            .bind(is_dir)
+            .bind(&now)
+            .execute(pool)
+            .await?;
             if meta.is_dir() {
                 stack.push(entry);
+                dir_rels.push(rel);
             }
         }
+    }
+    // Deepest directories first: each level sees its children's final ETags.
+    dir_rels.sort_by_key(|rel| std::cmp::Reverse(rel.matches('/').count()));
+    for rel in dir_rels {
+        let digest = children_digest(pool, user_id, &rel).await?;
+        sqlx::query("UPDATE files_metadata SET etag = ? WHERE user_id = ? AND rel_path = ?")
+            .bind(&digest)
+            .bind(user_id)
+            .bind(&rel)
+            .execute(pool)
+            .await?;
     }
     Ok(())
 }
@@ -236,30 +403,62 @@ pub async fn remove_metadata(
     Ok(())
 }
 
-/// Recalculate and persist `users.used_bytes` for a user.
+/// Sum the `used_bytes` contribution of one entry's indexed subtree
+/// (files only — directory rows store size 0). Call before `remove_metadata`
+/// to compute a DELETE's quota delta in one indexed query.
+pub async fn subtree_used_bytes(
+    pool: &SqlitePool,
+    user_id: &str,
+    rel_path: &str,
+) -> Result<i64, AppError> {
+    let total: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(size_bytes), 0) FROM files_metadata WHERE user_id = ? AND \
+         (rel_path = ? OR rel_path LIKE ?)",
+    )
+    .bind(user_id)
+    .bind(rel_path)
+    .bind(format!("{rel_path}/%"))
+    .fetch_one(pool)
+    .await?;
+    Ok(total)
+}
+
+/// Apply a signed quota delta to `users.used_bytes` in place (O(1); clamped
+/// at 0). Hot write paths use this instead of a full recompute.
+pub async fn adjust_used_bytes(
+    pool: &SqlitePool,
+    user_id: &str,
+    delta: i64,
+) -> Result<(), AppError> {
+    if delta == 0 {
+        return Ok(());
+    }
+    sqlx::query(
+        "UPDATE users SET used_bytes = MAX(0, used_bytes + ?), updated_at = ? WHERE id = ?",
+    )
+    .bind(delta)
+    .bind(&now_utc())
+    .bind(user_id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Recalculate and persist `users.used_bytes` for a user from the index
+/// (single aggregate query). One-shot reindex paths (rsync completion, admin
+/// re-index, web-UI bulk upload) use this; per-write paths use
+/// `adjust_used_bytes` deltas instead.
 pub async fn recompute_used_bytes(
     pool: &SqlitePool,
     user_id: &str,
-    root: &Path,
 ) -> Result<(), AppError> {
-    let mut total: i64 = 0;
-    if root.exists() {
-        let mut stack = vec![root.to_path_buf()];
-        while let Some(dir) = stack.pop() {
-            let entries: Vec<PathBuf> = std::fs::read_dir(&dir)?
-                .filter_map(|e| e.ok())
-                .map(|e| e.path())
-                .collect();
-            for entry in entries {
-                let meta = std::fs::metadata(&entry)?;
-                if meta.is_dir() {
-                    stack.push(entry);
-                } else {
-                    total += meta.len() as i64;
-                }
-            }
-        }
-    }
+    let total: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(size_bytes), 0) FROM files_metadata \
+         WHERE user_id = ? AND is_dir = 0",
+    )
+    .bind(user_id)
+    .fetch_one(pool)
+    .await?;
     sqlx::query("UPDATE users SET used_bytes = ?, updated_at = ? WHERE id = ?")
         .bind(total)
         .bind(&now_utc())

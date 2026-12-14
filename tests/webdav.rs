@@ -888,3 +888,150 @@ async fn copy_preserves_mtime() {
     server._handle.abort();
     std::fs::remove_dir_all(&data_dir).ok();
 }
+
+async fn row_etag(pool: &sqlx::SqlitePool, user_id: &str, rel: &str) -> String {
+    sqlx::query_scalar::<_, String>(
+        "SELECT etag FROM files_metadata WHERE user_id = ? AND rel_path = ?",
+    )
+    .bind(user_id)
+    .bind(rel)
+    .fetch_optional(pool)
+    .await
+    .expect("row etag query")
+    .unwrap_or_default()
+}
+
+async fn used_bytes(pool: &sqlx::SqlitePool, user_id: &str) -> i64 {
+    sqlx::query_scalar::<_, i64>("SELECT used_bytes FROM users WHERE id = ?")
+        .bind(user_id)
+        .fetch_one(pool)
+        .await
+        .expect("used_bytes query")
+}
+
+/// Incremental index maintenance: directory ETags propagate on every write
+/// (and stop at unchanged ancestors), parent rows are auto-created for
+/// PUT-into-new-directories, and used_bytes stays exact across overwrites
+/// and subtree deletes via O(1) deltas.
+#[actix_web::test]
+async fn incremental_etags_and_quota_deltas() {
+    let data_dir = temp_data_dir("incr-index");
+    let server = spawn_server(data_dir.clone()).await;
+    let (username, password, user_id) = seed_user(&server, "walter").await;
+    let auth = basic(&username, &password);
+    let auth_slice: [(String, String); 1] = [(auth.0.clone(), auth.1.clone())];
+    let pool = db::init_pool(&server.data_dir).await.expect("pool");
+
+    // Two sibling directories.
+    for name in ["dirA", "dirB"] {
+        let (status, _) = http(
+            server.addr,
+            "MKCOL",
+            &format!("/remote.php/dav/files/walter/{name}"),
+            &auth_slice,
+            b"",
+        )
+        .await;
+        assert_eq!(status, 201, "MKCOL {name}");
+    }
+    // Give dirB a file so the two siblings have distinct, comparable etags.
+    let (status, _) = http(
+        server.addr,
+        "PUT",
+        "/remote.php/dav/files/walter/dirB/f0.txt",
+        &auth_slice,
+        b"x",
+    )
+    .await;
+    assert_eq!(status, 201, "PUT f0");
+    let etag_b0 = row_etag(&pool, &user_id, "dirB").await;
+    assert_eq!(used_bytes(&pool, &user_id).await, 1, "quota after f0");
+
+    // PUT into a directory that was never MKCOL'd: propagation must
+    // auto-create the parent row from disk (old recursive sync_entry did).
+    let (status, _) = http(
+        server.addr,
+        "PUT",
+        "/remote.php/dav/files/walter/dirA/sub/f1.txt",
+        &auth_slice,
+        b"hello",
+    )
+    .await;
+    assert_eq!(status, 201, "PUT f1");
+    let sub_row: Option<(i64, i8)> = sqlx::query_as(
+        "SELECT file_id, is_dir FROM files_metadata WHERE user_id = ? AND rel_path = ?",
+    )
+    .bind(&user_id)
+    .bind("dirA/sub")
+    .fetch_optional(&pool)
+    .await
+    .expect("sub query");
+    assert!(sub_row.is_some(), "auto-created parent row for dirA/sub");
+    assert_eq!(used_bytes(&pool, &user_id).await, 6, "quota after f1");
+    let etag_b1 = row_etag(&pool, &user_id, "dirB").await;
+    assert_eq!(etag_b1, etag_b0, "sibling dirB untouched (early exit)");
+
+    // Second file in dirA: quota delta; dirA's etag must have moved.
+    let etag_a_before = row_etag(&pool, &user_id, "dirA").await;
+    let (status, _) = http(
+        server.addr,
+        "PUT",
+        "/remote.php/dav/files/walter/dirA/f2.txt",
+        &auth_slice,
+        b"world!!",
+    )
+    .await;
+    assert_eq!(status, 201, "PUT f2");
+    assert_eq!(used_bytes(&pool, &user_id).await, 13, "quota after f2");
+    let etag_a_after = row_etag(&pool, &user_id, "dirA").await;
+    assert_ne!(etag_a_after, etag_a_before, "dirA etag propagated");
+
+    // Overwrite: old size removed, new size added.
+    let (status, _) = http(
+        server.addr,
+        "PUT",
+        "/remote.php/dav/files/walter/dirA/sub/f1.txt",
+        &auth_slice,
+        b"hiii",
+    )
+    .await;
+    assert_eq!(status, 204, "PUT overwrite");
+    assert_eq!(used_bytes(&pool, &user_id).await, 12, "quota after overwrite");
+
+    // Delete one file: exact delta.
+    let (status, _) = http(
+        server.addr,
+        "DELETE",
+        "/remote.php/dav/files/walter/dirA/sub/f1.txt",
+        &auth_slice,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 204, "DELETE f1");
+    assert_eq!(used_bytes(&pool, &user_id).await, 8, "quota after file delete");
+
+    // Delete the whole subtree: exact delta + ancestor propagation.
+    let (status, _) = http(
+        server.addr,
+        "DELETE",
+        "/remote.php/dav/files/walter/dirA",
+        &auth_slice,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 204, "DELETE dirA");
+    assert_eq!(used_bytes(&pool, &user_id).await, 1, "quota after subtree delete");
+    let gone: Option<i64> = sqlx::query_scalar(
+        "SELECT file_id FROM files_metadata WHERE user_id = ? AND (rel_path = ? OR rel_path LIKE ?)",
+    )
+    .bind(&user_id)
+    .bind("dirA")
+    .bind("dirA/%")
+    .fetch_optional(&pool)
+    .await
+    .expect("gone query");
+    assert!(gone.is_none(), "dirA subtree rows removed");
+
+    server._handle.abort();
+    std::fs::remove_dir_all(&data_dir).ok();
+}

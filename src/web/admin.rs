@@ -289,10 +289,17 @@ pub async fn reindex(
     if let Ok(users) = users {
         for (user_id, username) in users {
             let root = crate::webdav::storage::user_root(&config, &username);
-            if let Ok(_) = crate::webdav::storage::sync_tree(pool.get_ref(), &user_id, &root).await {
+            // Full re-index: drop stale rows (files deleted outside the DAV
+            // API) before rebuilding from what is on disk now.
+            if crate::webdav::storage::remove_metadata(pool.get_ref(), &user_id, "")
+                .await
+                .is_ok()
+                && crate::webdav::storage::sync_tree(pool.get_ref(), &user_id, &root)
+                    .await
+                    .is_ok()
+            {
                 let _ =
-                    crate::webdav::storage::recompute_used_bytes(pool.get_ref(), &user_id, &root)
-                        .await;
+                    crate::webdav::storage::recompute_used_bytes(pool.get_ref(), &user_id).await;
                 count += 1;
             }
         }
