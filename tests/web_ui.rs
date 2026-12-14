@@ -610,3 +610,63 @@ async fn share_password_and_expiry() {
     server._handle.abort();
     std::fs::remove_dir_all(&data_dir).ok();
 }
+
+/// D7 on the web UI: `/files/download` honors byte ranges (206 + exact
+/// slice, 416 for unsatisfiable ranges) and advertises Accept-Ranges.
+#[actix_web::test]
+async fn web_download_ranges() {
+    let data_dir = temp_data_dir("web-ranges");
+    let server = spawn_server(data_dir.clone()).await;
+
+    // Seed the user's files tree directly on disk (the download handler
+    // reads from disk; no index row required).
+    let files = data_dir.join("users/rangeman/files");
+    std::fs::create_dir_all(&files).expect("files dir");
+    std::fs::write(files.join("range.bin"), (b'0'..=b'9').collect::<Vec<u8>>()).expect("write");
+
+    let h = headers("rangeman", "rangeman@example.com");
+
+    // Closed range -> 206 + exact slice.
+    let mut h_range = h.clone();
+    h_range.push(("Range".to_string(), "bytes=2-4".to_string()));
+    let (status, body) = http(
+        server.addr,
+        "GET",
+        "/files/download?file=range.bin",
+        &h_range,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 206, "closed range");
+    assert_eq!(body, &b"234"[..], "closed range body");
+
+    // Suffix range -> last N bytes.
+    let mut h_suffix = h.clone();
+    h_suffix.push(("Range".to_string(), "bytes=-3".to_string()));
+    let (status, body) = http(
+        server.addr,
+        "GET",
+        "/files/download?file=range.bin",
+        &h_suffix,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 206, "suffix range");
+    assert_eq!(body, &b"789"[..], "suffix range body");
+
+    // Unsatisfiable range -> 416.
+    let mut h_bad = h.clone();
+    h_bad.push(("Range".to_string(), "bytes=50-60".to_string()));
+    let (status, _) = http(
+        server.addr,
+        "GET",
+        "/files/download?file=range.bin",
+        &h_bad,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 416, "unsatisfiable range");
+
+    server._handle.abort();
+    std::fs::remove_dir_all(&data_dir).ok();
+}

@@ -198,6 +198,7 @@ pub async fn download(
                 return AppError::NotFound("download expects a file".to_string()).error_response();
             }
             let content_type = storage::mime_for(&abs);
+            let total = meta.len();
             let mut response = HttpResponse::Ok();
             response
                 .content_type(content_type)
@@ -208,7 +209,46 @@ pub async fn download(
                         abs.file_name().unwrap_or_default().to_string_lossy()
                     ),
                 ))
-                .insert_header(("Content-Length", meta.len()));
+                .insert_header(("Accept-Ranges", "bytes"))
+                .insert_header(("Content-Length", total));
+            // Byte-range support so interrupted browser downloads can resume.
+            if let Some(range_value) =
+                req.headers().get("Range").and_then(|v| v.to_str().ok())
+            {
+                if let Some(plan) = storage::parse_range(range_value, total) {
+                    match plan {
+                        storage::RangePlan::Unsatisfiable => {
+                            response.insert_header(("Content-Range", format!("bytes */{total}")));
+                            response.insert_header(("Content-Length", 0));
+                            return response
+                                .status(actix_web::http::StatusCode::RANGE_NOT_SATISFIABLE)
+                                .finish();
+                        }
+                        storage::RangePlan::Single { start, end } => {
+                            let len = end - start + 1;
+                            response.insert_header((
+                                "Content-Range",
+                                format!("bytes {start}-{end}/{total}"),
+                            ));
+                            response.insert_header(("Content-Length", len));
+                            let mut file = match tokio::fs::File::open(&abs).await {
+                                Ok(f) => f,
+                                Err(err) => {
+                                    return AppError::Io(err).error_response()
+                                }
+                            };
+                            use tokio::io::{AsyncReadExt, AsyncSeekExt};
+                            if file.seek(std::io::SeekFrom::Start(start)).await.is_err() {
+                                return AppError::Internal("range seek failed".into())
+                                    .error_response();
+                            }
+                            return response
+                                .status(actix_web::http::StatusCode::PARTIAL_CONTENT)
+                                .streaming(tokio_util::io::ReaderStream::new(file.take(len)));
+                        }
+                    }
+                }
+            }
             match tokio::fs::File::open(&abs).await {
                 Ok(tokio_file) => Ok(response.streaming(tokio_util::io::ReaderStream::new(
                     tokio_file,
