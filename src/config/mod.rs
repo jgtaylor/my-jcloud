@@ -43,6 +43,11 @@ pub struct ServerConfig {
     pub port: u16,
     pub external_url: String,
     pub data_dir: PathBuf,
+    /// Version string reported by `/status.php` and the OCS capabilities
+    /// `core.server` block. The version feeds client feature gates (the
+    /// desktop client compares it against its minimum-supported version),
+    /// so it is configurable rather than hardcoded.
+    pub version: String,
 }
 
 impl Default for ServerConfig {
@@ -52,6 +57,7 @@ impl Default for ServerConfig {
             port: 8080,
             external_url: "http://localhost:8080".to_string(),
             data_dir: PathBuf::from("/data"),
+            version: "30.0.0.1".to_string(),
         }
     }
 }

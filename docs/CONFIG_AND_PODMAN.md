@@ -20,6 +20,9 @@ bind_address = "0.0.0.0"
 port = 8080
 external_url = "https://example.com"
 data_dir = "/data"
+# Version reported by /status.php and OCS capabilities (client feature gates
+# compare it against their minimum-supported version).
+version = "30.0.0.1"
 
 [auth]
 # Trust Remote-User / Remote-Email / Remote-Groups from Caddy + Authelia

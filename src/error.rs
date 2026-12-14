@@ -37,6 +37,9 @@ pub enum AppError {
     #[error("bad request: {0}")]
     BadRequest(String),
 
+    #[error("precondition failed: {0}")]
+    PreconditionFailed(String),
+
     #[error("insufficient storage: {0}")]
     InsufficientStorage(String),
 
@@ -57,6 +60,7 @@ impl ResponseError for AppError {
             AppError::Gone(_) => StatusCode::GONE,
             AppError::Conflict(_) => StatusCode::CONFLICT,
             AppError::BadRequest(_) => StatusCode::BAD_REQUEST,
+            AppError::PreconditionFailed(_) => StatusCode::PRECONDITION_FAILED,
             AppError::InsufficientStorage(_) => StatusCode::INSUFFICIENT_STORAGE,
         }
     }
@@ -74,6 +78,7 @@ impl ResponseError for AppError {
                 AppError::Gone(_) => "gone",
                 AppError::Conflict(_) => "conflict",
                 AppError::BadRequest(_) => "bad request",
+                AppError::PreconditionFailed(_) => "precondition failed",
                 AppError::InsufficientStorage(_) => "insufficient storage",
                 AppError::Internal(_) => "internal server error",
             },
