@@ -445,8 +445,9 @@ pub async fn adjust_used_bytes(
 }
 
 /// Recalculate and persist `users.used_bytes` for a user from the index
-/// (single aggregate query). One-shot reindex paths (rsync completion, admin
-/// re-index, web-UI bulk upload) use this; per-write paths use
+/// (single aggregate query over `files_metadata` plus the trashbin, whose
+/// bytes also count toward quota). One-shot reindex paths (rsync completion,
+/// admin re-index, web-UI bulk upload) use this; per-write paths use
 /// `adjust_used_bytes` deltas instead.
 pub async fn recompute_used_bytes(
     pool: &SqlitePool,
@@ -459,8 +460,12 @@ pub async fn recompute_used_bytes(
     .bind(user_id)
     .fetch_one(pool)
     .await?;
+    let trash: i64 = sqlx::query_scalar("SELECT COALESCE(SUM(size_bytes), 0) FROM trashbin WHERE user_id = ?")
+        .bind(user_id)
+        .fetch_one(pool)
+        .await?;
     sqlx::query("UPDATE users SET used_bytes = ?, updated_at = ? WHERE id = ?")
-        .bind(total)
+        .bind(total + trash)
         .bind(&now_utc())
         .bind(user_id)
         .execute(pool)

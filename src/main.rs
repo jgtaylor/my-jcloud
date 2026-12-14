@@ -85,6 +85,15 @@ async fn run() -> anyhow::Result<()> {
                 web::resource("/remote.php/dav/uploads/{username}/{upload_id}/{path:.*}")
                     .route(web::route().to(webdav::handlers::uploads_path)),
             )
+            // Trashbin API (soft-deleted files)
+            .service(
+                web::resource("/remote.php/dav/trashbin/{username}")
+                    .route(web::route().to(webdav::trashbin::trashbin_root)),
+            )
+            .service(
+                web::resource("/remote.php/dav/trashbin/{username}/{entry:.*}")
+                    .route(web::route().to(webdav::trashbin::trashbin_entry)),
+            )
             // OCS discovery
             .service(
                 web::resource("/ocs/v1.php/cloud/capabilities")

@@ -351,24 +351,23 @@ pub async fn delete(
                 let parent = resolve_dir(&root, &dir)?;
                 let target = parent.join(&form.name);
                 let meta = std::fs::metadata(&target)?;
-                if meta.is_dir() {
-                    std::fs::remove_dir_all(&target)?;
-                } else {
-                    std::fs::remove_file(&target)?;
-                }
                 let rel = if dir.is_empty() {
                     form.name.clone()
                 } else {
                     format!("{dir}/{}", form.name)
                 };
-                let removed =
-                    crate::webdav::storage::subtree_used_bytes(pool.get_ref(), &user.id, &rel)
-                        .await?;
-                crate::webdav::storage::remove_metadata(pool.get_ref(), &user.id, &rel).await?;
-                crate::webdav::storage::propagate_etags(pool.get_ref(), &user.id, &root, &rel)
-                    .await?;
-                crate::webdav::storage::adjust_used_bytes(pool.get_ref(), &user.id, -removed)
-                    .await?;
+                // Soft delete (D1): move to the trashbin instead of erasing;
+                // bytes keep counting toward quota until restore/purge.
+                crate::webdav::trashbin::move_to_trash(
+                    pool.get_ref(),
+                    &user,
+                    &config,
+                    &root,
+                    &rel,
+                    &target,
+                )
+                .await?;
+                let _ = meta;
                 Ok(())
             }
             .await;

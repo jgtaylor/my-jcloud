@@ -122,6 +122,14 @@ async fn spawn_server_with(data_dir: PathBuf, version: Option<&str>) -> TestServ
                     .route(web::route().to(webdav::handlers::uploads_path)),
             )
             .service(
+                web::resource("/remote.php/dav/trashbin/{username}")
+                    .route(web::route().to(webdav::trashbin::trashbin_root)),
+            )
+            .service(
+                web::resource("/remote.php/dav/trashbin/{username}/{entry:.*}")
+                    .route(web::route().to(webdav::trashbin::trashbin_entry)),
+            )
+            .service(
                 web::resource("/ocs/v1.php/cloud/capabilities")
                     .route(web::get().to(my_jcloud::api::ocs::capabilities)),
             )
@@ -624,7 +632,7 @@ async fn auth_and_ocs() {
         assert!(xml.contains("<bigfilechunking>true</bigfilechunking>"), "bigfilechunking in {path}");
         assert!(xml.contains("remote.php/dav"), "webdav-root in {path}");
         assert!(xml.contains("<chunking>1.0</chunking>"), "dav.chunking in {path}");
-        assert!(xml.contains("<undelete>false</undelete>"), "honest undelete=false in {path}");
+        assert!(xml.contains("<undelete>true</undelete>"), "trashbin-backed undelete=true in {path}");
     }
 
     // User endpoint (v2): single (not double-nested) <data>, both the
@@ -672,7 +680,7 @@ async fn auth_and_ocs() {
     let json: serde_json::Value = serde_json::from_str(&String::from_utf8_lossy(&body)).expect("capabilities json body");
     assert_eq!(json["ocs"]["meta"]["statuscode"], 200);
     assert_eq!(json["ocs"]["data"]["capabilities"]["dav"]["chunking"], "1.0");
-    assert_eq!(json["ocs"]["data"]["capabilities"]["files"]["undelete"], false);
+    assert_eq!(json["ocs"]["data"]["capabilities"]["files"]["undelete"], true);
     assert_eq!(json["ocs"]["data"]["capabilities"]["core"]["webdav-root"], "remote.php/dav");
 
     // `?format=json` on v1 user: statuscode 100 inside the envelope.
@@ -1251,7 +1259,7 @@ async fn conditional_requests() {
     assert_eq!(status, 204, "matching If-Match PUT");
     let etag2 = header_value(&headers, "ETag").expect("ETag on matching PUT");
     assert_ne!(etag2, etag1, "etag advanced");
-    let (status, body) = http(server.addr, "GET", path, &auth_slice, b"").await;
+    let (_, body) = http(server.addr, "GET", path, &auth_slice, b"").await;
     assert_eq!(body, b"two-longer-body");
 
     // Stateful-looking If header: a stateless entity-tag list is honored.
@@ -1444,7 +1452,8 @@ async fn incremental_etags_and_quota_deltas() {
     assert_eq!(status, 204, "PUT overwrite");
     assert_eq!(used_bytes(&pool, &user_id).await, 12, "quota after overwrite");
 
-    // Delete one file: exact delta.
+    // Delete one file: it moves to the trashbin, so quota is unchanged
+    // (Nextcloud semantics — trashbin bytes count until purged).
     let (status, _) = http(
         server.addr,
         "DELETE",
@@ -1454,9 +1463,15 @@ async fn incremental_etags_and_quota_deltas() {
     )
     .await;
     assert_eq!(status, 204, "DELETE f1");
-    assert_eq!(used_bytes(&pool, &user_id).await, 8, "quota after file delete");
+    assert_eq!(used_bytes(&pool, &user_id).await, 12, "quota unchanged (trashbin counts)");
+    let trash: i64 = sqlx::query_scalar("SELECT COALESCE(SUM(size_bytes), 0) FROM trashbin WHERE user_id = ?")
+        .bind(&user_id)
+        .fetch_one(&pool)
+        .await
+        .expect("trashbin sum");
+    assert_eq!(trash, 4, "trashed file recorded with its size");
 
-    // Delete the whole subtree: exact delta + ancestor propagation.
+    // Delete the whole subtree: also to the trashbin, quota unchanged.
     let (status, _) = http(
         server.addr,
         "DELETE",
@@ -1466,7 +1481,7 @@ async fn incremental_etags_and_quota_deltas() {
     )
     .await;
     assert_eq!(status, 204, "DELETE dirA");
-    assert_eq!(used_bytes(&pool, &user_id).await, 1, "quota after subtree delete");
+    assert_eq!(used_bytes(&pool, &user_id).await, 12, "quota unchanged (subtree in trashbin)");
     let gone: Option<i64> = sqlx::query_scalar(
         "SELECT file_id FROM files_metadata WHERE user_id = ? AND (rel_path = ? OR rel_path LIKE ?)",
     )
@@ -1477,6 +1492,315 @@ async fn incremental_etags_and_quota_deltas() {
     .await
     .expect("gone query");
     assert!(gone.is_none(), "dirA subtree rows removed");
+
+    // Emptying the trashbin frees the quota.
+    let (status, _) = http(
+        server.addr,
+        "DELETE",
+        "/remote.php/dav/trashbin/walter",
+        &auth_slice,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 204, "DELETE trashbin root");
+    assert_eq!(used_bytes(&pool, &user_id).await, 1, "quota freed after trash purge");
+    let trash_left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM trashbin WHERE user_id = ?")
+        .bind(&user_id)
+        .fetch_one(&pool)
+        .await
+        .expect("trashbin count");
+    assert_eq!(trash_left, 0, "trashbin emptied");
+
+    server._handle.abort();
+    std::fs::remove_dir_all(&data_dir).ok();
+}
+
+/// D1 trashbin: DELETE soft-deletes into the trashbin (quota preserved,
+/// entry listed with its original path, downloadable, restorable to its
+/// original location); permanent DELETE and trashbin-root DELETE free the
+/// quota; restoring over an occupied path is a 409.
+#[actix_web::test]
+async fn trashbin_soft_delete_and_restore() {
+    let data_dir = temp_data_dir("trashbin");
+    let server = spawn_server(data_dir.clone()).await;
+    let (username, password, user_id) = seed_user(&server, "trashman").await;
+    let auth = basic(&username, &password);
+    let auth_slice: Vec<(String, String)> = vec![(auth.0.clone(), auth.1.clone())];
+    let pool = db::init_pool(&server.data_dir).await.expect("pool");
+
+    // A file in a subdirectory.
+    let (status, _) = http(
+        server.addr,
+        "MKCOL",
+        "/remote.php/dav/files/trashman/docs",
+        &auth_slice,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 201, "MKCOL");
+    let (status, _) = http(
+        server.addr,
+        "PUT",
+        "/remote.php/dav/files/trashman/docs/keep.txt",
+        &auth_slice,
+        b"keep me",
+    )
+    .await;
+    assert_eq!(status, 201, "PUT");
+    assert_eq!(used_bytes(&pool, &user_id).await, 7, "quota after put");
+
+    // DELETE soft-deletes: 204, file gone from the tree, quota unchanged.
+    let (status, _) = http(
+        server.addr,
+        "DELETE",
+        "/remote.php/dav/files/trashman/docs/keep.txt",
+        &auth_slice,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 204, "DELETE to trashbin");
+    let (status, _) = http(
+        server.addr,
+        "GET",
+        "/remote.php/dav/files/trashman/docs/keep.txt",
+        &auth_slice,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 404, "gone from the files tree");
+    assert_eq!(used_bytes(&pool, &user_id).await, 7, "quota unchanged (trashbin counts)");
+
+    // The entry is listed with its original path.
+    let (status, body) = http(
+        server.addr,
+        "PROPFIND",
+        "/remote.php/dav/trashbin/trashman",
+        &[("Depth", "1"), (auth.0.as_str(), auth.1.as_str())],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 207, "trashbin PROPFIND");
+    let xml = String::from_utf8_lossy(&body);
+    assert!(
+        xml.contains("<oc:original-path>docs/keep.txt</oc:original-path>"),
+        "original path advertised: {xml}"
+    );
+    assert!(xml.contains("<d:displayname>keep.txt</d:displayname>"), "display name: {xml}");
+
+    let entry_id: i64 = sqlx::query_scalar("SELECT id FROM trashbin WHERE user_id = ?")
+        .bind(&user_id)
+        .fetch_one(&pool)
+        .await
+        .expect("trashbin row");
+
+    // Download the trashed bytes.
+    let (status, body) = http(
+        server.addr,
+        "GET",
+        &format!("/remote.php/dav/trashbin/trashman/{entry_id}"),
+        &auth_slice,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200, "GET trashed file");
+    assert_eq!(body, b"keep me", "trashed bytes intact");
+
+    // Restore over an occupied path -> 409.
+    let (status, _) = http(
+        server.addr,
+        "PUT",
+        "/remote.php/dav/files/trashman/docs/keep.txt",
+        &auth_slice,
+        b"blocker",
+    )
+    .await;
+    assert_eq!(status, 201, "PUT blocker");
+    let (status, _) = http(
+        server.addr,
+        "PUT",
+        &format!("/remote.php/dav/trashbin/trashman/{entry_id}"),
+        &auth_slice,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 409, "restore over occupied path -> 409");
+
+    // Free the path and restore for real.
+    let (status, _) = http(
+        server.addr,
+        "DELETE",
+        "/remote.php/dav/files/trashman/docs/keep.txt",
+        &auth_slice,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 204, "DELETE blocker (also to trashbin)");
+    let (status, _) = http(
+        server.addr,
+        "PUT",
+        &format!("/remote.php/dav/trashbin/trashman/{entry_id}"),
+        &auth_slice,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 204, "restore");
+    let (status, body) = http(
+        server.addr,
+        "GET",
+        "/remote.php/dav/files/trashman/docs/keep.txt",
+        &auth_slice,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200, "restored file");
+    assert_eq!(body, b"keep me", "restored bytes");
+    // Re-indexed.
+    let count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM files_metadata WHERE user_id = ? AND rel_path = ?",
+    )
+    .bind(&user_id)
+    .bind("docs/keep.txt")
+    .fetch_one(&pool)
+    .await
+    .expect("count");
+    assert_eq!(count, 1, "restored file re-indexed");
+    // Restoring the blocker (now in the trashbin) back would collide again;
+    // empty the trash instead and verify quota accounting.
+    let (status, _) = http(
+        server.addr,
+        "DELETE",
+        "/remote.php/dav/trashbin/trashman",
+        &auth_slice,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 204, "empty trashbin");
+    // keep.txt (7) remains; blocker (7) was purged; docs dir row (0).
+    assert_eq!(used_bytes(&pool, &user_id).await, 7, "quota after trash purge");
+
+    // Permanent delete of a trashed entry frees its quota immediately.
+    let (status, _) = http(
+        server.addr,
+        "DELETE",
+        "/remote.php/dav/files/trashman/docs/keep.txt",
+        &auth_slice,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 204, "DELETE keep.txt");
+    let entry_id2: i64 = sqlx::query_scalar("SELECT id FROM trashbin WHERE user_id = ? ORDER BY id DESC")
+        .bind(&user_id)
+        .fetch_one(&pool)
+        .await
+        .expect("new trashbin row");
+    let (status, _) = http(
+        server.addr,
+        "DELETE",
+        &format!("/remote.php/dav/trashbin/trashman/{entry_id2}"),
+        &auth_slice,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 204, "permanent delete");
+    assert_eq!(used_bytes(&pool, &user_id).await, 0, "quota freed");
+    let (status, _) = http(
+        server.addr,
+        "GET",
+        &format!("/remote.php/dav/trashbin/trashman/{entry_id2}"),
+        &auth_slice,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 404, "entry gone");
+
+    // Directory delete goes to the trashbin whole.
+    let (status, _) = http(
+        server.addr,
+        "PUT",
+        "/remote.php/dav/files/trashman/docs/nested.txt",
+        &auth_slice,
+        b"abcd",
+    )
+    .await;
+    assert_eq!(status, 201, "PUT nested");
+    let (status, _) = http(
+        server.addr,
+        "DELETE",
+        "/remote.php/dav/files/trashman/docs",
+        &auth_slice,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 204, "DELETE directory");
+    assert_eq!(used_bytes(&pool, &user_id).await, 4, "directory bytes still counted");
+    let dir_rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM trashbin WHERE user_id = ? AND is_dir = 1")
+        .bind(&user_id)
+        .fetch_one(&pool)
+        .await
+        .expect("dir trash rows");
+    assert!(dir_rows >= 1, "directory trashed as a unit");
+
+    // Retention purge (lazy): an expired entry is dropped on the next
+    // trashbin access, freeing its quota.
+    let (status, _) = http(
+        server.addr,
+        "PUT",
+        "/remote.php/dav/files/trashman/expired.txt",
+        &auth_slice,
+        b"xx",
+    )
+    .await;
+    assert_eq!(status, 201, "PUT expired.txt");
+    let (status, _) = http(
+        server.addr,
+        "DELETE",
+        "/remote.php/dav/files/trashman/expired.txt",
+        &auth_slice,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 204, "DELETE expired.txt to trashbin");
+    assert_eq!(used_bytes(&pool, &user_id).await, 6, "trashed file still counted");
+
+    // Backdate its retention deadline (the docs entry stays unexpired).
+    sqlx::query(
+        "UPDATE trashbin SET expires_at = ? WHERE user_id = ? AND original_path = ?",
+    )
+    .bind("2020-01-01T00:00:00Z")
+    .bind(&user_id)
+    .bind("expired.txt")
+    .execute(&pool)
+    .await
+    .expect("backdate expiry");
+
+    // Any trashbin access triggers the lazy purge.
+    let (status, _) = http(
+        server.addr,
+        "PROPFIND",
+        "/remote.php/dav/trashbin/trashman",
+        &[("Depth", "1"), (auth.0.as_str(), auth.1.as_str())],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 207, "PROPFIND triggers purge");
+    let expired_left: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM trashbin WHERE user_id = ? AND original_path = ?",
+    )
+    .bind(&user_id)
+    .bind("expired.txt")
+    .fetch_one(&pool)
+    .await
+    .expect("expired row gone");
+    assert_eq!(expired_left, 0, "expired entry purged");
+    assert_eq!(used_bytes(&pool, &user_id).await, 4, "purged bytes freed from quota");
+    let doc_left: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM trashbin WHERE user_id = ? AND is_dir = 1",
+    )
+    .bind(&user_id)
+    .fetch_one(&pool)
+    .await
+    .expect("docs row kept");
+    assert!(doc_left >= 1, "unexpired entries survive the purge");
 
     server._handle.abort();
     std::fs::remove_dir_all(&data_dir).ok();

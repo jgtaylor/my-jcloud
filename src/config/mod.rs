@@ -122,12 +122,16 @@ impl Default for SshRsyncConfig {
 pub struct RetentionConfig {
     /// Days after which a `user_archives` row may be purged.
     pub default_archive_days: u32,
+    /// Days a soft-deleted entry stays in the trashbin before it is purged
+    /// (lazy purge on trashbin access; matches Nextcloud's 30-day default).
+    pub trashbin_retention_days: u32,
 }
 
 impl Default for RetentionConfig {
     fn default() -> Self {
         Self {
             default_archive_days: 90,
+            trashbin_retention_days: 30,
         }
     }
 }

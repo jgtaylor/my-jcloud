@@ -192,7 +192,9 @@ async fn run(
             put(payload, &headers, pool, &user, &root, &abs, tree).await
         }
         "MKCOL" => mkcol(pool, &user, &root, &abs, tree).await,
-        "DELETE" => delete(pool, &user, &root, &abs, &rel).await,
+        "DELETE" => {
+            delete(pool, config, &user, tree, &root, &abs, &rel).await
+        }
         "MOVE" => {
             move_resource(req, pool, config, &user, &abs, &rel, tree).await
         }
@@ -714,7 +716,9 @@ async fn mkcol(
 
 async fn delete(
     pool: &sqlx::SqlitePool,
+    config: &AppConfig,
     user: &UserRow,
+    tree: DavTree,
     root: &Path,
     abs: &Path,
     rel: &str,
@@ -724,6 +728,17 @@ async fn delete(
     }
     let meta = std::fs::metadata(abs)
         .map_err(|_| AppError::NotFound(abs.display().to_string()))?;
+
+    // Files-tree deletes go to the trashbin (D1, Nextcloud semantics): the
+    // entry is relocated under <trashbin>/<id>, indexed out, and its bytes
+    // keep counting toward quota until restored or purged after retention.
+    // Staging-tree deletes are hard deletes (chunks are throwaway data and
+    // were never indexed or counted).
+    if tree == DavTree::Files {
+        crate::webdav::trashbin::move_to_trash(pool, user, config, root, rel, abs).await?;
+        return Ok(HttpResponse::NoContent().finish());
+    }
+
     if meta.is_dir() {
         std::fs::remove_dir_all(abs)?;
     } else {
