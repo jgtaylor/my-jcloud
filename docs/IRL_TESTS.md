@@ -238,3 +238,55 @@ propagation — store directory ETags in the database and recompute only the
 changed path plus its ancestors from child *rows* instead of disk walks —
 and delta-based `used_bytes` (± size per operation) instead of full-tree
 recomputation.
+
+## Bulk transfer session — 9,826 files / 6.8 GB (2026-12-14)
+
+A second, much larger Dolphin sync was run against the **release build**
+(`sqlx=warn`) immediately after the free-wins swap. This session is the
+complete log of the release instance (01:19:26 → 01:30:43 UTC):
+
+| metric | value |
+| --- | --- |
+| total WebDAV requests | 21,035 (9,826 PUT · 9,961 PROPFIND · 1,215 MKCOL · 18 GET · 15 DELETE) |
+| successful writes | 11,041 × 201 (9,826 PUT + 1,215 MKCOL), zero 5xx |
+| PUT pre-checks | 9,828 × 404 on not-yet-uploaded paths (KIO existence checks) |
+| distinct uploaded files | 9,826 (no overwrites; 12 later deleted by the client) |
+| bytes uploaded | 6.81 GB (median file 3 KiB, mean 0.7 MB) |
+| end state | 13,857 files · 1,683 directories · 6.5 GiB in the tree |
+| session span | 10.8 minutes → **15.2 files/s average** |
+| server CPU under load | ~90% of one core (client-side observations: 95–97%) |
+
+![transfer rate and progress](assets/irl-tests/transfer-rate.png)
+
+![uploaded file-size distribution](assets/irl-tests/transfer-sizes.png)
+
+![PUT latency vs size and tree growth](assets/irl-tests/transfer-latency.png)
+
+**Two distinct phases.** KIO synced the library in two very different
+patterns:
+
+- **Phase 1 (01:19:55–01:20:58, 63 s):** the large Studio One sound
+  library — 1,572 files, 6.6 GB, 106 MB/s (peak ~40 PUTs/s). Big files are
+  dominated by body transfer, so per-file server cost barely registers;
+  this phase ran at the tree's *earliest* size, so latency was at its best
+  (first-minute median PUT: 21.6 ms).
+- **Phase 2 (01:21:57–01:30:43, 526 s):** the small-file grind — 8,254
+  files, 178 MB, 15.7 PUTs/s (0.34 MB/s). Here the per-request overhead
+  dominates, and it grows with the tree: median PUT climbed from ~22 ms to
+  ~120 ms across the phase (tree 4k → 13.8k files), the visible signature
+  of the O(tree)-per-write cost from the CPU section.
+
+Overall PUT latency: p50 77.4 ms, p95 118.8 ms, max 2,018 ms (that max is
+the 1.5 GB `Studio One Loops Vol 1.soundset` bundle — body transfer, not
+algorithmic cost). p50 by size bucket barely varies from 1 KiB to 100 MiB
+(24–100 ms), confirming that request *count* × tree walk, not payload size,
+drives the cost profile.
+
+**Interpretation.** The release build moved 6.8 GB / 9,826 files without a
+single 5xx and with KIO auto-resume surviving the mid-transfer restart —
+the protocol side is solid. The bottleneck is exactly the one predicted by
+the CPU analysis: during the small-file phase the server sits at ~90–97% of
+one core while each PUT walks an ever-larger tree. At the observed growth
+rate the cost is quadratic in transfer size; the deferred incremental-ETag
++ delta-quota fix is what makes the small-file phase stop degrading as the
+tree grows.
