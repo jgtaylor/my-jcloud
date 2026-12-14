@@ -1,24 +1,219 @@
-{% extends "base.html" %}
-{% block title %}Shared file — my-jcloud{% endblock %}
-{% block content %}
-<div class="max-w-lg mx-auto bg-white rounded-lg shadow p-8 text-center">
-    <h1 class="text-xl font-semibold mb-2">{{ file_name }}</h1>
-    <p class="text-sm text-gray-600 mb-1">Shared by {{ owner }} · {{ file_size_display }}</p>
-    {% if expired %}
-    <p class="text-sm text-red-600 mt-4">This share link has expired.</p>
-    {% else %}
-    {% if needs_password %}
-    <form method="post" action="/s/{{ token }}/download" class="mt-4 flex justify-center gap-2">
-        <input type="password" name="password" placeholder="Password"
-               class="border rounded px-3 py-2 text-sm" />
-        <button type="submit" class="bg-gray-900 text-white px-4 py-2 rounded text-sm">Unlock</button>
-    </form>
-    <p class="text-xs text-gray-500 mt-3">This link is password protected.</p>
-    {% else %}
-    <a href="/s/{{ token }}/download"
-       class="inline-block mt-4 bg-gray-900 text-white px-6 py-2 rounded text-sm">Download</a>
-    {% endif %}
-    <p class="text-xs text-gray-500 mt-3">{{ downloads_note }}</p>
-    {% endif %}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Shared file — my-jcloud</title>
+
+    <!-- Fonts: Wix Madefor Display (headlines), Instrument Sans (UI), Spline Sans Mono (numerals), Material Symbols (icons) -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600;700&amp;family=Spline+Sans+Mono:wght@400;500&amp;family=Wix+Madefor+Display:wght@600;700&amp;display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+
+    <!-- Tailwind CSS v4 browser build + my-jcloud design tokens -->
+    <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
+    <style type="text/tailwindcss">
+        @custom-variant dark (&:where(.dark, .dark *));
+        @theme {
+            /* Light mode palette */
+            --color-light-primary: #3525CD;
+            --color-light-on-primary: #FFFFFF;
+            --color-light-secondary-container: #E2DFFF;
+            --color-light-on-secondary-container: #1D00A5;
+            --color-light-tertiary: #7E3000;
+            --color-light-tertiary-container: #FFDBCC;
+            --color-light-on-tertiary-container: #571F00;
+            --color-light-error: #BA1A1A;
+            --color-light-on-error: #FFFFFF;
+            --color-light-error-container: #FFDAD6;
+            --color-light-on-error-container: #93000A;
+            --color-light-surface: #FCF8FF;
+            --color-light-surface-container-low: #F5F2FF;
+            --color-light-surface-container-lowest: #FFFFFF;
+            --color-light-on-surface: #1B1B24;
+            --color-light-on-surface-variant: #464555;
+            --color-light-outline-variant: #C7C4D8;
+
+            /* Dark mode palette */
+            --color-dark-primary: #C3C0FF;
+            --color-dark-on-primary: #1D00A5;
+            --color-dark-secondary-container: #413F82;
+            --color-dark-on-secondary-container: #E2DFFF;
+            --color-dark-tertiary: #FFB695;
+            --color-dark-tertiary-container: #7B2F00;
+            --color-dark-on-tertiary-container: #FFDBCC;
+            --color-dark-error: #FFB4AB;
+            --color-dark-on-error: #690005;
+            --color-dark-error-container: #93000A;
+            --color-dark-on-error-container: #FFDAD6;
+            --color-dark-surface: #13121B;
+            --color-dark-surface-container-low: #1B1B24;
+            --color-dark-surface-container-lowest: #0E0D16;
+            --color-dark-on-surface: #E4E1EE;
+            --color-dark-on-surface-variant: #C7C4D8;
+            --color-dark-outline-variant: #464555;
+
+            /* Corner radii: crisp and utilitarian */
+            --radius-sm: 6px;
+            --radius: 8px;
+            --radius-md: 12px;
+            --radius-lg: 16px;
+
+            /* 4px base grid */
+            --spacing-gutter-xs: 4px;
+            --spacing-gutter-sm: 8px;
+            --spacing-gutter-md: 12px;
+            --spacing-gutter-lg: 16px;
+            --spacing-gutter-xl: 24px;
+
+            /* Typography */
+            --font-title: "Instrument Sans", sans-serif;
+            --font-body: "Instrument Sans", sans-serif;
+            --font-label: "Instrument Sans", sans-serif;
+            --font-mono: "Spline Sans Mono", monospace;
+
+            --text-title-md: 16px;
+            --text-title-md--line-height: 24px;
+            --text-title-md--font-weight: 600;
+            --text-body-md: 14px;
+            --text-body-md--line-height: 20px;
+            --text-body-sm: 13px;
+            --text-body-sm--line-height: 18px;
+            --text-label-lg: 14px;
+            --text-label-lg--line-height: 20px;
+            --text-label-lg--font-weight: 500;
+            --text-label-md: 12px;
+            --text-label-md--line-height: 16px;
+            --text-label-md--font-weight: 500;
+            --text-mono-sm: 12px;
+            --text-mono-sm--line-height: 18px;
+        }
+    </style>
+    <style>
+        .material-symbols-outlined, .material-symbols-rounded, .material-symbols-sharp, .material-icons {
+            display: inline-block;
+            width: 1em;
+            height: 1em;
+            line-height: 1 !important;
+            box-sizing: content-box;
+            overflow: hidden;
+            white-space: nowrap;
+            direction: ltr;
+            vertical-align: middle;
+        }
+        [hidden] { display: none !important; }
+        @media (prefers-reduced-motion: reduce) {
+            *, *::before, *::after { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; }
+        }
+    </style>
+
+    <!-- Apply the saved theme before first paint -->
+    <script>
+        (function () {
+            try {
+                if (localStorage.getItem('my-jcloud-theme') === 'dark') {
+                    document.documentElement.classList.add('dark');
+                }
+            } catch (e) {}
+        })();
+    </script>
+</head>
+<body class="bg-light-surface dark:bg-dark-surface text-light-on-surface dark:text-dark-on-surface font-body antialiased min-h-screen flex items-center justify-center p-page-margin">
+
+{% if expired %}
+<!-- Expired state -->
+<div class="w-full max-w-[460px] rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest p-gutter-xl flex flex-col gap-gutter-xl text-center">
+    <span class="inline-flex items-center justify-center w-12 h-12 shrink-0 rounded-full bg-light-error-container dark:bg-dark-error-container text-light-on-error-container dark:text-dark-on-error-container mx-auto">
+        <span class="material-symbols-outlined text-[24px]" aria-hidden="true">event_busy</span>
+    </span>
+    <div class="flex flex-col gap-gutter-xs">
+        <h1 class="font-title text-title-md text-light-on-surface dark:text-dark-on-surface break-all">{{ file_name }}</h1>
+        <p class="font-body text-body-sm text-light-error dark:text-dark-error">This share link has expired.</p>
+    </div>
 </div>
-{% endblock %}
+{% else %}
+<div class="w-full max-w-[460px] mx-auto rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest p-gutter-xl flex flex-col gap-gutter-xl">
+
+    <!-- Top brand -->
+    <div class="flex items-center gap-gutter-sm">
+        <span class="inline-flex items-center justify-center w-8 h-8 rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary">
+            <span class="material-symbols-outlined text-[18px]" aria-hidden="true">cloud_done</span>
+        </span>
+        <div class="flex flex-col">
+            <span class="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">my-jcloud</span>
+            <span class="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">/s/{{ token }}</span>
+        </div>
+    </div>
+
+    <!-- Shared file summary -->
+    <div class="rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low p-gutter-lg flex items-center gap-gutter-lg">
+        <span class="inline-flex items-center justify-center w-12 h-12 shrink-0 rounded bg-light-error-container dark:bg-dark-error-container text-light-on-error-container dark:text-dark-on-error-container">
+            <span class="material-symbols-outlined text-[24px]" aria-hidden="true">description</span>
+        </span>
+        <div class="flex flex-col gap-gutter-xs min-w-0 flex-1">
+            <h1 class="font-title text-title-md text-light-on-surface dark:text-dark-on-surface break-all">{{ file_name }}</h1>
+            <div class="flex flex-wrap items-center gap-gutter-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                <span class="font-mono text-mono-sm tabular-nums">{{ file_size_display }}</span>
+                <span class="font-body text-body-sm">• Shared by {{ owner }} via public link</span>
+            </div>
+        </div>
+    </div>
+
+    {% if needs_password %}
+    <!-- Password unlock (POST to the download route) -->
+    <form method="post" action="/s/{{ token }}/download" class="flex flex-col gap-gutter-md">
+        <div class="flex flex-col gap-gutter-sm">
+            <div class="flex items-center justify-between">
+                <label for="share-password-input" class="font-label text-label-lg text-light-on-surface dark:text-dark-on-surface">
+                    Access Password
+                </label>
+                <span class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Required</span>
+            </div>
+            <div class="relative flex items-center">
+                <span class="material-symbols-outlined text-[18px] text-light-on-surface-variant dark:text-dark-on-surface-variant absolute left-3 pointer-events-none" aria-hidden="true">lock</span>
+                <input id="share-password-input" name="password" type="password" placeholder="Enter password to unlock..." required
+                       class="w-full pl-9 pr-10 py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest text-body-md font-body text-light-on-surface dark:text-dark-on-surface placeholder:text-light-on-surface-variant dark:placeholder:text-dark-on-surface-variant focus:border-light-primary dark:focus:border-dark-primary focus:ring-1 focus:ring-light-primary dark:focus:ring-dark-primary focus:outline-none transition-colors duration-[100ms] ease-state-change">
+                <button id="toggle-password-visibility" type="button" aria-label="Show password" class="absolute right-2 inline-flex items-center justify-center w-7 h-7 rounded text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface">
+                    <span id="password-eye-icon" class="material-symbols-outlined text-[18px]" aria-hidden="true">visibility</span>
+                </button>
+            </div>
+        </div>
+
+        <button type="submit" class="w-full inline-flex items-center justify-center gap-gutter-sm px-gutter-xl py-gutter-md rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary hover:opacity-90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-light-primary dark:focus-visible:outline-dark-primary transition-opacity duration-[100ms] ease-state-change">
+            <span class="material-symbols-outlined text-[20px]" aria-hidden="true">lock_open</span>
+            <span class="font-label text-label-lg whitespace-nowrap">Unlock &amp; Download</span>
+        </button>
+    </form>
+    {% else %}
+    <!-- Direct download -->
+    <a href="/s/{{ token }}/download" class="w-full inline-flex items-center justify-center gap-gutter-sm px-gutter-xl py-gutter-md rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary hover:opacity-90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-light-primary dark:focus-visible:outline-dark-primary transition-opacity duration-[100ms] ease-state-change">
+        <span class="material-symbols-outlined text-[20px]" aria-hidden="true">download</span>
+        <span class="font-label text-label-lg whitespace-nowrap">Download File</span>
+    </a>
+    {% endif %}
+
+    <!-- Footer meta -->
+    <p class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant text-center">{{ downloads_note }}</p>
+
+</div>
+{% endif %}
+
+<script>
+    (function () {
+        var pwInput = document.getElementById('share-password-input');
+        var toggleBtn = document.getElementById('toggle-password-visibility');
+        var eyeIcon = document.getElementById('password-eye-icon');
+
+        if (toggleBtn && pwInput && eyeIcon) {
+            toggleBtn.addEventListener('click', function () {
+                var isPassword = pwInput.type === 'password';
+                pwInput.type = isPassword ? 'text' : 'password';
+                eyeIcon.textContent = isPassword ? 'visibility_off' : 'visibility';
+                toggleBtn.setAttribute('aria-label', isPassword ? 'Hide password' : 'Show password');
+            });
+        }
+    })();
+</script>
+</body>
+</html>

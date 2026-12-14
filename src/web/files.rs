@@ -8,7 +8,7 @@ use crate::auth::extractor::authenticate_dav;
 use crate::auth::users::UserRow;
 use crate::config::AppConfig;
 use crate::error::AppError;
-use crate::web::{render, size_display, url_encode_path};
+use crate::web::{quota_available_display, quota_percent, render, size_display, url_encode_path};
 use crate::webdav::storage;
 
 /// One row in the file browser.
@@ -25,12 +25,15 @@ struct FilesTemplate {
     user_name: String,
     user_display: String,
     is_admin: bool,
+    active_nav: String,
     dir: String,
     dir_name: String,
     crumbs: Vec<Crumb>,
     entries: Vec<Entry>,
     used_display: String,
     quota_display: String,
+    quota_percent: i64,
+    quota_available_display: String,
     share_token: String,
     base_url: String,
 }
@@ -125,12 +128,15 @@ fn render_files(
         user_name: user.username.clone(),
         user_display: user.display_name.clone(),
         is_admin: user.role == "admin",
+        active_nav: "files".to_string(),
         dir: dir.to_string(),
         dir_name,
         crumbs,
         entries,
         used_display: size_display(user.used_bytes),
         quota_display: size_display(user.quota_bytes),
+        quota_percent: quota_percent(user.used_bytes, user.quota_bytes),
+        quota_available_display: quota_available_display(user.used_bytes, user.quota_bytes),
         share_token: share_token.unwrap_or_default(),
         base_url: base_url.to_string(),
     })
