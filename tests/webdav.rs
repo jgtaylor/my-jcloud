@@ -96,7 +96,8 @@ async fn spawn_server_with(data_dir: PathBuf, version: Option<&str>) -> TestServ
     let pool = db::init_pool(&data_dir).await.expect("init pool");
 
     let server = HttpServer::new(move || {
-        let app = App::new()
+        
+        App::new()
             .app_data(web::Data::new(pool.clone()))
             .app_data(web::Data::new(cfg.clone()))
             .service(my_jcloud::api::status::healthz)
@@ -144,8 +145,7 @@ async fn spawn_server_with(data_dir: PathBuf, version: Option<&str>) -> TestServ
             .service(
                 web::resource("/ocs/v1.php/cloud/user")
                     .route(web::get().to(my_jcloud::api::ocs::ocs_user)),
-            );
-        app
+            )
     })
     .bind("127.0.0.1:0")
     .expect("bind");
@@ -575,8 +575,10 @@ async fn auth_and_ocs() {
     let (username, password, _user_id) = seed_user(&server, "ocsuser").await;
     let auth = basic(&username, &password);
 
-    // No credentials -> 401
-    let (status, _) = http(
+    // No credentials -> 401 carrying the Basic challenge (WebDAV clients
+    // like KIO/Dolphin need `WWW-Authenticate` to know to resend their
+    // credentials; without it they never retry and report a bare failure).
+    let (status, headers, _) = http_with_headers(
         server.addr,
         "GET",
         "/remote.php/dav/files/ocsuser/",
@@ -585,6 +587,12 @@ async fn auth_and_ocs() {
     )
     .await;
     assert_eq!(status, 401, "unauthenticated -> 401");
+    assert!(
+        headers
+            .to_lowercase()
+            .contains("www-authenticate: basic realm=\"nextcloud\""),
+        "401 advertises the Basic challenge: {headers}"
+    );
 
     // Wrong password -> 401
     let wrong = basic("ocsuser", "WRONG");

@@ -25,11 +25,11 @@ fn generate_client_key(key_path: &std::path::Path) -> String {
         String::from_utf8_lossy(&out.stderr)
     );
     let pub_path = PathBuf::from(format!("{}.pub", key_path.display()));
-    let public = std::fs::read_to_string(&pub_path)
+    
+    std::fs::read_to_string(&pub_path)
         .expect("read generated public key")
         .trim()
-        .to_string();
-    public
+        .to_string()
 }
 
 fn canonical_fingerprint(public_key: &str) -> String {

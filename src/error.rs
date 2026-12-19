@@ -66,7 +66,16 @@ impl ResponseError for AppError {
     }
 
     fn error_response(&self) -> actix_web::HttpResponse {
-        actix_web::HttpResponse::build(self.status_code()).json(serde_json::json!({
+        // Advertise the Basic challenge on 401s, exactly like Nextcloud:
+        // WebDAV clients (KIO/Dolphin, rclone, the Nextcloud desktop client)
+        // read `WWW-Authenticate` to decide whether and how to (re-)send
+        // credentials. Without it KIO never retries with the credentials
+        // supplied in the URL and every PROPFIND 401s.
+        let mut builder = actix_web::HttpResponse::build(self.status_code());
+        if matches!(self, AppError::Unauthorized(_)) {
+            builder.insert_header(("WWW-Authenticate", "Basic realm=\"Nextcloud\""));
+        }
+        builder.json(serde_json::json!({
             "error": match self {
                 AppError::Config(_) => "configuration error",
                 AppError::Database(_) | AppError::Io(_) | AppError::Migration(_) => {

@@ -10,9 +10,6 @@ use crate::webdav::storage;
 #[derive(Template)]
 #[template(path = "share.html")]
 struct ShareTemplate {
-    user_name: String,
-    user_display: String,
-    is_admin: bool,
     token: String,
     file_name: String,
     file_size_display: String,
@@ -21,6 +18,10 @@ struct ShareTemplate {
     needs_password: bool,
     downloads_note: String,
 }
+
+/// Row shape of the public-share lookup query
+/// (`owner, rel_path, size_bytes, expires_at, download_count, password_hash`).
+type ShareQueryRow = (String, String, i64, Option<String>, i64, Option<String>);
 
 fn share_expired(expires_at: &Option<String>) -> bool {
     match expires_at {
@@ -34,20 +35,17 @@ fn share_expired(expires_at: &Option<String>) -> bool {
 fn share_password_from(req: &HttpRequest, body: &[u8]) -> Option<String> {
     if let Some(query) = req.uri().query() {
         for pair in query.split('&') {
-            if let Some((key, value)) = pair.split_once('=') {
-                if key.eq_ignore_ascii_case("password") && !value.is_empty() {
+            if let Some((key, value)) = pair.split_once('=')
+                && key.eq_ignore_ascii_case("password") && !value.is_empty() {
                     return Some(storage::percent_decode(value));
                 }
-            }
         }
     }
-    if req.method() == actix_web::http::Method::POST && !body.is_empty() {
-        if let Ok(form) = serde_urlencoded::from_bytes::<SharePasswordForm>(body) {
-            if !form.password.is_empty() {
+    if req.method() == actix_web::http::Method::POST && !body.is_empty()
+        && let Ok(form) = serde_urlencoded::from_bytes::<SharePasswordForm>(body)
+            && !form.password.is_empty() {
                 return Some(form.password);
             }
-        }
-    }
     None
 }
 
@@ -64,14 +62,8 @@ pub async fn show(
     token: web::Path<String>,
 ) -> HttpResponse {
     let token = token.into_inner();
-    let result: Result<
-        (String, String, i64, Option<String>, i64, Option<String>),
-        AppError,
-    > = async {
-        let row = sqlx::query_as::<
-            _,
-            (String, String, i64, Option<String>, i64, Option<String>),
-        >(
+    let result: Result<ShareQueryRow, AppError> = async {
+        let row = sqlx::query_as::<_, ShareQueryRow>(
             "SELECT u.username, fm.rel_path, fm.size_bytes, ps.expires_at, \
              ps.download_count, ps.password_hash \
              FROM public_shares ps \
@@ -95,9 +87,6 @@ pub async fn show(
                 .to_string();
             let expired = share_expired(&expires_at);
             render(ShareTemplate {
-                user_name: String::new(),
-                user_display: String::new(),
-                is_admin: false,
                 token: token.clone(),
                 file_name: storage::percent_decode(&file_name),
                 file_size_display: size_display(size_bytes),
@@ -191,8 +180,8 @@ pub async fn download(
         .insert_header(("Content-Length", total));
 
     // Byte-range support so interrupted downloads can resume.
-    if let Some(range_value) = req.headers().get("Range").and_then(|v| v.to_str().ok()) {
-        if let Some(plan) = storage::parse_range(range_value, total) {
+    if let Some(range_value) = req.headers().get("Range").and_then(|v| v.to_str().ok())
+        && let Some(plan) = storage::parse_range(range_value, total) {
             match plan {
                 storage::RangePlan::Unsatisfiable => {
                     response.insert_header(("Content-Range", format!("bytes */{total}")));
@@ -223,7 +212,6 @@ pub async fn download(
                 }
             }
         }
-    }
 
     let file = match tokio::fs::File::open(&abs).await {
         Ok(f) => f,

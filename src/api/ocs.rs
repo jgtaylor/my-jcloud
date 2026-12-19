@@ -123,14 +123,12 @@ fn ocs_reply(
             .headers()
             .get("If-None-Match")
             .and_then(|v| v.to_str().ok())
-        {
-            if etag_list_matches(inm, &etag) {
+            && etag_list_matches(inm, &etag) {
                 return HttpResponse::NotModified()
                     .content_type(content_type)
                     .insert_header(("ETag", etag))
                     .finish();
             }
-        }
         return HttpResponse::Ok()
             .content_type(content_type)
             .insert_header(("ETag", etag))

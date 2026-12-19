@@ -28,13 +28,12 @@ pub fn percent_decode(s: &str) -> String {
     while i < bytes.len() {
         if bytes[i] == b'%' && i + 2 < bytes.len() {
             let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).ok();
-            if let Some(h) = hex {
-                if let Ok(v) = u8::from_str_radix(h, 16) {
+            if let Some(h) = hex
+                && let Ok(v) = u8::from_str_radix(h, 16) {
                     out.push(v);
                     i += 3;
                     continue;
                 }
-            }
         }
         out.push(bytes[i]);
         i += 1;
@@ -437,7 +436,7 @@ pub async fn adjust_used_bytes(
         "UPDATE users SET used_bytes = MAX(0, used_bytes + ?), updated_at = ? WHERE id = ?",
     )
     .bind(delta)
-    .bind(&now_utc())
+    .bind(now_utc())
     .bind(user_id)
     .execute(pool)
     .await?;
@@ -466,7 +465,7 @@ pub async fn recompute_used_bytes(
         .await?;
     sqlx::query("UPDATE users SET used_bytes = ?, updated_at = ? WHERE id = ?")
         .bind(total + trash)
-        .bind(&now_utc())
+        .bind(now_utc())
         .bind(user_id)
         .execute(pool)
         .await?;

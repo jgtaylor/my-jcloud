@@ -184,7 +184,7 @@ async fn run(
                 .and_then(|v| v.to_str().ok())
                 .unwrap_or("infinity")
                 .to_string();
-            propfind(pool, &user, username, &root, &abs, &rel, &depth, tree).await
+            propfind(pool, &user, username, &root, &abs, &depth, tree).await
         }
         "GET" => serve(&headers, &abs, false).await,
         "HEAD" => serve(&headers, &abs, true).await,
@@ -235,13 +235,12 @@ async fn serve(
 
     // Conditional GET/HEAD: an `If-None-Match` that matches the current ETag
     // answers 304 Not Modified with no body.
-    if let Some(inm) = headers.get("If-None-Match").and_then(|v| v.to_str().ok()) {
-        if etag_list_matches(inm, &etag) {
+    if let Some(inm) = headers.get("If-None-Match").and_then(|v| v.to_str().ok())
+        && etag_list_matches(inm, &etag) {
             let mut response = HttpResponse::NotModified();
             response.insert_header(("ETag", etag));
             return Ok(response.finish());
         }
-    }
 
     let content_type = storage::mime_for(abs);
     let last_modified = storage::http_date(&meta);
@@ -260,8 +259,8 @@ async fn serve(
     // Byte-range support (D7): interrupted downloads can resume instead of
     // restarting from scratch (rclone and similar tools rely on this).
     // Only single ranges are served; unsatisfiable ranges answer 416.
-    if let Some(range_value) = headers.get("Range").and_then(|v| v.to_str().ok()) {
-        if let Some(plan) = storage::parse_range(range_value, total) {
+    if let Some(range_value) = headers.get("Range").and_then(|v| v.to_str().ok())
+        && let Some(plan) = storage::parse_range(range_value, total) {
             match plan {
                 storage::RangePlan::Unsatisfiable => {
                     let mut resp = response;
@@ -288,7 +287,6 @@ async fn serve(
                 }
             }
         }
-    }
 
     // Stream the file from disk; ReaderStream yields `Result<Bytes, io::Error>`.
     let file = tokio::fs::File::open(abs).await?;
@@ -400,8 +398,8 @@ fn preserve_times(src: &Path, dst: &Path) {
         times = times.set_accessed(t);
         changed = true;
     }
-    if changed {
-        let _ = std::fs::set_times(dst, times);
+    if changed && let Ok(file) = std::fs::File::open(dst) {
+        let _ = file.set_times(times);
     }
 }
 
@@ -522,7 +520,6 @@ async fn propfind(
     username: &str,
     root: &Path,
     abs: &Path,
-    rel: &str,
     depth: &str,
     tree: DavTree,
 ) -> Result<HttpResponse, AppError> {
@@ -557,8 +554,6 @@ async fn propfind(
     }
     xml.push_str("</d:multistatus>");
 
-    // The files root itself has no files_metadata row; synthesize etag from disk.
-    let _ = rel;
     // The desktop client parses PROPFIND responses only on HTTP 207
     // (LsColJob/RequestEtagJob); any other status fails discovery outright.
     let mut response = HttpResponse::Ok();
@@ -607,18 +602,15 @@ async fn put(
     // Chunked uploads carry the full file size in `OC-Total-Length`; reject
     // up front when the whole upload cannot fit in the remaining quota. Real
     // Nextcloud answers 507 Insufficient Storage for this (QuotaPlugin).
-    if user.quota_bytes >= 0 {
-        if let Some(raw) = headers.get("OC-Total-Length").and_then(|v| v.to_str().ok()) {
-            if let Ok(total) = raw.trim().parse::<i64>() {
-                if user.used_bytes + total > user.quota_bytes {
+    if user.quota_bytes >= 0
+        && let Some(raw) = headers.get("OC-Total-Length").and_then(|v| v.to_str().ok())
+            && let Ok(total) = raw.trim().parse::<i64>()
+                && user.used_bytes + total > user.quota_bytes {
                     return Err(AppError::InsufficientStorage(format!(
                         "upload of {total} bytes exceeds quota (limit {} bytes)",
                         user.quota_bytes
                     )));
                 }
-            }
-        }
-    }
 
     let parent = abs
         .parent()
@@ -657,7 +649,7 @@ async fn put(
     // reflects it.
     let mtime = parse_oc_mtime(headers)?;
     if let Some(st) = mtime {
-        std::fs::set_times(abs, FileTimes::new().set_modified(st))?;
+        std::fs::File::open(abs)?.set_times(FileTimes::new().set_modified(st))?;
     }
 
     // Staging chunks live outside the files tree: never index them and never
@@ -808,7 +800,7 @@ async fn move_resource(
             "cannot move across users (target: {target_user})"
         )));
     }
-    let mtime = parse_oc_mtime(&req.headers())?;
+    let mtime = parse_oc_mtime(req.headers())?;
 
     // NG chunked-upload completion (chunked v2): the client's final MOVE
     // targets the synthesized `<staging>/<transid>/.file` node, which never
@@ -834,14 +826,13 @@ async fn move_resource(
 
     // Precondition (D2): honor `If-Match`/`If` on the source so a stale
     // client move does not clobber a concurrently-changed file (412).
-    if let Some(current) = current_etag(pool, user, &files_root, abs).await? {
-        if !check_precondition(&req.headers(), &current)? {
+    if let Some(current) = current_etag(pool, user, &files_root, abs).await?
+        && !check_precondition(req.headers(), &current)? {
             return Err(AppError::PreconditionFailed(format!(
                 "If-Match/If precondition failed for {}",
                 abs.display()
             )));
         }
-    }
 
     let dest_abs = storage::resolve_within(&files_root, &dest_rel)?;
     let dest_parent = dest_abs
@@ -891,7 +882,7 @@ async fn move_resource(
         std::fs::remove_dir_all(&staging_dir)?;
 
         if let Some(st) = mtime {
-            std::fs::set_times(&dest_abs, FileTimes::new().set_modified(st))?;
+            std::fs::File::open(&dest_abs)?.set_times(FileTimes::new().set_modified(st))?;
         }
         // sync_entry indexes the assembled file and propagates its ETag
         // change upward through the ancestor directory rows.
@@ -924,19 +915,18 @@ async fn move_resource(
         return Ok(response.finish());
     }
 
-    if dest_abs.exists() {
-        if is_dir && dest_abs.is_dir() {
+    if dest_abs.exists()
+        && is_dir && dest_abs.is_dir() {
             return Err(AppError::Conflict(
                 "destination directory already exists".to_string(),
             ));
         }
         // File over file: allowed (overwrite).
-    }
 
     std::fs::rename(abs, &dest_abs)?;
 
     if let Some(st) = mtime {
-        std::fs::set_times(&dest_abs, FileTimes::new().set_modified(st))?;
+        std::fs::File::open(&dest_abs)?.set_times(FileTimes::new().set_modified(st))?;
     }
 
     storage::remove_metadata(pool, &user.id, rel).await?;

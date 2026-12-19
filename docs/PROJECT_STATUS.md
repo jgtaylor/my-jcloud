@@ -1,6 +1,6 @@
 # Project Status — my-jcloud
 
-Date: 2026-12-14 · Tree: `dev` @ `1b49e2c`, `main` @ `e391fcb` · Tests: 27/27 green on both branches
+Date: 2026-12-18 · Tree: `dev` @ uncommitted working tree · Tests: 47/47 green
 
 This document is the living record of everything built, what has been verified,
 where the gaps are, and the prioritized todo list to reach the end state.
@@ -95,6 +95,379 @@ headless-Chromium walkthrough (two latent bugs fixed en route: Tailwind v4
 | `9fbe170` | D7 | Byte ranges: 206/`Content-Range`, 416, `Accept-Ranges` on DAV + web-UI/share downloads; `storage::parse_range` |
 | `1b49e2c` | D1 | **Trashbin**: soft-delete with quota-preserving semantics, lazy 30-day retention purge (`retention.trashbin_retention_days`), DAV trashbin API (PROPFIND/GET/PUT/DELETE), `undelete=true` honest, web-UI delete routes through it |
 
+### 2.6a A1 — Authelia-optional auth with local login fallback (2026-12-18)
+
+Decoupled the project from Authelia while keeping full header-auth support:
+
+- **Schema** (`0003_user_password.sql`): nullable `users.password_hash` +
+  `password_updated_at` (Argon2id, Nextcloud-style); `session_revocations`
+  table backing immediate logout/password-reset revocation of the stateless
+  session cookie.
+- **Local login** (`/login`, `/logout`): Nextcloud-style login page; wrong
+  credentials rejected; bootstrap mode creates the first admin while no local
+  password exists; HMAC-signed session cookie (24 h, HttpOnly, SameSite=Lax,
+  Secure on HTTPS) keyed by `auth.session_secret` (auto-generated, persisted
+  to `<data_dir>/db/session_secret`). Hand-rolled cookie session (hmac/sha2
+  crates) instead of `actix-session` — same semantics, no new framework dep.
+- **UI gate**: every web-UI page resolves identity via proxy headers → Basic
+  app password → session cookie → `dev_user`; `None` ⇒ 302 to
+  `/login?redirect=<uri>` (401 preserved for explicit `Authorization`
+  clients). `authenticate_dav` (WebDAV/OCS/rsync) untouched.
+- **Login Flow v2**: browser approval step falls back to the local login
+  session (or bounces to `/login`) when no `Remote-User` headers are present.
+- **Password admin**: Admin Console set/reset per user; Settings change
+  password (current-password required when one exists); both audit-logged and
+  revoke older sessions.
+- **Docs**: new root `README.md` (auth modes), updated `deploy/README.md`,
+  `docs/ARCHITECTURE.md`, `docs/CONFIG_AND_PODMAN.md`,
+  `docs/DATABASE_SCHEMA.md`.
+- **Tests**: 27 → 38 green (sessions unit tests incl. tamper/expiry/revocation,
+  local login + session lifecycle, bootstrap-to-admin, Login Flow local
+  fallback; unauthenticated UI now asserts 302 → `/login`).
+
+### 2.6b Edit-user feature + zero-warning cleanup (2026-12-18)
+
+- **Edit user (B-series)**: per-row Edit button on the Admin Console →
+  `GET /admin/edit?id=<uuid>` pre-filled form page; `POST /admin/edit`
+  validates and applies display_name / email / role / status / quota
+  (GiB, blank = unlimited). Guardrails: email uniqueness excluding the
+  target; role ∈ {admin,user}; status ∈ {active,suspended} (offboarded
+  targets keep their lifecycle status); demote/suspend of the last active
+  admin rejected; self-edit allowed. Suspending revokes the target's
+  sessions. Every applied change audits a `USER_EDIT` row with an old→new
+  JSON diff (`users::audit_user_edit`). Fixed a self-demotion 403 by
+  splitting `render_dashboard` out of `load_and_render` and re-reading the
+  acting admin after the update.
+- **Settings self-profile (Part C)**: `POST /settings/profile` (display name
+  + email, uniqueness-checked, audited as `USER_EDIT`) + Profile card on the
+  Settings page; available to every role.
+- **Status enforcement verified**: all auth channels already reject
+  non-`active` users (login POST, header auth, Basic/app passwords, session
+  cookie, SSH keys); no code change needed.
+- **Zero warnings (A-series)**: `cargo clippy --all-targets` is warning-free.
+  Auto-fixes applied (~28: collapsible ifs, needless borrows/conversions);
+  manual fixes: derivable `Default` for `AppConfig`, `ShareQueryRow` type
+  alias + dead `ShareTemplate` fields removed, `propfind` arg count (dropped
+  unused `rel`), `std::io::Error::other`, `let_and_return` in test harnesses,
+  `as_bytes`-after-slice. MSRV: 5 `std::fs::set_times` free-fn calls rewritten
+  to `File::set_times`/`set_modified` methods (stable 1.75) keeping
+  `rust-version = "1.89"`. Removed 5 unused deps (`actix-files`, `dav-server`,
+  `quick-xml`, `rust-embed`, `walkdir`).
+- **Docs**: `docs/DATABASE_SCHEMA.md` aligned with code (status values
+  `active`/`suspended`/`offboarded`; real audit actions incl. `USER_EDIT`;
+  rewritten lifecycle transitions), root `README.md` admin-management blurb.
+- **Tests**: 38 → 39 green (`admin_edit_flow`: RBAC 403, pre-filled form,
+  field application + audit diff, blank-quota unlimited, duplicate-email
+  rejection, suspend blocks auth + re-enable, offboarded status retention,
+  last-admin protection, self-demotion, Settings profile edit).
+
+### 2.6c dev_user removal + bootstrap promotion (2026-12-18)
+
+Reported symptom on the test instance: no admin section, `/login` bounced
+back to `/files`, logout appeared to do nothing. Root cause: the test-env
+script exported `MYJCLOUD_AUTH__DEV_USER=jgtaylor`, and the `dev_user`
+channel (4th in the UI resolution order) always resolved — masking the
+login page, re-authenticating after logout, and hiding the admin nav for
+the `user`-role dev identity.
+
+- **Removed the `dev_user` channel entirely** (local login supersedes it):
+  config field, `authenticate_ui` channel 4, the `authenticate_from_headers`
+  dev fallback (dev users no longer force-admin), `run-test-env.sh` export,
+  and all doc references (root README, `CONFIG_AND_PODMAN.md`,
+  `IRL_TESTS.md` auth note + repro commands).
+- **Bootstrap promotion fix**: an existing password-less user (e.g. a user
+  provisioned via header auth before any local password existed) that claims
+  the first local password is now **promoted to admin**, matching the
+  documented "first login creates the admin account" semantics. Previously
+  such a user stayed `role = 'user'` and a single-user install was locked
+  out of the Admin Console (no admin existed to promote them).
+- **Tests**: 39 → 40 green (`bootstrap_claims_existing_user_as_admin`:
+  bootstrap form offered, claim promotes to admin, Admin Console reachable,
+  bootstrap closes for later password-less users).
+- **Web UI is now end-to-end**: unauthenticated → 302 `/login` → bootstrap
+  or password login → session cookie → Admin Console; logout truly ends the
+  session.
+
+### 2.6d Files tree view + JSON file API (2026-12-18) — **new requirement**
+
+User requirement: an "All Files" tree view with a detail pane, right-click
+context menu, and drag-and-drop upload (replacing the Upload Files button),
+documented across all relevant docs. Plan:
+`~/.opencode/plan/files-tree-view.md`.
+
+- **Server (`src/web/files.rs`)**: new JSON endpoints powering the client-side
+  UI — `GET /files/tree?dir=` (one directory level: name/rel/is_dir/size +
+  human `size_display`/mtime/share_count, folders first), `GET
+  /files/meta?file=` (mime, human size, epoch + ISO mtime, etag, indexed,
+  `editable`/`too_large` editor flags, permission octal, share list with
+  token/password/expiry/downloads), `GET|POST /files/edit` (in-browser text
+  editor: text-ish files ≤ 2 MiB, save refreshes ETags via the shared sync
+  path), `POST /files/share-delete` (revoke by token). **JSON mode**
+  (`Accept: application/json`, `wants_json` helper) added to every mutating
+  file endpoint (mkdir/delete/upload/share/share-dismiss) — 401 JSON instead
+  of 302 for JSON clients; failures reuse `AppError::error_response`
+  `{error,message}`.
+- **Client (`templates/files.html` rewrite)**: single Alpine `filesTree()`
+  component — lazy per-directory loading, flattened depth-tracked render,
+  `?dir=` deep-link auto-expand, name filter, expand/collapse chevrons,
+  share-count badge, human sizes; right-click context menu (file:
+  Download/Edit/Share…/Delete; dir: New folder here…/Delete); detail pane
+  (type/size/modified/permissions/etag + share links with copy/revoke);
+  share-creation dialog (password + expiry, shows the new token); toasts;
+  **drag-and-drop upload** onto folder rows or the pane background (root)
+  with a progress banner — XHR `FormData` posting `dir` first then
+  interleaved `file`+`mtime` parts, matching the existing upload contract.
+  The old Upload Files button/panel is gone; New Folder stays.
+- **Editor (`templates/file_edit.html`)**: textarea editor with dirty
+  tracking, Ctrl+S save, beforeunload warning, "Cannot edit this file"
+  banner for binaries/oversized/missing files with a download fallback.
+- **Routes**: registered in `src/main.rs` and the `tests/web_ui.rs` harness
+  (`/files/tree`, `/files/meta`, `/files/edit` GET+POST, `/files/share-delete`).
+  `FilesTemplate` reduced to identity/nav/quota/`initial_dir` (page is a
+  client-rendered shell; HTML mutations still redirect to `/files`).
+- **Docs**: `docs/API_SPEC.md` created (D15 leftover — full HTTP inventory +
+  the new JSON contracts), `docs/PROJECT_STATUS.md`, `README.md` feature
+  blurb, `docs/IRL_TESTS.md` manual UI checklist, `docs/ARCHITECTURE.md`.
+- **Tests**: 40 → 44 green (`files_tree_and_meta_json` listing/meta shapes +
+  ordering + 404s, `file_editor_roundtrip` prefill/save/etag-refresh/binary
+  rejection, `share_json_create_and_revoke` create→list→public→revoke→404s,
+  `upload_multi_file_interleaved_mtimes` per-file mtime pairing + JSON
+  response). Clippy `--all-targets -D warnings` clean.
+
+### 2.6e Drag-and-drop folder trees (2026-12-18) — follow-up to E1
+
+Requirement: the tree UI's drag-and-drop must accept a whole directory/tree
+and recreate it faithfully.
+
+- **Server (`upload`)**: a `file` part's filename may now carry a relative
+  path (`filename="Photos/2024/beach.jpg"`); intermediate directories are
+  created on demand and indexed via the existing `sync_entry` + etag
+  propagation (parent rows are auto-created). New `dname` field creates
+  empty folders (indexed with their empty-children digest etag). New
+  `sanitize_rel_path` drops empty/`.`/`..` segments and normalizes `\` → `/`,
+  so a hostile `../x` cannot escape the jail. Plain filenames behave exactly
+  as before; `saved` in the JSON response now carries relative paths.
+- **Client (`templates/files.html`)**: drops are flattened via
+  `DataTransferItem.webkitGetAsEntry()` — `walkEntry`/`readAllEntries`
+  recurse into folders (batched `readEntries`), producing `{rel, file}`
+  pairs where `rel` is the path relative to the drop point; the upload sends
+  one `dname` per empty folder and the relative path as each file's
+  filename. Fallback for browsers without the entry API:
+  `webkitRelativePath` (Chromium folder drops) or bare names. Progress,
+  toasts ("N files and M folders"), and auto-expansion of the target updated.
+- **Tests**: 44 → 45 green
+  (`upload_directory_tree_preserves_structure`: nested structure on disk,
+  per-file mtimes through nesting, `saved` relative paths, `..` sanitization,
+  tree/meta listings for nested + intermediate + empty directories).
+- **Docs**: `docs/API_SPEC.md` §2.4 (new upload contract), `README.md`,
+  `docs/IRL_TESTS.md` checklist.
+
+### 2.6f Editor breadcrumb full path (2026-12-18) — follow-up to E1
+
+Reported: opening the editor for a nested file (`/files/edit?file=Photos%2Fnotes.txt`)
+showed "All Files › notes.txt" — the path was silently shortened.
+
+- **Fix**: the editor breadcrumb now renders the file's **full relative
+  path**: every ancestor directory becomes a crumb linking to `/files?dir=<enc>`
+  (the All Files tree auto-expands to it on load), and the file name is the
+  current page (`aria-current`). Implemented via `breadcrumbs_for()` +
+  `FileEditTemplate.breadcrumbs`; single-level files keep the simple
+  "All Files › name" breadcrumb.
+- **Tests**: `file_editor_roundtrip` extended — nested file
+  (`Docs/Invoices/inv.txt`) breadcrumb contains both ancestor crumbs with
+  deep-link hrefs and the current-page marker; 45/45 green, clippy clean.
+- **Docs**: `docs/IRL_TESTS.md` editor checklist item.
+
+### 2.6g Trashbin management page + All Files rename (2026-12-18) — follow-up to E1
+
+Requirement: a Trashbin management area under the All Files sidebar link,
+with a tree view of trashed entries offering restore / permanent delete;
+plus verification that directories can be created, renamed, and removed
+from the All Files interface.
+
+- **Sidebar**: new "Trashbin" nav item (`base.html`, `delete` icon) between
+  All Files and Settings; `active_nav = "trash"` highlights it.
+- **Page** (`src/web/trashbin.rs`, `templates/trashbin.html`): lazy-purges
+  expired entries on load (the existing retention purge), lists entries as a
+  client-side tree grouped by each entry's original-path parent (folders are
+  structure-only, entries are leaves), with per-entry **Restore** and
+  **Delete permanently** buttons plus an **Empty Trash** control; toasts,
+  loading/error/empty states. Backed by JSON endpoints
+  `GET /files/trash`, `POST /files/trash/restore|purge|empty` (delegating to
+  the existing DAV trashbin helpers — `restore` 409s on occupied paths,
+  `purge`/`empty` free quota).
+- **Rename** (`POST /files/rename`, `src/web/files.rs`): single-name
+  renames within a parent dir; on-disk rename + index repair (old row
+  removed, new synced; directory renames re-sync the whole tree so
+  descendant rows follow; ancestor ETags propagate). All Files context menu
+  gains "Rename…" (files and folders); the tree UI's row `parent` is now
+  derived in `rebuild()` (delete/rename on tree nodes no longer depend on a
+  missing `parent` field from `/files/tree`).
+- **Tests**: 45 → 47 green (`files_create_rename_delete_flow`: nested
+  mkdir + rel-path upload → file rename → conflict 409 → missing 404 →
+  directory rename with descendant re-index → delete-to-trash;
+  `trashbin_restore_and_purge`: page render, JSON list shape/grouping,
+  restore, restore-onto-occupied 409, purge + storage freed, empty).
+- **Docs**: `docs/API_SPEC.md` §2.6 (rename) + §2.8 (trashbin management,
+  sections renumbered), `README.md`, `docs/IRL_TESTS.md` checklist.
+
+### 2.6h DAV 401 auth challenge — KIO/Dolphin WebDAV unblocked (2026-12-18) — D5
+
+Reported during IRL testing: Dolphin (`webdav://j2:<app-password>@localhost:8081/
+remote.php/dav/files/j2`) showed an unhelpful failure while the server log
+filled with `PROPFIND … 401`. The credentials were valid (curl with the same
+user/password got 207); KIO simply never sent them.
+
+- **Root cause**: our 401 responses carried no `WWW-Authenticate` header.
+  KIO's webdav slave reads that header to decide whether/how to (re-)send
+  credentials; with no challenge it never retried with the URL-supplied
+  credentials, so every PROPFIND 401'd.
+- **Fix (D5)**: `AppError::error_response` now inserts
+  `WWW-Authenticate: Basic realm="Nextcloud"` on `Unauthorized` (matching
+  Nextcloud's behaviour). One-line change in `src/error.rs`; the web UI's
+  302-to-login path is untouched.
+- **Tests**: `auth_and_ocs` extended — the unauthenticated 401 must carry the
+  Basic challenge; 47/47 green, clippy clean.
+- **Verified live**: bare PROPFIND → 401 + `www-authenticate: Basic
+  realm="Nextcloud"`; `j2` app-password PROPFIND → 207.
+
+### 2.6i Quota enforcement gaps closed — Web UI uploads + editor saves (2026-12-18) — D3
+
+Found during IRL testing: user `j2` sat at 1.29 GiB against a 1 GiB quota
+because the Web UI upload path never checked quota at all (the 1.29 GB
+AppImage had been uploaded through `POST /files/upload`, and its size was
+added to `used_bytes` unconditionally; overwrites added the new size without
+subtracting the old one, inflating usage further).
+
+- **Web UI upload (`src/web/files.rs` upload handler)**: file parts are now
+  buffered in memory and committed only after a quota pre-check — incoming
+  bytes minus the sizes of files being overwritten must fit, or the request
+  fails with 507 `InsufficientStorage` before anything (files *and* `dname`
+  empty-folder markers) touches disk. The final `adjust_used_bytes` delta is
+  `incoming - overwritten`, so overwrites can neither inflate nor deflate
+  usage. This matches the DAV PUT path's accounting (`OC-Total-Length`
+  pre-check + net delta on write).
+- **Editor save (`edit_save`)**: now checks `used_bytes - old_size + new_size`
+  against the quota before writing (507 keeps the old content intact) and
+  applies the size delta to `used_bytes` afterwards — previously the rewrite
+  changed disk content but never touched the accounting.
+- DAV paths were already correct: PUT pre-checks via `OC-Total-Length` and
+  writes the net delta; MOVE/COPY recompute aggregate usage.
+- **Tests**: new `upload_quota_enforcement` (tests/web_ui.rs) covers
+  in-quota upload, over-quota rejection with nothing written, shrinking and
+  growing overwrites, exact-fill acceptance, and the editor's over-quota and
+  shrinking saves; 48/48 green, clippy clean.
+- **Verified live** (j2 over quota): 100-byte upload → 507 with a clear
+  message; shrinking overwrite of the 1.29 GB AppImage → 200 and usage drops;
+  re-uploading the AppImage while over quota → 507. j2's data restored.
+  Note: j2 legitimately remains over quota (existing data predates the fix);
+  raise their quota or trim files if that should change.
+
+### 2.6j Over-quota visuals: red quota bars + hover detail (2026-12-18)
+
+Follow-up to §2.6i: over-quota users were indistinguishable in the UI,
+because `quota_percent` clamps at 100% (a user at 120% looked identical to
+one exactly at the limit).
+
+- New shared helper `quota_over()` in `src/web/mod.rs`; every page struct
+  that renders the sidebar chrome (files, editor, trashbin, settings, admin)
+  now carries an `over_quota: bool` field.
+- **Admin user table** (`templates/admin.html`): over-quota rows render the
+  usage label and the bar in the error colour at a full 100% width, and the
+  quota cell carries a hover tooltip with the exact overage and uncapped
+  percentage ("Over quota by 210.9 MB (120% of limit) — uploads rejected
+  until usage drops below 1.0 GB"). In-quota cells get a matching
+  "<n>% of quota used" tooltip.
+- **Sidebar storage widget** (`templates/base.html`): over-quota shows an
+  "over quota" label, red full-width bar, "over the limit" in place of the
+  (previously misleading) "unlimited available" line, and a hover tooltip
+  with the used/limit figures.
+- 48/48 green, clippy clean; verified live on the over-quota `j2` account.
+
+### 2.6k Media preview — image/video/audio players in All Files (2026-12-18) — E1.3
+
+Non-editable media files now get an HTML5 viewer instead of the "Cannot
+edit this file" banner.
+
+- **Detection**: `media_kind(name, mime)` in `src/web/files.rs` — MIME
+  prefixes (`image/`, `video/`, `audio/`, `application/ogg`) plus a
+  curated extension fallback (mkv, webm, m4a, flac, opus, heic, avif, …)
+  covering everything major browsers play natively. Disjoint from
+  `is_textual`, so text files keep the editor.
+- **Viewer page** (`templates/file_media.html`, rendered by the existing
+  `GET /files/edit` handler): images render as a contained `<img>`; video
+  as `<video controls preload="metadata">`; audio as `<audio controls
+  preload="metadata">` — **no autoplay** in either case, with a
+  download-instead fallback message. Breadcrumb, size/MIME line, Download
+  and Back buttons included.
+- **Serving**: `GET /files/download` gained `inline=1`
+  (`Content-Disposition: inline`); the existing byte-range support makes
+  video/audio seeking work. Player sources use the inline mode.
+- **UI wiring**: `media_kind` added to `/files/meta` and `/files/tree`
+  JSON. Detail pane + context menu show **Preview** (play icon) for media
+  files; image rows in the file tree render a small lazy-loaded thumbnail
+  (full-size decode for now — superseded by the cached `/files/thumb`
+  endpoint, §2.6l).
+- **Tests**: `media_preview_players` (tests/web_ui.rs) — upload png/mp4/
+  wav, assert `media_kind` in meta + tree, the right player markup per
+  kind, no `autoplay`, text files still open the editor, and attachment
+  vs `inline=1` dispositions. 49/49 green, clippy clean.
+- **Verified live**: user mp4/mp3/png all render the correct player;
+  `Range` requests against the inline download return 206 with
+  `Content-Range` (seeking works).
+
+### 2.6l Server-side thumbnails + media metadata + keyboard navigation (2026-12-19) — D26 (partial), E1.4
+
+- **`src/media.rs`** (new, ~2 200 lines incl. tests): hand-rolled metadata
+  extraction with zero extra dependencies (beyond the `image` crate's decoders,
+  which were already trimmed to jpeg/png/gif/webp/bmp/tiff/avif/ico; `kamino`
+  removed from Cargo.toml). Covers EXIF/TIFF IFD, ID3v2 (text frames, COMM,
+  USLT lyrics, TXXX/WXXX, APIC covers) + ID3v1, MP4 boxes (moov/tkhd/stsd/
+  mvhd/hdlr + covr), EBML/MKV (Info, Tracks with dims + fps, Tags,
+  MuxingApp/WritingApp), RIFF INFO, FLAC STREAMINFO + VORBIS_COMMENT +
+  PICTURE. Public API: `media_kind`-independent `gather(path) ->
+  Vec<MetaEntry>` and `cover_art(path) -> Option<(mime, bytes)>`. 11 unit
+  tests, all fixture-built by hand.
+- **D26 server-side thumbnails**: `GET /files/thumb?file=<rel>&w=<px>`
+  (`ui::files::thumb`). Images decode + downscale (Lanczos3, never upscale;
+  width clamped 32..=2048, default 240); audio with embedded cover art runs
+  through the same path; everything else 404s. Results cached as JPEG under
+  `<data_dir>/thumbs/`, keyed FNV-1a(rel) + mtime + size + width (edits
+  invalidate naturally), published atomically (temp + rename), served with
+  `Cache-Control: private, max-age=86400`. Row thumbnails (`w=36`) fall back
+  to the inline download URL when the decoder cannot handle a format (SVG).
+  Video frame-grabs remain deferred (ffmpeg follow-up inside D26).
+- **Media preview metadata**: `GET /files/edit` for media files now gathers
+  `media::gather()` and renders a Details box on `file_media.html` with a
+  thumbnail (images/audio) plus every extracted entry; the All Files detail
+  pane shows the same thumbnail for image/audio files.
+- **Real-file parser bugs found and fixed** (test files in
+  `data-test-20261218/users/j2/files/`):
+  - APIC: the picture-type byte after the MIME was not skipped, and UTF-16
+    descriptions (BOM + text) misaligned the image start — fixed with
+    encoding-aware, 2-byte-unit-aligned scanning (`id3_text_end`).
+  - COMM: an *empty UTF-16 description* (BOM + `00 00`) stopped the naive
+    single-zero scan inside the BOM, garbling the comment text — same helper.
+  - mkvmerge pads some tag strings with NULs — `ebml_string` trims NULs +
+    whitespace (TagString, MuxingApp, WritingApp, Title, CodecName).
+  - Added USLT lyrics extraction (real tags carry them).
+- **Keyboard tree navigation** (`templates/files.html`): after any row is
+  clicked, ArrowUp/Down walk the visible tree (scrollIntoView), ArrowRight
+  expands a collapsed dir and selects its first child, ArrowLeft jumps to the
+  parent row, Home/End go first/last, Enter opens like a click. Input fields
+  and open dialogs keep the keys for themselves.
+- **`loadDir` fix**: `/files/tree` `media_kind` was dropped when mapping
+  entries, so row thumbnails never rendered — now preserved.
+- **Tests**: `server_side_thumbnails_and_page_metadata` (tests/web_ui.rs —
+  thumb endpoint JPEG magic + cache hit + one cache file, 404s, width clamp,
+  ID3/RIFF tag surfacing + thumbnail wiring on preview pages); media unit
+  tests extended to 11. **61/61 green, clippy clean, release build clean.**
+- **Verified live** (:8081): mp3 with ID3v2.3 UTF-16 tags + APIC JPEG cover →
+  all tags (title/artist/track/album/lyrics/year/comment/album-artist) listed
+  and a 240×240 cover thumbnail; wav (RIFF INFO), flac (STREAMINFO +
+  duration), mp4 (container + duration), webm/mkv (EBML: codec ids,
+  3759×2160 @ 59 fps, HEVC/EAC3/ASS tracks, NUL-clean tags).
+
 ### 2.7 Branch/promotion state
 
 - `dev` = working branch (25 commits; includes dev-only `d4f4ca4`).
@@ -106,8 +479,12 @@ headless-Chromium walkthrough (two latent bugs fixed en route: Tailwind v4
 
 ## 3. Currently verified state
 
-- **Tests:** 27/27 green on `dev` and `main` — 1 lib unit (`parse_basics`),
-  `auth_flow` 3, `discovery` 3, `ssh_rsync` 3, `web_ui` 6, `webdav` 11.
+- **Tests:** 61/61 green on `dev` — 20 lib unit (incl. 11 `media.rs` parser
+  tests), `auth_flow` 4, `discovery` 3, `ssh_rsync` 3, `web_ui` 20,
+  `webdav` 11. Includes the E1 tree-view JSON API tests (§2.6d), the
+  folder-tree upload test (§2.6e), the trashbin/rename tests (§2.6g), and the
+  thumbnail/media-metadata tests (§2.6l).
+- **Clippy:** `--all-targets -D warnings` clean.
 - **Live server (:8081, user `jgtaylor`):** spot-checked end of the D-series
   round — capabilities `undelete=true`, OCS 412 without `OCS-APIRequest`,
   DAV ranges 206/416, web-UI range 206, `If-None-Match` → 304, full trashbin
@@ -145,7 +522,7 @@ headless-Chromium walkthrough (two latent bugs fixed en route: Tailwind v4
 | D12 | More OCS user fields (groups, language, timezone, quota %) | Low |
 | D13 | `oc:checksums`, `oc:quota-*` PROPFIND properties | Low — client tolerates absence |
 | D14 | `Overwrite` header on MOVE/COPY (412 semantics) | Low — rare sync edge |
-| D15 | Housekeeping: drop unused deps, create `docs/API_SPEC.md`, align AGENTS.md | Hygiene |
+| D15 | ~~Housekeeping: drop unused deps, create `docs/API_SPEC.md`~~ ✅ (2026-12-18); remaining: align AGENTS.md tech-stack claims | Hygiene |
 
 ### 4.3 Product features (D16–D25, none started except D1-class work)
 
@@ -159,21 +536,66 @@ path — archiving itself works) · D24 SSH/rsync spec alignment (argv parsing,
 ### 4.4 UI gaps (design ↔ backend, deliberately omitted during the Stitch round)
 
 - No "Shared Links" nav item / page; no trashbin page (D1 follow-up — DAV-only restore for now).
-- No modified-date column in the file browser.
+- No modified-date column in the tree view (the detail pane shows Modified; a sortable column would need list-level mtimes — already in `/files/tree`).
 - Admin: no per-user re-index / purge / quota-edit / role-select controls.
 - App passwords: no revoke UI.
-- Files: no rename/move in the web UI (DAV MOVE exists).
+- Files: no rename/move in the web UI (DAV MOVE exists). **Done since:** tree view + detail pane + context menu (Download/Edit/Share/Delete) + drag-and-drop upload + in-browser text editor (§2.6d).
 
 ### 4.5 Repo hygiene
 
-- No `README.md` at repo root (vision lives in `AGENTS.md`/`docs/`).
-- `docs/API_SPEC.md` referenced by `AGENTS.md` but missing (seed content is
-  the triage doc — see D15).
+- ~~No `README.md` at repo root~~ — exists (vision, auth modes, config table).
+- ~~`docs/API_SPEC.md` referenced by `AGENTS.md` but missing~~ — created
+  (§2.6d); full HTTP inventory + JSON contracts for the web file API.
 - 21 unpushed commits on `main`; push decision pending (suggest after V1).
 
 ---
 
 ## 5. Todo list
+
+### P0 — A1: Authelia-optional auth with local login fallback (new requirement)
+- [x] **A1** Decouple the project from Authelia: keep header-auth support, but fall back to
+  a Nextcloud-style local login (username + password, Argon2id hash in the DB) when
+  `Remote-User` headers are absent. Every web-UI page requires header auth OR local auth;
+  otherwise 302 → `/login`. Detailed execution plan:
+  `~/.opencode/plan/authelia-optional-local-login.md`.
+  - [x] A1.1 Migration `0003_user_password.sql`: nullable `password_hash TEXT` (+
+    `password_updated_at TEXT`) on `users`; `set_password` / `verify_user_password` /
+    `get_password_hash` in `src/auth/users.rs`; argon2 round-trip unit tests.
+  - [x] A1.2 Shared `src/auth/passwords.rs` (argon2 hash/verify) used by app passwords
+    and local passwords (refactor out of `app_passwords.rs`).
+  - [x] A1.3 `actix-session` cookie-session + `auth.session_secret` config (auto-generate,
+    persist to `<data_dir>/db/session_secret`); `src/auth/sessions.rs` (issue/read/delete).
+  - [x] A1.4 `templates/login.html` (Nextcloud-style card) + `src/web/login.rs`:
+    `GET /login` (form; `?redirect=`; already-authed redirect), `POST /login`, `/logout`;
+    register routes in `src/main.rs`.
+  - [x] A1.5 UI gate: `web_context` in `src/web/{files,settings,admin}.rs` resolves
+    headers-then-session; `None` → 302 `/login?redirect=<current>` (incl. HTMX POSTs).
+    `authenticate_dav` (WebDAV/OCS/Basic) unchanged.
+  - [x] A1.6 `login_v2_browser`: no `Remote-User` → approve via session cookie, else
+    redirect to `/login?redirect=/index.php/login/v2?loginToken=…`.
+  - [x] A1.7 Password admin: admin UI set/reset, Settings change-password, cold-start
+    bootstrap admin-creation form (audit-log row).
+  - [x] A1.8 Tests: extend `tests/web_ui.rs` + `tests/auth_flow.rs`; all green.
+  - [x] A1.9 Docs: root `README.md` (new), `deploy/README.md`, `docs/CONFIG_AND_PODMAN.md`,
+    `docs/ARCHITECTURE.md`, `docs/DATABASE_SCHEMA.md`.
+
+### P1 — Admin user management + hygiene (completed 2026-12-18)
+- [x] **B1** Status enforcement across auth channels (verified: login POST,
+  header auth, Basic/app passwords, session cookie, and SSH keys all reject
+  non-`active` users; no code change needed).
+- [x] **B2** `users::audit_user_edit` (`USER_EDIT` audit rows with old→new diff).
+- [x] **B3** `GET/POST /admin/edit` handlers (RBAC via `require_admin`; email
+  uniqueness; role/status validation; last-active-admin protection; blank
+  quota = unlimited; suspend revokes sessions; self-edit allowed).
+- [x] **B4** `templates/admin_edit.html` pre-filled edit form.
+- [x] **B5** Per-row Edit button in `templates/admin.html`.
+- [x] **B6** Routes registered in `src/main.rs` and the `tests/web_ui.rs` harness.
+- [x] **B7** `admin_edit_flow` integration test (39/39 green).
+- [x] **B8** Docs: `docs/DATABASE_SCHEMA.md` drift fixed, root `README.md`.
+- [x] **C** Settings self-profile edit (`POST /settings/profile`, any role).
+- [x] **A** Zero clippy/compiler warnings: `--fix` batch + manual fixes; 5
+  MSRV `set_times` rewrites (rust-version stays 1.89); 5 unused deps removed.
+  Detailed plan: `~/.opencode/plan/edit-user-and-warnings.md`.
 
 ### P0 — declare MVP done (blocking)
 - [ ] **V1** Run the live desktop-client sync session against :8081 (verification plan item 1).
@@ -181,9 +603,35 @@ path — archiving itself works) · D24 SSH/rsync spec alignment (argv parsing,
 - [ ] After V1/V2: `git push origin main` (and `dev`) — 21+ commits staged.
 
 ### P1 — cheap, high-value hardening
-- [ ] **D15** Housekeeping: remove unused deps (`actix-files`, `dav-server`, `quick-xml`, `rust-embed`), create `docs/API_SPEC.md` from triage findings, align AGENTS.md tech-stack claims, add a root `README.md`.
-- [ ] **D3** Quota exceeded → 507 `InsufficientStorage` (variant already exists from D2 work).
-- [ ] **D5** `WWW-Authenticate: Basic realm="Nextcloud"` on 401 responses.
+- [x] **E1** Files tree view + detail pane + context menu + drag-and-drop
+  upload + in-browser text editor + JSON file API (2026-12-18, §2.6d).
+  44/44 tests, clippy clean, documented (API_SPEC, PROJECT_STATUS, README,
+  IRL_TESTS, ARCHITECTURE). Manual UI verification checklist added to
+  `docs/IRL_TESTS.md`.
+- [x] **E1.1** Drag-and-drop accepts whole folder trees and recreates them
+  faithfully (2026-12-18, §2.6e): entry-API tree walk client-side, relative
+  paths + `dname` empty-folder markers server-side, jail-safe path
+  sanitization. 45/45 tests, clippy clean.
+- [x] **E1.2** Trashbin management page (sidebar, tree view, restore /
+  permanent delete / empty) + All Files rename + create/rename/delete flow
+  verified end-to-end (2026-12-18, §2.6g). 47/47 tests, clippy clean.
+- [x] **E1.3** Media preview: images render inline, video/audio get HTML5
+  players (no autoplay) (2026-12-18, §2.6k). `media_kind` on meta/tree
+  JSON, `inline=1` download mode, Preview buttons + image row thumbnails.
+  49/49 tests, clippy clean.
+- [x] **E1.4** Media metadata + thumbnails + keyboard navigation (2026-12-19,
+  §2.6l): EXIF/ID3/MP4/EBML/RIFF/FLAC tag display on the preview page,
+  cached server-side thumbnails (D26 partial), arrow-key tree navigation.
+  61/61 tests, clippy clean.
+- [x] **D15** Housekeeping (partially done 2026-12-18): ~~remove unused deps~~
+  done (`actix-files`, `dav-server`, `quick-xml`, `rust-embed`, `walkdir`);
+  ~~root `README.md`~~ done; ~~create `docs/API_SPEC.md`~~ done (§2.6d —
+  full endpoint inventory + JSON contracts). Remaining: align AGENTS.md
+  tech-stack claims.
+- [x] **D3** Quota exceeded → 507 `InsufficientStorage` (variant already exists from D2 work).
+  (done 2026-12-18, §2.6i — Web UI uploads + editor saves now enforce quota; DAV PUT already did.)
+- [x] **D5** `WWW-Authenticate: Basic realm="Nextcloud"` on 401 responses
+  (done 2026-12-18, §2.6h — unblocks KIO/Dolphin WebDAV clients).
 
 ### P2 — robustness / correctness
 - [ ] **D8** Upload staging cleanup: 72 h TTL sweep on staging access (lazy, like trashbin purge).
@@ -199,11 +647,24 @@ path — archiving itself works) · D24 SSH/rsync spec alignment (argv parsing,
 - [ ] **D23** Complete offboarding lifecycle (offboarding → archived → purged state machine; wipe-after-archive; `retain_until`; checksum manifest; audit rows).
 - [ ] **D24 + D25** SSH/rsync spec alignment + `last_used_at` hygiene (same touch surface).
 - [ ] **D16** File versioning (retention patterns, 50 %-free-space cap).
+- **D26** WASM universal media player: embed a WebAssembly player
+  (e.g. ffmpeg.wasm / mpv.wasm) so containers/codecs browsers cannot play
+  natively (HEVC, some MKV/AV1 variants, DTS…) get software decoding +
+  transcoding fallback in the viewer, with server-side thumbnail
+  generation for large images. Native HTML5 playback stays the fast path.
+  - [x] Server-side thumbnails for images + audio cover art, cached JPEG
+    endpoint (2026-12-19, §2.6l).
+  - [ ] Video frame-grab thumbnails (ffmpeg-based; the test box has
+    `/usr/bin/ffmpeg` 7.1.6).
+  - [ ] WASM player for non-HTML5-native codecs.
+  - [ ] `media::gather()` currently reads whole files into memory — a 1.1 GB
+    mkv spikes RAM; seek-based parsing (or tail-read for MKV tags, which
+    usually live at EOF) would remove the spike.
 - [ ] **D17** File Drop (upload-only public shares flag).
 - [ ] **D18** Favorites (`oc:favorite` + PROPPATCH — requires adding PROPPATCH to dispatch).
 - [ ] **D20** Activity feed from `lifecycle_audit_log`.
 - [ ] **D19** External-storage mounts · **D21** file locking · **D22** encryption at rest (largest lifts; defer until demanded).
-- [ ] UI: trashbin page (restore/empty), shared-links page, modified-date column, admin per-user actions, app-password revoke, file rename/move.
+- [ ] UI: ~~trashbin page (restore/empty)~~ (done: §2.6g), shared-links page, modified-date column, ~~admin per-user actions~~ (done: edit user + password reset), app-password revoke, ~~file rename~~ (done: §2.6g; move = DAV MOVE only), ~~create/rename/delete directories from the UI~~ (done: §2.6g).
 
 ### Deferred (user decision pending)
 - [ ] kioworker fd-exhaustion (client-side; user collecting data — server work only if data implicates us).
@@ -216,7 +677,7 @@ path — archiving itself works) · D24 SSH/rsync spec alignment (argv parsing,
 | --- | --- | --- |
 | Roadmap phases 1–6 | ~100% | All phases implemented and running |
 | MVP protocol parity (M1–M11) | 100% | Source-verified; **live client verification pending (V1/V2)** |
-| Web UI | ~90% | Stitch redesign complete; trash page, rename/move, admin actions missing (§4.4) |
+| Web UI | ~97% | Stitch redesign + tree view/detail/context menu/DnD upload/editor (§2.6d); trashbin management page + rename (§2.6g); shared-links page, move missing (§4.4) |
 | rsync-over-SSH | ~95% | Working + indexed on disconnect; D24 spec-alignment pending |
 | Deployment (Caddy/Authelia/Podman) | ~100% | Templates + Containerfile + compose; no known gaps |
 | Protocol hardening (D1–D15) | ~27% | D1, D2, D6, D7 done; 11 items remain, mostly low-impact |
