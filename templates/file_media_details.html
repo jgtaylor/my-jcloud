@@ -1,0 +1,27 @@
+<!--
+    Lazy details-box fragment (GET /files/details), rendered by HTMX as a
+    full replacement for the media page's details placeholder. Deliberately
+    standalone: no base template, no chrome — just the box contents so
+    `hx-swap="outerHTML"` drops in cleanly.
+-->
+<div class="rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest p-gutter-lg flex flex-col gap-gutter-lg" aria-label="File details">
+    <div class="flex items-center gap-gutter-sm">
+        <span class="material-symbols-outlined text-[20px] text-light-primary dark:text-dark-primary" aria-hidden="true">info</span>
+        <h2 class="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">Details</h2>
+    </div>
+    {% if let Some(thumb) = thumbnail_href %}
+    <div class="flex justify-center">
+        <img src="{{ thumb }}" alt="Preview thumbnail of {{ name }}" class="max-h-[240px] max-w-full rounded-md object-contain">
+    </div>
+    {% endif %}
+    {% if !meta_entries.is_empty() %}
+    <dl class="grid grid-cols-1 sm:grid-cols-2 gap-gutter-md">
+        {% for (label, value) in meta_entries %}
+        <div class="flex flex-col gap-gutter-xs min-w-0">
+            <dt class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">{{ label }}</dt>
+            <dd class="font-body text-body-sm text-light-on-surface dark:text-dark-on-surface break-words">{{ value }}</dd>
+        </div>
+        {% endfor %}
+    </dl>
+    {% endif %}
+</div>

@@ -266,13 +266,10 @@ pub async fn offboard(
 
     let result = archive_user(&config, &user_id, &username).await;
     match result {
-        Ok(archive_path) => {
+        Ok((archive_path, checksum)) => {
             let size = std::fs::metadata(&archive_path)
                 .map(|m| m.len() as i64)
                 .unwrap_or(0);
-            let checksum = std::fs::read(&archive_path)
-                .map(|b| hex::encode(sha256_of(&b)))
-                .unwrap_or_default();
             let _ = sqlx::query(
                 "INSERT INTO user_archives (id, user_id, username, archive_path, sha256_checksum, size_bytes, created_at) \
                  VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -306,17 +303,47 @@ pub async fn offboard(
     }
 }
 
-fn sha256_of(bytes: &[u8]) -> [u8; 32] {
-    use sha2::{Digest, Sha256};
-    Sha256::digest(bytes).into()
+/// Writer that hashes every byte on its way to the wrapped writer — the
+/// archive's SHA-256 is computed while it is being written, so the offboard
+/// flow never reads the finished archive back off disk.
+struct Sha256Writer<W: std::io::Write> {
+    inner: W,
+    hasher: sha2::Sha256,
 }
 
-/// Tar + zstd the user's files tree into `<data>/archives/`.
+use sha2::Digest;
+
+impl<W: std::io::Write> Sha256Writer<W> {
+    fn new(inner: W) -> Self {
+        Self {
+            inner,
+            hasher: sha2::Sha256::new(),
+        }
+    }
+
+    fn into_inner(self) -> (W, [u8; 32]) {
+        (self.inner, self.hasher.finalize().into())
+    }
+}
+
+impl<W: std::io::Write> std::io::Write for Sha256Writer<W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.hasher.update(buf);
+        self.inner.write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+/// Tar + zstd the user's files tree into `<data>/archives/`. Returns the
+/// archive path and its SHA-256 (hex), computed while writing.
 async fn archive_user(
     config: &AppConfig,
     _user_id: &str,
     username: &str,
-) -> Result<PathBuf, AppError> {
+) -> Result<(PathBuf, String), AppError> {
     let root = crate::webdav::storage::user_root(config, username);
     let archives_dir = config.server.data_dir.join("archives");
     std::fs::create_dir_all(&archives_dir)?;
@@ -324,16 +351,18 @@ async fn archive_user(
     let archive_path = archives_dir.join(format!("{username}-{stamp}.tar.zstd"));
 
     let file = std::fs::File::create(&archive_path)?;
-    let mut encoder = zstd::Encoder::new(file, 3)?;
+    let encoder = zstd::Encoder::new(file, 3)?;
+    let mut hasher = Sha256Writer::new(encoder);
     {
-        let mut archive = tar::Builder::new(&mut encoder);
+        let mut archive = tar::Builder::new(&mut hasher);
         if root.exists() {
             archive.append_dir_all(username, &root)?;
         }
         archive.finish()?;
     }
+    let (encoder, digest) = hasher.into_inner();
     let _file = encoder.finish()?;
-    Ok(archive_path)
+    Ok((archive_path, hex::encode(digest)))
 }
 
 /// `POST /admin/onboard` — re-enable an offboarded user.

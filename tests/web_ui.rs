@@ -121,6 +121,7 @@ async fn spawn_server(data_dir: PathBuf) -> TestServer {
             .service(web::resource("/files").route(web::get().to(ui::files::list)))
             .service(web::resource("/files/download").route(web::get().to(ui::files::download)))
             .service(web::resource("/files/thumb").route(web::get().to(ui::files::thumb)))
+            .service(web::resource("/files/details").route(web::get().to(ui::files::details_fragment)))
             .service(web::resource("/files/mkdir").route(web::post().to(ui::files::mkdir)))
             .service(web::resource("/files/upload").route(web::post().to(ui::files::upload)))
             .service(web::resource("/files/rename").route(web::post().to(ui::files::rename)))
@@ -2673,7 +2674,9 @@ async fn server_side_thumbnails_and_page_metadata() {
     assert!(jpeg.starts_with(&[0xFF, 0xD8]), "JPEG magic bytes");
 
     // Second request: cache hit — byte-identical JPEG body, and exactly one
-    // cache file under <data_dir>/thumbs/.
+    // cache file under the requesting user's partition. The cache is keyed
+    // per user (two accounts with identical rsync'd paths must not serve each
+    // other's thumbnails), so the entry lives under thumbs/<user-hash>/.
     let raw2 = http_raw_bytes(
         server.addr,
         "GET",
@@ -2689,8 +2692,14 @@ async fn server_side_thumbnails_and_page_metadata() {
         .unwrap_or(raw2.len());
     assert_eq!(&raw2[sep2..], jpeg, "cached thumb is byte-identical");
     let thumbs_dir = data_dir.join("thumbs");
-    let cached: Vec<_> = std::fs::read_dir(&thumbs_dir)
+    let partitions: Vec<_> = std::fs::read_dir(&thumbs_dir)
         .expect("thumbs cache dir")
+        .filter_map(|e| e.ok())
+        .filter(|e| e.path().is_dir())
+        .collect();
+    assert_eq!(partitions.len(), 1, "one user partition");
+    let cached: Vec<_> = std::fs::read_dir(partitions[0].path())
+        .expect("user thumb partition")
         .filter_map(|e| e.ok())
         .collect();
     assert_eq!(cached.len(), 1, "one cache entry for one file");
@@ -2715,7 +2724,11 @@ async fn server_side_thumbnails_and_page_metadata() {
     .await;
     assert_eq!(status, 200, "oversized width clamps, still 200");
 
-    // --- preview page metadata --------------------------------------------
+    // --- preview page + lazy details fragment ------------------------------
+    // The media page no longer carries the metadata inline: gathering is
+    // lazy (the details box loads from /files/details on scroll). The page
+    // wires the fragment URL and the thumbnail; the titles surface from the
+    // fragment itself.
     let (status, body) = http(
         server.addr,
         "GET",
@@ -2726,10 +2739,36 @@ async fn server_side_thumbnails_and_page_metadata() {
     .await;
     assert_eq!(status, 200, "mp3 preview page");
     let html = String::from_utf8_lossy(&body);
-    assert!(html.contains("Probe Title"), "ID3 title surfaced");
-    assert!(html.contains("/files/thumb"), "audio thumbnail wired");
+    assert!(
+        html.contains("/files/details?file=tune.mp3"),
+        "details fragment wired"
+    );
 
     let (status, body) = http(
+        server.addr,
+        "GET",
+        "/files/details?file=tune.mp3",
+        &h,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200, "details fragment");
+    let frag = String::from_utf8_lossy(&body);
+    assert!(frag.contains("Probe Title"), "ID3 title surfaced");
+    assert!(
+        frag.contains("/files/thumb?file=tune.mp3"),
+        "audio thumbnail wired"
+    );
+
+    // The gather result is cached in a JSON sidecar under thumbs/gather/.
+    let gather_dir = data_dir.join("thumbs").join("gather");
+    let gather_entries: Vec<_> = std::fs::read_dir(&gather_dir)
+        .expect("gather cache dir")
+        .filter_map(|e| e.ok())
+        .collect();
+    assert_eq!(gather_entries.len(), 1, "one gather sidecar for one file");
+
+    let (status, _) = http(
         server.addr,
         "GET",
         "/files/edit?file=song.wav",
@@ -2738,10 +2777,20 @@ async fn server_side_thumbnails_and_page_metadata() {
     )
     .await;
     assert_eq!(status, 200, "wav preview page");
-    let html = String::from_utf8_lossy(&body);
-    assert!(html.contains("Wave Song"), "RIFF INFO title surfaced");
 
     let (status, body) = http(
+        server.addr,
+        "GET",
+        "/files/details?file=song.wav",
+        &h,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200, "details fragment");
+    let frag = String::from_utf8_lossy(&body);
+    assert!(frag.contains("Wave Song"), "RIFF INFO title surfaced");
+
+    let (status, _) = http(
         server.addr,
         "GET",
         "/files/edit?file=pic.png",
@@ -2750,8 +2799,22 @@ async fn server_side_thumbnails_and_page_metadata() {
     )
     .await;
     assert_eq!(status, 200, "png preview page");
-    let html = String::from_utf8_lossy(&body);
-    assert!(html.contains("/files/thumb"), "image thumbnail wired");
+
+    // The image thumbnail is wired through the lazy details fragment too.
+    let (status, body) = http(
+        server.addr,
+        "GET",
+        "/files/details?file=pic.png",
+        &h,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200, "details fragment");
+    let frag = String::from_utf8_lossy(&body);
+    assert!(
+        frag.contains("/files/thumb?file=pic.png"),
+        "image thumbnail wired"
+    );
 
     server._handle.abort();
     std::fs::remove_dir_all(&data_dir).ok();

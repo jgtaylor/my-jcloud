@@ -43,6 +43,10 @@ async fn run() -> anyhow::Result<()> {
     let mut config = config;
     auth::sessions::ensure_secret(&mut config)?;
 
+    // Drop thumbnail cache entries older than 30 days (the cache is otherwise
+    // unbounded: every distinct path/mtime/size/width ever requested stays).
+    my_jcloud::web::files::sweep_thumb_cache(&config.server.data_dir);
+
     // Embedded SSH server for rsync-over-SSH (port 2222 by default).
     if config.ssh_rsync.enabled {
         let ssh_pool = pool.clone();
@@ -150,6 +154,10 @@ async fn run() -> anyhow::Result<()> {
             .service(
                 web::resource("/files/thumb")
                     .route(web::get().to(ui::files::thumb)),
+            )
+            .service(
+                web::resource("/files/details")
+                    .route(web::get().to(ui::files::details_fragment)),
             )
             .service(
                 web::resource("/files/mkdir")

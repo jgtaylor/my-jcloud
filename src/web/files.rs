@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use actix_web::{HttpRequest, HttpResponse, ResponseError, web};
 use askama::Template;
 use futures_util::StreamExt;
-use jcloud_media::{cover_art, gather, media_kind, MetaEntry};
+use jcloud_media::{cover_art, gather, media_kind};
 
 use crate::auth::extractor::authenticate_ui;
 use crate::auth::users::UserRow;
@@ -655,14 +655,19 @@ pub async fn upload(
         // extra fields, so the template sends one `mtime` (epoch seconds,
         // `File.lastModified`) per file; pair them with written files by order.
         let mut mtimes: Vec<String> = Vec::new();
-        // File parts are buffered in memory (each already is, until written)
-        // and committed only after the quota pre-check, so an over-quota
-        // upload leaves no partial state on disk.
-        let mut files: Vec<(String, PathBuf, Vec<u8>)> = Vec::new();
+        // File parts stream to staging temp files next to their final paths
+        // (O(1) RAM per request) and commit via rename only after the quota
+        // check passes, so an over-quota upload leaves no partial state.
+        let mut files: Vec<(String, PathBuf, PathBuf, i64)> = Vec::new();
         // Empty-folder markers (`dname` fields), created + indexed after the
         // file writes so directory etags reflect any files inside them.
         let mut dnames: Vec<PathBuf> = Vec::new();
         let mut target_dir: Option<PathBuf> = None;
+        // Overwritten bytes of every target come off the books (same
+        // accounting as the DAV PUT path); `incoming_so_far` accumulates the
+        // bytes streamed this request for the mid-stream quota check.
+        let mut overwritten: i64 = 0;
+        let mut incoming_so_far: i64 = 0;
         while let Some(field) = multipart.next().await {
             let mut field = field.map_err(|e| AppError::BadRequest(e.to_string()))?;
             let disposition_name = field
@@ -671,83 +676,154 @@ pub async fn upload(
             let disposition_filename = field
                 .content_disposition()
                 .and_then(|cd| cd.get_filename().map(str::to_string));
-            let mut buf = Vec::new();
-            while let Some(chunk) = field.next().await {
-                let chunk = chunk.map_err(|e| AppError::Internal(e.to_string()))?;
-                buf.extend_from_slice(&chunk);
-            }
             match disposition_name.as_deref() {
-                Some("dir") => {
-                    dir = String::from_utf8_lossy(&buf).trim_matches('/').to_string();
-                    target_dir = Some(resolve_dir(&root, &dir)?);
-                }
-                Some("mtime") => {
-                    mtimes.push(String::from_utf8_lossy(&buf).trim().to_string());
-                }
-                Some("dname") => {
-                    let target_dir = target_dir
-                        .as_ref()
-                        .ok_or_else(|| AppError::BadRequest("'dir' field missing".to_string()))?;
-                    let rel = sanitize_rel_path(&String::from_utf8_lossy(&buf));
-                    if rel.is_empty() {
-                        continue;
+                Some("dir") | Some("mtime") | Some("dname") => {
+                    // Non-file fields are tiny; buffer them.
+                    let mut buf = Vec::new();
+                    while let Some(chunk) = field.next().await {
+                        let chunk = chunk.map_err(|e| AppError::Internal(e.to_string()))?;
+                        buf.extend_from_slice(&chunk);
                     }
-                    let path = target_dir.join(&rel);
-                    if !dnames.contains(&path) {
-                        dnames.push(path);
+                    match disposition_name.as_deref() {
+                        Some("dir") => {
+                            dir = String::from_utf8_lossy(&buf).trim_matches('/').to_string();
+                            target_dir = Some(resolve_dir(&root, &dir)?);
+                        }
+                        Some("mtime") => {
+                            mtimes.push(String::from_utf8_lossy(&buf).trim().to_string());
+                        }
+                        _ => {
+                            let target_dir = target_dir
+                                .as_ref()
+                                .ok_or_else(|| AppError::BadRequest("'dir' field missing".to_string()))?;
+                            let rel = sanitize_rel_path(&String::from_utf8_lossy(&buf));
+                            if rel.is_empty() {
+                                continue;
+                            }
+                            let path = target_dir.join(&rel);
+                            if !dnames.contains(&path) {
+                                dnames.push(path);
+                            }
+                        }
                     }
                 }
                 Some("file") => {
                     let target_dir = target_dir
                         .as_ref()
-                        .ok_or_else(|| AppError::BadRequest("'dir' field missing".to_string()))?;
+                        .ok_or_else(|| AppError::BadRequest("'dir' field missing".to_string()))?
+                        .clone();
                     let raw_name = disposition_filename.unwrap_or_else(|| "upload.bin".to_string());
                     // Accept relative paths so a dropped folder tree lands
                     // with its structure intact; plain names behave as before.
                     let file_name = sanitize_rel_path(&raw_name);
                     if file_name.is_empty() {
+                        // Still drain the field so the multipart stream stays aligned.
+                        while let Some(chunk) = field.next().await {
+                            let _ = chunk;
+                        }
                         continue;
                     }
                     let path = target_dir.join(&file_name);
-                    files.push((file_name, path, buf));
+                    overwritten +=
+                        std::fs::metadata(&path).map(|m| m.len() as i64).unwrap_or(0);
+                    // Stream to a staging temp file beside the destination:
+                    // one chunk in memory at a time instead of the whole file.
+                    // The staged name embeds the (possibly relative) file
+                    // name, so its first path segment may be a hidden
+                    // directory (e.g. `.Invoices/`) that does not exist yet.
+                    let nanos = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_nanos())
+                        .unwrap_or(0);
+                    let tmp = target_dir.join(format!(".{file_name}.{nanos}.part"));
+                    if let Some(parent) = tmp.parent()
+                        && !parent.exists()
+                    {
+                        std::fs::create_dir_all(parent)?;
+                    }
+                    let mut tmp_file = tokio::fs::File::create(&tmp).await?;
+                    let mut written: i64 = 0;
+                    let quota_hit = loop {
+                        match field.next().await {
+                            Some(Ok(chunk)) => {
+                                written += chunk.len() as i64;
+                                incoming_so_far += chunk.len() as i64;
+                                if user.quota_bytes >= 0
+                                    && user.used_bytes + incoming_so_far - overwritten
+                                        > user.quota_bytes
+                                {
+                                    break true;
+                                }
+                                use tokio::io::AsyncWriteExt;
+                                tmp_file.write_all(&chunk).await?;
+                                // Ordering fix, same as the DAV PUT path.
+                                tmp_file.flush().await?;
+                            }
+                            Some(Err(e)) => {
+                                drop(tmp_file);
+                                let _ = tokio::fs::remove_file(&tmp).await;
+                                return Err(AppError::Internal(e.to_string()));
+                            }
+                            None => break false,
+                        }
+                    };
+                    drop(tmp_file);
+                    if quota_hit {
+                        // 507: drop every staging file written so far, this
+                        // one included, and reject before any commit.
+                        for (_, _, staged, _) in &files {
+                            let _ = tokio::fs::remove_file(staged).await;
+                        }
+                        let _ = tokio::fs::remove_file(&tmp).await;
+                        return Err(AppError::InsufficientStorage(format!(
+                            "upload exceeds quota (limit {} bytes, {} used)",
+                            user.quota_bytes, user.used_bytes
+                        )));
+                    }
+                    files.push((file_name, path, tmp, written));
                 }
-                _ => {}
+                _ => {
+                    while let Some(chunk) = field.next().await {
+                        let _ = chunk;
+                    }
+                }
             }
         }
         if files.is_empty() && dnames.is_empty() {
             return Err(AppError::BadRequest("no file received".to_string()));
         }
 
-        // Quota pre-check (D3): reject with 507 before touching disk when the
-        // incoming bytes cannot fit — accounting for the sizes of files being
-        // overwritten, exactly like the DAV PUT path. Overwrites that shrink a
-        // file may pass even when the user is already over quota.
-        let incoming: i64 = files.iter().map(|(_, _, b)| b.len() as i64).sum();
-        let mut overwritten: i64 = 0;
-        for (_, path, _) in &files {
-            if let Ok(meta) = std::fs::metadata(path) {
-                overwritten += meta.len() as i64;
-            }
-        }
+        // Final quota check (D3): the incoming bytes must fit once the
+        // overwritten bytes of every target are accounted for. Overwrites
+        // that shrink a file may pass even when the user is already over
+        // quota.
+        let incoming: i64 = files.iter().map(|(_, _, _, w)| *w).sum();
         if user.quota_bytes >= 0
             && user.used_bytes + incoming - overwritten > user.quota_bytes
         {
+            for (_, _, staged, _) in &files {
+                let _ = std::fs::remove_file(staged);
+            }
             return Err(AppError::InsufficientStorage(format!(
                 "upload of {incoming} bytes exceeds quota (limit {} bytes, {} used)",
                 user.quota_bytes, user.used_bytes
             )));
         }
 
-        // Commit the buffered files now that quota is guaranteed.
+        // Commit the staged files now that quota is guaranteed: rename each
+        // temp over its final path (same directory, so atomic).
         let mut saved: Vec<String> = Vec::new();
         let mut saved_paths: Vec<PathBuf> = Vec::new();
-        for (file_name, path, buf) in &files {
+        for (file_name, path, tmp, _) in &files {
             if let Some(parent) = path.parent()
                 && !parent.exists()
             {
                 std::fs::create_dir_all(parent)?;
             }
-            std::fs::write(path, buf)?;
+            std::fs::rename(tmp, path).map_err(|e| {
+                let _ = std::fs::remove_file(tmp);
+                AppError::Io(e)
+            })?;
             saved.push(file_name.clone());
             saved_paths.push(path.clone());
         }
@@ -865,70 +941,101 @@ pub async fn tree_json(
             )));
         }
 
-        // file_id per rel_path + public-share counts, two indexed queries.
-        let rows: Vec<(i64, String)> =
-            sqlx::query_as("SELECT file_id, rel_path FROM files_metadata WHERE user_id = ?")
-                .bind(&user.id)
-                .fetch_all(pool.get_ref())
-                .await?;
+        // Level-scoped lookups: one indexed query for this directory's
+        // children (the old version loaded every file_id in the user's tree
+        // on each folder listing) and one share-count query restricted to
+        // the file ids actually visible here.
+        let rows: Vec<(i64, String)> = sqlx::query_as(
+            "SELECT file_id, rel_path FROM files_metadata WHERE user_id = ? AND parent_path = ?",
+        )
+        .bind(&user.id)
+        .bind(&rel)
+        .fetch_all(pool.get_ref())
+        .await?;
         let mut file_id_of: HashMap<String, i64> = HashMap::with_capacity(rows.len());
         for (file_id, rel_path) in rows {
             file_id_of.insert(rel_path, file_id);
         }
-        let share_rows: Vec<(i64, i64)> =
-            sqlx::query_as("SELECT file_id, COUNT(*) FROM public_shares WHERE user_id = ? GROUP BY file_id")
-                .bind(&user.id)
-                .fetch_all(pool.get_ref())
-                .await?;
-        let share_counts: HashMap<i64, i64> = share_rows.into_iter().collect();
+        let mut share_counts: HashMap<i64, i64> = HashMap::new();
+        if !file_id_of.is_empty() {
+            let ids: Vec<i64> = file_id_of.values().copied().collect();
+            let mut sql = String::from(
+                "SELECT file_id, COUNT(*) FROM public_shares WHERE user_id = ? AND file_id IN (",
+            );
+            for (i, _) in ids.iter().enumerate() {
+                sql.push_str(if i == 0 { "?" } else { ", ?" });
+            }
+            sql.push_str(") GROUP BY file_id");
+            // The string contains only placeholders (one per visible file
+            // id), never user data — AssertSqlSafe documents that audit.
+            let mut query =
+                sqlx::query_as::<_, (i64, i64)>(sqlx::AssertSqlSafe(sql)).bind(&user.id);
+            for id in &ids {
+                query = query.bind(id);
+            }
+            share_counts = query.fetch_all(pool.get_ref()).await?.into_iter().collect();
+        }
 
-        let mut entries: Vec<TreeEntryJson> = Vec::new();
-        if let Ok(read_dir) = std::fs::read_dir(&dir_path) {
-            for entry in read_dir.filter_map(|e| e.ok()) {
-                let path = entry.path();
+        // The directory walk (readdir + one stat per entry) is pure fs work:
+        // run it on a blocking thread so a large directory does not stall the
+        // actix worker.
+        let dir_scan = std::fs::read_dir(&dir_path)
+            .ok()
+            .map(|rd| rd.filter_map(|e| e.ok()).map(|e| e.path()).collect::<Vec<_>>());
+        let scanned = tokio::task::spawn_blocking(move || {
+            let mut out = Vec::new();
+            for path in dir_scan.unwrap_or_default() {
                 let meta = std::fs::metadata(&path).ok();
                 let name = path.file_name().unwrap_or_default().to_string_lossy().to_string();
-                let is_dir = meta.as_ref().map(|m| m.is_dir()).unwrap_or(false);
-                let size = meta
-                    .as_ref()
-                    .map(|m| if m.is_dir() { 0 } else { m.len() as i64 })
-                    .unwrap_or(0);
-                let child_rel = if rel.is_empty() {
-                    name.clone()
-                } else {
-                    format!("{rel}/{name}")
-                };
-                let share_count = if is_dir {
-                    0
-                } else {
-                    file_id_of
-                        .get(&child_rel)
-                        .and_then(|fid| share_counts.get(fid))
-                        .copied()
-                        .unwrap_or(0)
-                };
-                let media_kind = if is_dir {
+                out.push((path, name, meta));
+            }
+            out
+        })
+        .await
+        .map_err(|e| AppError::Internal(format!("tree scan task join error: {e}")))?;
+
+        let mut entries: Vec<TreeEntryJson> = Vec::new();
+        for (path, name, meta) in scanned {
+            let is_dir = meta.as_ref().map(|m| m.is_dir()).unwrap_or(false);
+            let size = meta
+                .as_ref()
+                .map(|m| if m.is_dir() { 0 } else { m.len() as i64 })
+                .unwrap_or(0);
+            let child_rel = if rel.is_empty() {
+                name.clone()
+            } else {
+                format!("{rel}/{name}")
+            };
+            let share_count = if is_dir {
+                0
+            } else {
+                file_id_of
+                    .get(&child_rel)
+                    .and_then(|fid| share_counts.get(fid))
+                    .copied()
+                    .unwrap_or(0)
+            };
+            let media_kind = if is_dir {
+                String::new()
+            } else {
+                media_kind(&name, &storage::mime_for(&path))
+                    .unwrap_or("")
+                    .to_string()
+            };
+            entries.push(TreeEntryJson {
+                name,
+                rel: child_rel,
+                is_dir,
+                size,
+                size_display: if is_dir {
                     String::new()
                 } else {
-                    media_kind(&name, &storage::mime_for(&path))
-                        .unwrap_or("")
-                        .to_string()
-                };
-                entries.push(TreeEntryJson {
-                    name,
-                    rel: child_rel,
-                    is_dir,
-                    size,
-                    size_display: if is_dir {
-                        String::new()
-                    } else {
-                        size_display(size)
-                    },
-                    mtime: meta.as_ref().map(mtime_epoch).unwrap_or(0),
-                    share_count,
-                    media_kind,
-                });
-            }
+                    size_display(size)
+                },
+                mtime: meta.as_ref().map(mtime_epoch).unwrap_or(0),
+                share_count,
+                media_kind,
+            });
         }
         entries.sort_by(|a, b| {
             b.is_dir
@@ -1034,9 +1141,53 @@ fn thumb_key(rel: &str, mtime: i64, size: i64, w: u32) -> String {
     format!("{hash:016x}-{mtime}-{size}-{w}")
 }
 
+/// Per-user cache partition: the cache key is built from the file path, but
+/// two accounts with identical rsync'd paths (same mtime + size) must not
+/// serve each other's thumbnails. Partition the cache directory by a hash of
+/// the user id instead.
+fn thumb_partition(user_id: &str) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in user_id.as_bytes() {
+        hash ^= *b as u64;
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{hash:016x}")
+}
+
+/// Single-flight guards: at most one in-flight decode per cache key, so a
+/// burst of parallel thumb requests (the grid view fires one per visible
+/// row) decodes each image once instead of N times.
+static THUMB_FLIGHTS: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<tokio::sync::Mutex<()>>>>,
+> = std::sync::OnceLock::new();
+
+fn thumb_flight(key: &str) -> std::sync::Arc<tokio::sync::Mutex<()>> {
+    let map = THUMB_FLIGHTS.get_or_init(|| {
+        std::sync::Mutex::new(std::collections::HashMap::new())
+    });
+    let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
+    guard
+        .entry(key.to_string())
+        .or_insert_with(|| std::sync::Arc::new(tokio::sync::Mutex::new(())))
+        .clone()
+}
+
+/// What the thumb endpoint serves: the JPEG bytes plus their cache key as
+/// the ETag (the key changes whenever rel/mtime/size/width change, so it is
+/// a valid content validator).
+struct ThumbServed {
+    etag: String,
+    bytes: Vec<u8>,
+}
+
 /// `GET /files/thumb?file=<rel>&w=<px>` — cached JPEG thumbnail for the
 /// details box and the media page. 404s for missing files, directories,
 /// non-media types, and audio without cover art; the caller hides the image.
+///
+/// The cached copy is checked BEFORE the source file is read (the old order
+/// read the whole source on every request even when the thumbnail was
+/// cached — a 1 GB image re-read per grid poll). Repeat requests validate
+/// through `If-None-Match` and get 304s.
 pub async fn thumb(
     req: HttpRequest,
     pool: web::Data<sqlx::SqlitePool>,
@@ -1046,8 +1197,8 @@ pub async fn thumb(
     let width = (file.w.unwrap_or(THUMB_DEFAULT) as u32).clamp(THUMB_MIN, THUMB_MAX);
     let rel = storage::percent_decode(&file.file).trim_matches('/').to_string();
 
-    let result: Result<Vec<u8>, AppError> = async {
-        let (_user, root) = web_context(&req, pool.get_ref(), &config).await?;
+    let result: Result<ThumbServed, AppError> = async {
+        let (user, root) = web_context(&req, pool.get_ref(), &config).await?;
         if rel.is_empty() {
             return Err(AppError::BadRequest("'file' is required".to_string()));
         }
@@ -1063,63 +1214,176 @@ pub async fn thumb(
             .to_string();
         let mime = storage::mime_for(&abs);
 
-        // Source bytes: the file itself for images, the first embedded picture
-        // for audio that carries cover art.
-        let source: Vec<u8> = match media_kind(&name, &mime) {
-            Some("image") => std::fs::read(&abs).map_err(AppError::Io)?,
-            Some("audio") => cover_art(&abs)
-                .map(|(_, bytes)| bytes)
-                .ok_or_else(|| AppError::NotFound("no cover art".to_string()))?,
+        let mtime = mtime_epoch(&meta);
+        let size = meta.len() as i64;
+        let key = thumb_key(&rel, mtime, size, width);
+        let etag = format!("\"{key}\"");
+        let cache_dir = config
+            .server
+            .data_dir
+            .join("thumbs")
+            .join(thumb_partition(&user.id));
+        let cache_path = cache_dir.join(format!("{key}.jpg"));
+
+        // Cache hit — before the source is touched at all.
+        if let Ok(cached) = std::fs::read(&cache_path) {
+            return Ok(ThumbServed { etag, bytes: cached });
+        }
+
+        // Single-flight: one decode per key at a time; latecomers re-check
+        // the cache after acquiring the flight and usually find the fresh
+        // copy instead of decoding again.
+        let flight = thumb_flight(&key);
+        let _guard = flight.lock().await;
+        if let Ok(cached) = std::fs::read(&cache_path) {
+            return Ok(ThumbServed { etag, bytes: cached });
+        }
+
+        // Source bytes: the file itself for images, the first embedded
+        // picture for audio that carries cover art. Validated here so a
+        // non-media type costs no I/O; the read itself moves into the
+        // blocking task below (a large image is heavy I/O on the worker).
+        match media_kind(&name, &mime) {
+            Some("image") | Some("audio") => {}
             _ => {
                 return Err(
                     AppError::NotFound("no thumbnail for this file type".to_string())
                 )
             }
-        };
-
-        // Serve the cached copy when the key (rel, mtime, size, width) matches.
-        let mtime = mtime_epoch(&meta);
-        let key = thumb_key(&rel, mtime, meta.len() as i64, width);
-        let cache_dir = config.server.data_dir.join("thumbs");
-        let cache_path = cache_dir.join(format!("{key}.jpg"));
-        if let Ok(cached) = std::fs::read(&cache_path) {
-            return Ok(cached);
         }
+        let want_cover = media_kind(&name, &mime) == Some("audio");
 
-        // Decode, downscale (never upscale), JPEG-encode.
-        let img = image::ImageReader::new(std::io::Cursor::new(&source))
-            .with_guessed_format()
-            .map_err(|err| AppError::BadRequest(format!("could not decode: {err}")))?
-            .decode()
-            .map_err(|err| AppError::BadRequest(format!("could not decode: {err}")))?;
-        let img = if img.width() > width {
-            let height =
-                ((img.height() as f64) * (width as f64) / (img.width() as f64)).max(1.0) as u32;
-            img.resize(width, height, image::imageops::FilterType::Lanczos3)
-        } else {
-            img
-        };
-        let mut jpeg: Vec<u8> = Vec::new();
-        img.write_to(&mut std::io::Cursor::new(&mut jpeg), image::ImageFormat::Jpeg)
-            .map_err(|err| AppError::Internal(format!("jpeg encode failed: {err}")))?;
+        // Read source, check dimensions, decode, downscale (never upscale),
+        // JPEG-encode — all on a blocking thread: decoding a multi-megapixel
+        // photo is milliseconds of CPU and a large image read is heavy I/O.
+        let jpeg: Vec<u8> = tokio::task::spawn_blocking(move || -> Result<Vec<u8>, AppError> {
+            let source: Vec<u8> = if want_cover {
+                cover_art(&abs)
+                    .map(|(_, bytes)| bytes)
+                    .ok_or_else(|| AppError::NotFound("no cover art".to_string()))?
+            } else {
+                std::fs::read(&abs).map_err(AppError::Io)?
+            };
+            let reader = image::ImageReader::new(std::io::Cursor::new(&source))
+                .with_guessed_format()
+                .map_err(|err| AppError::BadRequest(format!("could not decode: {err}")))?;
+            // Header-only dimensions: reject absurd sizes up front instead
+            // of allocating a multi-gigabyte RGBA buffer inside decode().
+            let (src_w, src_h) = reader
+                .into_dimensions()
+                .map_err(|err| AppError::BadRequest(format!("could not decode: {err}")))?;
+            if src_w as u64 * src_h as u64 > 400_000_000 {
+                return Err(AppError::BadRequest(format!(
+                    "image too large to thumbnail ({src_w}x{src_h})"
+                )));
+            }
+            let reader = image::ImageReader::new(std::io::Cursor::new(&source))
+                .with_guessed_format()
+                .map_err(|err| AppError::BadRequest(format!("could not decode: {err}")))?;
+            let img = reader
+                .decode()
+                .map_err(|err| AppError::BadRequest(format!("could not decode: {err}")))?;
+            let img = if img.width() > width {
+                let height = ((img.height() as f64) * (width as f64) / (img.width() as f64))
+                    .max(1.0) as u32;
+                img.resize(width, height, image::imageops::FilterType::Lanczos3)
+            } else {
+                img
+            };
+            let mut jpeg: Vec<u8> = Vec::new();
+            img.write_to(&mut std::io::Cursor::new(&mut jpeg), image::ImageFormat::Jpeg)
+                .map_err(|err| AppError::Internal(format!("jpeg encode failed: {err}")))?;
+            Ok(jpeg)
+        })
+        .await
+        .map_err(|e| AppError::Internal(format!("thumb task join error: {e}")))??;
 
-        // Best-effort atomic cache publish: temp name + rename over the final.
+        // Best-effort atomic cache publish: unique temp name + rename over
+        // the final path (the key alone can collide across concurrent
+        // single-flight misses in different processes).
         if std::fs::create_dir_all(&cache_dir).is_ok() {
-            let tmp = cache_dir.join(format!(".{key}.jpg.tmp"));
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            let tmp = cache_dir.join(format!(".{key}.{nanos}.jpg.tmp"));
             if std::fs::write(&tmp, &jpeg).is_ok() {
                 let _ = std::fs::rename(&tmp, &cache_path);
             }
         }
-        Ok(jpeg)
+        Ok(ThumbServed { etag, bytes: jpeg })
     }
     .await;
 
     match result {
-        Ok(bytes) => HttpResponse::Ok()
-            .content_type("image/jpeg")
-            .insert_header(("Cache-Control", "private, max-age=86400"))
-            .body(bytes),
+        Ok(served) => {
+            // Conditional revalidation: the grid polls these URLs on every
+            // folder switch; a matching ETag answers 304 with no body.
+            if let Some(inm) = req
+                .headers()
+                .get("If-None-Match")
+                .and_then(|v| v.to_str().ok())
+                && crate::webdav::handlers::etag_list_matches(inm, &served.etag)
+            {
+                let mut response = HttpResponse::NotModified();
+                response
+                    .insert_header(("ETag", served.etag.clone()))
+                    .insert_header(("Cache-Control", "private, max-age=86400"));
+                return response.finish();
+            }
+            HttpResponse::Ok()
+                .content_type("image/jpeg")
+                .insert_header(("ETag", served.etag))
+                .insert_header(("Cache-Control", "private, max-age=86400"))
+                .body(served.bytes)
+        }
         Err(err) => err.error_response(),
+    }
+}
+
+/// Sweep the thumbnail cache at startup: drop entries (and stale temp files)
+/// older than 30 days. The cache is unbounded otherwise — every distinct
+/// (path, mtime, size, width) ever requested stays on disk forever.
+///
+/// Handles both layouts: per-user partition directories under `thumbs/`
+/// (current) and the legacy flat `<key>.jpg` files written directly into
+/// `thumbs/` before partitions existed.
+pub fn sweep_thumb_cache(data_dir: &std::path::Path) {
+    let root = data_dir.join("thumbs");
+    let Ok(entries) = std::fs::read_dir(&root) else {
+        return;
+    };
+    let cutoff = std::time::Duration::from_secs(30 * 86400);
+    let is_stale = |e: &std::fs::DirEntry| {
+        e.metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| {
+                std::time::SystemTime::now()
+                    .duration_since(t)
+                    .ok()
+                    .map(|d| d > cutoff)
+            })
+            .unwrap_or(false)
+    };
+    for entry in entries.filter_map(|e| e.ok()) {
+        if entry.file_type().map(|t| t.is_file()).unwrap_or(false) {
+            // Legacy flat cache entry: drop it when it aged out.
+            if is_stale(&entry) {
+                let _ = std::fs::remove_file(entry.path());
+            }
+            continue;
+        }
+        let Ok(files) = std::fs::read_dir(entry.path()) else {
+            continue;
+        };
+        for f in files.filter_map(|e| e.ok()) {
+            if is_stale(&f) {
+                let _ = std::fs::remove_file(f.path());
+            }
+        }
+        // Remove the partition when it emptied out.
+        let _ = std::fs::remove_dir(entry.path());
     }
 }
 
@@ -1295,13 +1559,139 @@ struct MediaTemplate {
     download_href: String,
     size_display: String,
     mime: String,
-    /// Text metadata extracted from the file (EXIF, tags, codec info); empty
-    /// when the format carries nothing parseable.
-    meta_entries: Vec<MetaEntry>,
+    /// Lazy details-box fragment URL (`/files/details?file=…`): the media
+    /// page renders a placeholder that HTMX swaps for the real box when it
+    /// scrolls into view, so container parsing never blocks the page load.
+    details_href: String,
     /// Server-side thumbnail URL (`/files/thumb?…`) when one can be generated
     /// — images always, audio when it carries cover art. Videos wait for the
     /// ffmpeg frame-grab follow-up.
     thumbnail_href: Option<String>,
+}
+
+/// The lazy details-box fragment (`GET /files/details`): the complete
+/// replacement for the media page's details container.
+#[derive(Template)]
+#[template(path = "file_media_details.html")]
+struct DetailsTemplate {
+    name: String,
+    /// Server-side thumbnail URL when one can be generated.
+    thumbnail_href: Option<String>,
+    /// `(label, value)` metadata pairs; empty when the format carries
+    /// nothing parseable or the file is not media.
+    meta_entries: Vec<(String, String)>,
+}
+
+/// Sidecar cache for `gather()` results: `<data>/thumbs/gather/`, keyed by
+/// (path hash, mtime, size) — the same invalidation as thumbnails. The 30-day
+/// startup sweep treats the gather directory like a user partition.
+fn gather_cache_path(
+    data_dir: &std::path::Path,
+    abs: &std::path::Path,
+    mtime: i64,
+    size: i64,
+) -> std::path::PathBuf {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in abs.to_string_lossy().as_bytes() {
+        hash ^= *b as u64;
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    data_dir
+        .join("thumbs")
+        .join("gather")
+        .join(format!("{hash:016x}-{mtime}-{size}.json"))
+}
+
+fn gather_cache_read(path: &std::path::Path) -> Option<Vec<(String, String)>> {
+    let bytes = std::fs::read(path).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+fn gather_cache_write(path: &std::path::Path, entries: &[(String, String)]) {
+    if let Some(parent) = path.parent()
+        && std::fs::create_dir_all(parent).is_ok()
+    {
+        let json = serde_json::to_vec(entries).unwrap_or_default();
+        let tmp = path.with_extension("json.tmp");
+        if std::fs::write(&tmp, &json).is_ok() {
+            let _ = std::fs::rename(&tmp, path);
+        }
+    }
+}
+
+/// `GET /files/details?file=<rel>` — HTMX fragment: the media page's details
+/// box (thumbnail + EXIF/tags/codec info), loaded lazily when the box
+/// scrolls into view. `gather()` runs behind the JSON sidecar cache and, on
+/// a miss, on a blocking thread — parsing a large video's container takes
+/// seconds and must not run on the page's critical path.
+pub async fn details_fragment(
+    req: HttpRequest,
+    pool: web::Data<sqlx::SqlitePool>,
+    config: web::Data<AppConfig>,
+    file: web::Query<FileQuery>,
+) -> HttpResponse {
+    let result: Result<DetailsTemplate, AppError> = async {
+        let (_user, root) = web_context(&req, pool.get_ref(), &config).await?;
+        let rel = storage::percent_decode(&file.file).trim_matches('/').to_string();
+        if rel.is_empty() {
+            return Err(AppError::BadRequest("'file' is required".to_string()));
+        }
+        let abs = resolve_dir(&root, &rel)?;
+        let meta = std::fs::metadata(&abs).map_err(|_| AppError::NotFound(rel.clone()))?;
+        if meta.is_dir() {
+            return Err(AppError::NotFound("details expect a file".to_string()));
+        }
+        let name = abs
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_string();
+        let mime = storage::mime_for(&abs);
+        let thumbnail_href = match media_kind(&name, &mime) {
+            Some("image") | Some("audio") => Some(format!(
+                "/files/thumb?file={}&w=240",
+                crate::web::url_encode_path(&rel)
+            )),
+            _ => None,
+        };
+
+        let mut meta_entries: Vec<(String, String)> = Vec::new();
+        if media_kind(&name, &mime).is_some() {
+            let mtime = mtime_epoch(&meta);
+            let size = meta.len() as i64;
+            let cache_path = gather_cache_path(&config.server.data_dir, &abs, mtime, size);
+            if let Some(entries) = gather_cache_read(&cache_path) {
+                meta_entries = entries;
+            } else {
+                let abs2 = abs.clone();
+                let gathered = tokio::task::spawn_blocking(move || gather(&abs2))
+                    .await
+                    .map_err(|e| AppError::Internal(format!("gather task join error: {e}")))?;
+                meta_entries = gathered.into_iter().map(|e| (e.label, e.value)).collect();
+                gather_cache_write(&cache_path, &meta_entries);
+            }
+        }
+        Ok(DetailsTemplate {
+            name,
+            thumbnail_href,
+            meta_entries,
+        })
+    }
+    .await;
+
+    match result {
+        Ok(fragment) => {
+            // Nothing to show (no thumbnail, no parseable metadata): answer
+            // with an empty body so HTMX removes the placeholder box — the
+            // same hide-when-empty behavior the inline box had before the
+            // details became lazy.
+            if fragment.thumbnail_href.is_none() && fragment.meta_entries.is_empty() {
+                return HttpResponse::Ok().body("");
+            }
+            render(fragment)
+        }
+        Err(err) => err.error_response(),
+    }
 }
 
 fn media_page(
@@ -1311,7 +1701,6 @@ fn media_page(
     size: i64,
     mime: String,
     download_href: String,
-    meta_entries: Vec<MetaEntry>,
 ) -> HttpResponse {
     let chrome = edit_chrome(user);
     let name = rel.rsplit('/').next().unwrap_or("file").to_string();
@@ -1328,6 +1717,10 @@ fn media_page(
     } else {
         None
     };
+    let details_href = format!(
+        "/files/details?file={}",
+        crate::web::url_encode_path(&rel)
+    );
     render(MediaTemplate {
         rel,
         name,
@@ -1337,7 +1730,7 @@ fn media_page(
         download_href,
         size_display: size_display(size),
         mime,
-        meta_entries,
+        details_href,
         thumbnail_href,
         user_name: chrome.user_name,
         user_display: chrome.user_display,
@@ -1515,10 +1908,10 @@ pub async fn edit_form(
                     .to_string();
                 let mime = storage::mime_for(&abs);
                 if let Some(kind) = media_kind(&name, &mime) {
-                    // Metadata (EXIF / tags / codec info) is gathered alongside
-                    // the player; the thumbnail is generated on demand by
-                    // /files/thumb.
-                    let meta_entries = gather(&abs);
+                    // The thumbnail is generated on demand by /files/thumb;
+                    // the details box (EXIF / tags / codec info) lazy-loads
+                    // from /files/details, so the page never pays for
+                    // container parsing.
                     return media_page(
                         &user,
                         rel,
@@ -1526,7 +1919,6 @@ pub async fn edit_form(
                         meta.len() as i64,
                         mime,
                         download_href,
-                        meta_entries,
                     );
                 }
             }

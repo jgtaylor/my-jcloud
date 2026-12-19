@@ -73,27 +73,21 @@
     </div>
 
     <!-- Details: thumbnail + extracted metadata (EXIF / tags / codec info) -->
-    {% if thumbnail_href.is_some() || !meta_entries.is_empty() %}
-    <div class="rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest p-gutter-lg flex flex-col gap-gutter-lg" aria-label="File details">
+    {% if thumbnail_href.is_some() || media_kind == "video" || media_kind == "audio" %}
+    <!-- Lazy-loaded when the box scrolls into view: gathering a large video's
+         container metadata (and the first thumbnail decode) is work the page
+         load should not pay. The fragment replaces this whole box; an empty
+         fragment response removes it, preserving the old behavior of hiding
+         the box when there is nothing to show. -->
+    <div class="rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest p-gutter-lg flex flex-col gap-gutter-lg" aria-label="File details"
+         hx-get="{{ details_href }}"
+         hx-trigger="revealed"
+         hx-swap="outerHTML">
         <div class="flex items-center gap-gutter-sm">
             <span class="material-symbols-outlined text-[20px] text-light-primary dark:text-dark-primary" aria-hidden="true">info</span>
             <h2 class="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">Details</h2>
+            <span class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant animate-pulse">Loading…</span>
         </div>
-        {% if let Some(thumb) = thumbnail_href %}
-        <div class="flex justify-center">
-            <img src="{{ thumb }}" alt="Preview thumbnail of {{ name }}" class="max-h-[240px] max-w-full rounded-md object-contain">
-        </div>
-        {% endif %}
-        {% if !meta_entries.is_empty() %}
-        <dl class="grid grid-cols-1 sm:grid-cols-2 gap-gutter-md">
-            {% for m in meta_entries %}
-            <div class="flex flex-col gap-gutter-xs min-w-0">
-                <dt class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">{{ m.label }}</dt>
-                <dd class="font-body text-body-sm text-light-on-surface dark:text-dark-on-surface break-words">{{ m.value }}</dd>
-            </div>
-            {% endfor %}
-        </dl>
-        {% endif %}
     </div>
     {% endif %}
 </section>
