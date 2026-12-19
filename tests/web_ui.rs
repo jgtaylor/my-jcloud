@@ -1486,6 +1486,77 @@ async fn upload_leaves_no_staging_dirs() {
     std::fs::remove_dir_all(&data_dir).ok();
 }
 
+/// The upload commit's batched ETag propagation converges to the same
+/// ETags the re-index's bottom-up pass produces: upload a folder tree
+/// (including an empty folder), record every row's ETag, re-index through
+/// the admin route, and assert nothing moved.
+#[actix_web::test]
+async fn upload_batched_etags_match_reindex() {
+    let data_dir = temp_data_dir("etag-converge");
+    let server = spawn_server(data_dir.clone()).await;
+    let pool = db::init_pool(&server.data_dir).await.expect("pool");
+    let mut cfg = config::AppConfig::default();
+    cfg.server.data_dir = data_dir.clone();
+    auth::users::create_user(&pool, &cfg, "etaguser", "etaguser@example.com", "admin")
+        .await
+        .expect("user");
+
+    let (ctype, body) = multipart(
+        "",
+        &[
+            ("file", Some("Tree/Deep/a.txt"), b"aaa".to_vec()),
+            ("file", Some("Tree/Deep/b.txt"), b"bbb".to_vec()),
+            ("file", Some("Tree/c.txt"), b"ccc".to_vec()),
+            ("file", Some("flat.txt"), b"ddd".to_vec()),
+            ("dname", None, b"EmptyDir".to_vec()),
+        ],
+    );
+    let h = vec![
+        ("Remote-User".to_string(), "etaguser".to_string()),
+        ("Content-Type".to_string(), ctype),
+    ];
+    let (status, _) = http(server.addr, "POST", "/files/upload", &h, &body).await;
+    assert_eq!(status, 200, "upload");
+
+    async fn all_etags(pool: &sqlx::SqlitePool) -> std::collections::BTreeMap<String, String> {
+        sqlx::query_as::<_, (String, String)>(
+            "SELECT rel_path, etag FROM files_metadata WHERE \
+             user_id = (SELECT id FROM users WHERE username = 'etaguser')",
+        )
+        .fetch_all(pool)
+        .await
+        .expect("etags")
+        .into_iter()
+        .collect()
+    }
+
+    let before = all_etags(&pool).await;
+    for dir in ["Tree", "Tree/Deep", "EmptyDir"] {
+        assert!(
+            before.contains_key(dir),
+            "directory row '{dir}' exists (found: {:?})",
+            before.keys().collect::<Vec<_>>()
+        );
+    }
+
+    // Re-index through the admin console's route (sync_tree's bottom-up pass).
+    let (status, _) = http(
+        server.addr,
+        "POST",
+        "/admin/reindex",
+        &[("Remote-User", "etaguser")],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200, "reindex");
+
+    let after = all_etags(&pool).await;
+    assert_eq!(before, after, "batched upload propagation converges with the re-index");
+
+    server._handle.abort();
+    std::fs::remove_dir_all(&data_dir).ok();
+}
+
 /// The periodic staging sweep removes orphaned `.part` files (and the empty
 /// hidden directories they lived in), drops their index rows, and recomputes
 /// the quota; fresh staging files (an upload in flight) and genuine user

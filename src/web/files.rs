@@ -665,6 +665,21 @@ fn prune_empty_staging_dirs(staged: &[PathBuf], target: &Path) {
     }
 }
 
+/// Record the parent directory of a just-upserted entry (if any and not yet
+/// tracked) so the upload commit can propagate ETags once per touched
+/// directory instead of once per entry.
+fn track_touched_parent(touched: &mut Vec<String>, root: &Path, abs: &Path) {
+    if let Ok(rel) = abs.strip_prefix(root)
+        && let Some(parent) = rel.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        let p = parent.to_string_lossy().to_string();
+        if !touched.contains(&p) {
+            touched.push(p);
+        }
+    }
+}
+
 /// `POST /files/upload` — multipart upload into a directory.
 ///
 /// The `dir` field travels inside the multipart body (the tree UI's XHR and
@@ -903,16 +918,37 @@ pub async fn upload(
                 }
             }
         }
+        // Upsert rows without per-entry propagation: each file's propagate
+        // used to re-read every sibling of its directory and rewrite the
+        // directory ETag — O(files × children) per drop, and every file
+        // changes the digest, so nothing short-circuited. One bottom-up pass
+        // per touched directory afterwards converges to the same ETags.
+        let mut touched: Vec<String> = Vec::new();
         for name in &saved {
             let abs = root.join(&dir).join(name);
-            crate::webdav::storage::sync_entry(pool.get_ref(), &user.id, &root, &abs).await?;
-        }
-        // Index empty folders (their etag is the digest of no children). File
-        // propagation above already created/updated rows for intermediate
-        // directories that hold files.
-        for dir_path in &dnames {
-            crate::webdav::storage::sync_entry(pool.get_ref(), &user.id, &root, dir_path)
+            crate::webdav::storage::sync_entry_row(pool.get_ref(), &user.id, &root, &abs)
                 .await?;
+            track_touched_parent(&mut touched, &root, &abs);
+        }
+        // Index empty folders (their etag is the digest of no children).
+        for dir_path in &dnames {
+            crate::webdav::storage::sync_entry_row(pool.get_ref(), &user.id, &root, dir_path)
+                .await?;
+            track_touched_parent(&mut touched, &root, dir_path);
+        }
+        // Deepest directories first: each pass refreshes the directory and
+        // settles its ancestors; later passes find the digests unchanged and
+        // stop immediately. Intermediate directories of this upload get their
+        // rows from the refresh's create-if-missing branch, as before.
+        touched.sort_by_key(|d| std::cmp::Reverse(d.matches('/').count()));
+        for d in &touched {
+            crate::webdav::storage::propagate_dir_etags(
+                pool.get_ref(),
+                &user.id,
+                &root,
+                d,
+            )
+            .await?;
         }
         // Net delta: replaced bytes of overwritten files come off the books,
         // so an overwrite can neither inflate nor deflate `used_bytes`.

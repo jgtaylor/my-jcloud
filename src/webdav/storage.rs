@@ -227,21 +227,17 @@ async fn refresh_dir_etag(
     }
 }
 
-/// Propagate an ETag change upward from `rel` (a user-relative path whose
-/// children just changed): recompute each ancestor directory's ETag from its
-/// indexed children rows and stop at the first level that did not change.
-/// Replaces the old recursive `sync_entry` on every parent, which re-walked
-/// each ancestor's whole subtree from disk.
-pub async fn propagate_etags(
+/// Refresh `dir_rel`'s ETag from its indexed children and, while it keeps
+/// changing, propagate upward until an ancestor settles. Exposed for callers
+/// that sync many entries in a batch and propagate once per touched
+/// directory instead of once per entry.
+pub async fn propagate_dir_etags(
     pool: &SqlitePool,
     user_id: &str,
     root: &Path,
-    rel: &str,
+    dir_rel: &str,
 ) -> Result<(), AppError> {
-    let mut current = Path::new(rel)
-        .parent()
-        .map(|p| p.to_string_lossy().to_string())
-        .unwrap_or_default();
+    let mut current = dir_rel.to_string();
     while !current.is_empty() {
         let changed = refresh_dir_etag(pool, user_id, root, &current).await?;
         if !changed {
@@ -255,8 +251,29 @@ pub async fn propagate_etags(
     Ok(())
 }
 
-/// Upsert one `files_metadata` row and propagate its ETag change upward.
-pub async fn sync_entry(
+/// Propagate an ETag change upward from `rel` (a user-relative path whose
+/// children just changed): recompute each ancestor directory's ETag from its
+/// indexed children rows and stop at the first level that did not change.
+/// Replaces the old recursive `sync_entry` on every parent, which re-walked
+/// each ancestor's whole subtree from disk.
+pub async fn propagate_etags(
+    pool: &SqlitePool,
+    user_id: &str,
+    root: &Path,
+    rel: &str,
+) -> Result<(), AppError> {
+    let start = Path::new(rel)
+        .parent()
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_default();
+    propagate_dir_etags(pool, user_id, root, &start).await
+}
+
+/// Upsert one `files_metadata` row — no ETag propagation. Callers syncing
+/// many entries in a batch propagate once per touched directory afterwards
+/// (`propagate_dir_etags`), which converges to the same ETags as the
+/// per-entry walk at a fraction of the cost.
+pub async fn sync_entry_row(
     pool: &SqlitePool,
     user_id: &str,
     root: &Path,
@@ -307,10 +324,23 @@ pub async fn sync_entry(
     .execute(pool)
     .await?;
 
-    // Propagate ETag changes upward to ancestor directory rows, reading the
-    // (already-updated) children from the index instead of re-walking disk.
-    propagate_etags(pool, user_id, root, &rel_path).await?;
+    Ok(())
+}
 
+/// Upsert one `files_metadata` row and propagate its ETag change upward.
+pub async fn sync_entry(
+    pool: &SqlitePool,
+    user_id: &str,
+    root: &Path,
+    abs_path: &Path,
+) -> Result<(), AppError> {
+    sync_entry_row(pool, user_id, root, abs_path).await?;
+    let rel_path = abs_path
+        .strip_prefix(root)
+        .unwrap_or(abs_path)
+        .to_string_lossy()
+        .to_string();
+    propagate_etags(pool, user_id, root, &rel_path).await?;
     Ok(())
 }
 
