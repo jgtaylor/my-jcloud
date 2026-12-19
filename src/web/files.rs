@@ -662,6 +662,13 @@ pub async fn upload(
     };
     let (user, root) = ctx;
 
+    // Every staging file created during this request, so one cleanup on the
+    // error path can remove them all: a request that dies mid-stream (client
+    // cancel, stalled transfer, EOF without the closing boundary) would
+    // otherwise orphan its `.part` files — and a re-index in between would
+    // then index them as real files.
+    let mut staged: Vec<PathBuf> = Vec::new();
+
     let result: Result<(Vec<String>, String), AppError> = async {
         let mut dir = String::new();
         // Browsers cannot put per-file metadata in a multipart body except as
@@ -755,6 +762,7 @@ pub async fn upload(
                         std::fs::create_dir_all(parent)?;
                     }
                     let mut tmp_file = tokio::fs::File::create(&tmp).await?;
+                    staged.push(tmp.clone());
                     let mut written: i64 = 0;
                     let quota_hit = loop {
                         match field.next().await {
@@ -774,7 +782,6 @@ pub async fn upload(
                             }
                             Some(Err(e)) => {
                                 drop(tmp_file);
-                                let _ = tokio::fs::remove_file(&tmp).await;
                                 return Err(AppError::Internal(e.to_string()));
                             }
                             None => break false,
@@ -782,12 +789,8 @@ pub async fn upload(
                     };
                     drop(tmp_file);
                     if quota_hit {
-                        // 507: drop every staging file written so far, this
-                        // one included, and reject before any commit.
-                        for (_, _, staged, _) in &files {
-                            let _ = tokio::fs::remove_file(staged).await;
-                        }
-                        let _ = tokio::fs::remove_file(&tmp).await;
+                        // 507: reject before any commit; the error-path
+                        // cleanup below drops every staging file.
                         return Err(AppError::InsufficientStorage(format!(
                             "upload exceeds quota (limit {} bytes, {} used)",
                             user.quota_bytes, user.used_bytes
@@ -814,9 +817,6 @@ pub async fn upload(
         if user.quota_bytes >= 0
             && user.used_bytes + incoming - overwritten > user.quota_bytes
         {
-            for (_, _, staged, _) in &files {
-                let _ = std::fs::remove_file(staged);
-            }
             return Err(AppError::InsufficientStorage(format!(
                 "upload of {incoming} bytes exceeds quota (limit {} bytes, {} used)",
                 user.quota_bytes, user.used_bytes
@@ -884,6 +884,16 @@ pub async fn upload(
         Ok((saved, dir))
     }
     .await;
+
+    // A failed request must not leave `.part` orphans behind (the client
+    // re-sends the whole drop). On a partial commit the staging temps have
+    // already been renamed onto their targets, so these removes are no-ops
+    // and the committed files stay.
+    if result.is_err() {
+        for p in &staged {
+            let _ = tokio::fs::remove_file(p).await;
+        }
+    }
 
     match result {
         Ok((saved, dir)) => {

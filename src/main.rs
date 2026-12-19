@@ -47,6 +47,25 @@ async fn run() -> anyhow::Result<()> {
     // unbounded: every distinct path/mtime/size/width ever requested stays).
     my_jcloud::web::files::sweep_thumb_cache(&config.server.data_dir);
 
+    // Sweep orphaned upload staging files at startup (a server that died
+    // mid-upload leaves them behind) and every 6 hours thereafter.
+    {
+        let sweep_pool = pool.clone();
+        let sweep_config = config.clone();
+        tokio::spawn(async move {
+            loop {
+                match my_jcloud::webdav::storage::sweep_stale_parts(&sweep_pool, &sweep_config)
+                    .await
+                {
+                    Ok(0) => {}
+                    Ok(n) => tracing::info!(deleted = n, "swept stale upload staging files"),
+                    Err(err) => tracing::warn!(%err, "stale upload staging sweep failed"),
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(6 * 3600)).await;
+            }
+        });
+    }
+
     // Embedded SSH server for rsync-over-SSH (port 2222 by default).
     if config.ssh_rsync.enabled {
         let ssh_pool = pool.clone();

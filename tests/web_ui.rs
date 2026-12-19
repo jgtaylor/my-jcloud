@@ -1344,6 +1344,163 @@ async fn reindex_preserves_shares() {
     std::fs::remove_dir_all(&data_dir).ok();
 }
 
+/// A request that dies mid-stream (client cancel, stalled transfer) must not
+/// leave `.part` staging orphans behind: the upload handler's error path
+/// deletes every staging file it created, even when the body ends without
+/// the closing boundary.
+#[actix_web::test]
+async fn aborted_upload_leaves_no_orphans() {
+    let data_dir = temp_data_dir("abort-upload");
+    let server = spawn_server(data_dir.clone()).await;
+    let pool = db::init_pool(&server.data_dir).await.expect("pool");
+    let mut cfg = config::AppConfig::default();
+    cfg.server.data_dir = data_dir.clone();
+    auth::users::create_user(&pool, &cfg, "abortadmin", "abortadmin@example.com", "admin")
+        .await
+        .expect("user");
+    let root = my_jcloud::webdav::storage::user_root(&cfg, "abortadmin");
+    std::fs::create_dir_all(&root).expect("root");
+
+    // Headers first, then a multipart body whose file part never finishes:
+    // the client vanishes mid-stream (EOF without the closing boundary),
+    // exactly like a cancelled or stalled upload.
+    let mut stream = std::net::TcpStream::connect(server.addr).expect("connect");
+    stream.set_nodelay(true).ok();
+    let mut body: Vec<u8> = concat!(
+        "--bx\r\n",
+        "Content-Disposition: form-data; name=\"dir\"\r\n\r\n",
+        "dropdir\r\n",
+        "--bx\r\n",
+        "Content-Disposition: form-data; name=\"file\"; filename=\"deep/huge.bin\"\r\n\r\n",
+    )
+    .as_bytes()
+    .to_vec();
+    body.extend(std::iter::repeat_n(0xABu8, 64 * 1024));
+    let head: Vec<u8> = format!(
+        "POST /files/upload HTTP/1.1\r\nHost: localhost\r\nRemote-User: abortadmin\r\nRemote-Email: abortadmin@example.com\r\nContent-Type: multipart/form-data; boundary=bx\r\nContent-Length: {}\r\n\r\n",
+        body.len(),
+    )
+    .into_bytes();
+    use std::io::Write as _;
+    stream.write_all(&head).expect("write head");
+    stream.write_all(&body).expect("write body");
+    drop(stream); // client aborts
+
+    // The handler must notice the EOF and delete the staged .part files.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let mut stack = vec![root.clone()];
+        let mut orphans = Vec::new();
+        while let Some(dir) = stack.pop() {
+            if let Ok(entries) = std::fs::read_dir(&dir) {
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if path.is_dir() {
+                        stack.push(path);
+                    } else if path
+                        .file_name()
+                        .is_some_and(|n| n.to_string_lossy().ends_with(".part"))
+                    {
+                        orphans.push(path);
+                    }
+                }
+            }
+        }
+        if orphans.is_empty() {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "staging orphans survived the abort: {orphans:?}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+
+    server._handle.abort();
+    std::fs::remove_dir_all(&data_dir).ok();
+}
+
+/// The periodic staging sweep removes orphaned `.part` files (and the empty
+/// hidden directories they lived in), drops their index rows, and recomputes
+/// the quota; fresh staging files (an upload in flight) and genuine user
+/// files that merely end in `.part` stay.
+#[actix_web::test]
+async fn sweep_stale_parts_deletes_orphans() {
+    let data_dir = temp_data_dir("sweep-parts");
+    let pool = db::init_pool(&data_dir).await.expect("pool");
+    let mut cfg = config::AppConfig::default();
+    cfg.server.data_dir = data_dir.clone();
+    auth::users::create_user(&pool, &cfg, "sweepuser", "sweepuser@example.com", "admin")
+        .await
+        .expect("user");
+    let root = my_jcloud::webdav::storage::user_root(&cfg, "sweepuser");
+    std::fs::create_dir_all(root.join(".Old")).expect("staging dir");
+    std::fs::create_dir_all(root.join("sub")).expect("user dir");
+    std::fs::write(root.join("sub").join("keep.txt"), b"keep").expect("user file");
+
+    // An orphaned staging file, older than the 6-hour cutoff.
+    let old = root.join(".Old").join("IMG_9.1797691729274737080.part");
+    std::fs::write(&old, b"orphan bytes").expect("old part");
+    let old_time = std::time::SystemTime::now()
+        .checked_sub(std::time::Duration::from_secs(7 * 3600))
+        .unwrap();
+    std::fs::File::open(&old)
+        .unwrap()
+        .set_times(std::fs::FileTimes::new().set_modified(old_time))
+        .unwrap();
+    // An empty hidden directory older than the cutoff (aborted-upload leftover).
+    let empty_hidden = root.join(".Empty");
+    std::fs::create_dir_all(&empty_hidden).expect("empty hidden");
+    std::fs::File::open(&empty_hidden)
+        .unwrap()
+        .set_times(std::fs::FileTimes::new().set_modified(old_time))
+        .unwrap();
+    // A fresh staging file: an upload could be in flight — must survive.
+    std::fs::write(root.join("fresh.1797691729000000000.part"), b"in flight")
+        .expect("fresh part");
+    // A genuine user file that merely ends in .part — must survive.
+    std::fs::write(root.join("archive.part"), b"user data").expect("user file");
+
+    // Index the orphan and inflate the quota figure, so the sweep's row
+    // deletion + recompute are both observable.
+    let user_id: String = sqlx::query_scalar("SELECT id FROM users WHERE username = ?")
+        .bind("sweepuser")
+        .fetch_one(&pool)
+        .await
+        .expect("user id");
+    my_jcloud::webdav::storage::sync_entry(&pool, &user_id, &root, &old)
+        .await
+        .expect("index orphan");
+    sqlx::query("UPDATE users SET used_bytes = 500 WHERE id = ?")
+        .bind(&user_id)
+        .execute(&pool)
+        .await
+        .expect("inflate used");
+
+    let removed = my_jcloud::webdav::storage::sweep_stale_parts(&pool, &cfg)
+        .await
+        .expect("sweep");
+    assert_eq!(
+        removed, 3,
+        "stale file + its emptied hidden dir + the pre-existing empty hidden dir"
+    );
+    assert!(!old.exists(), "stale staging file removed");
+    assert!(!root.join(".Old").exists(), "its emptied hidden dir removed");
+    assert!(!empty_hidden.exists(), "empty hidden dir removed");
+    assert!(root.join("fresh.1797691729000000000.part").exists(), "fresh staging file survives");
+    assert!(root.join("archive.part").exists(), "user .part file survives");
+    assert!(root.join("sub").join("keep.txt").exists(), "untouched user dir survives");
+
+    let after: i64 = sqlx::query_scalar("SELECT used_bytes FROM users WHERE id = ?")
+        .bind(&user_id)
+        .fetch_one(&pool)
+        .await
+        .expect("used after");
+    assert_eq!(after, 0, "index row dropped and quota recomputed");
+
+    std::fs::remove_dir_all(&data_dir).ok();
+}
+
 /// The admin console's "Public Share Links" panel shows every share across
 /// all users; the settings page shows only the viewer's own; revocation works
 /// from both sides (and is scoped correctly).

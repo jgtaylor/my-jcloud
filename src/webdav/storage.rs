@@ -642,6 +642,137 @@ pub async fn recompute_used_bytes(
     Ok(())
 }
 
+/// Staging files older than this are orphans and get removed.
+const STALE_PART_MAX_AGE: std::time::Duration = std::time::Duration::from_secs(6 * 3600);
+
+/// Delete orphaned upload staging files (and the hidden directories they
+/// lived in) for every user, then drop their index rows and recompute
+/// `used_bytes`.
+///
+/// `POST /files/upload` stages each incoming file as `<name>.<nanos>.part`
+/// beside its destination — the first path segment becomes a hidden
+/// directory (e.g. `.2025/`) — and renames the temps into place only after
+/// the whole request commits. The handler deletes its staging files when the
+/// request fails, but a server that dies mid-upload leaves them behind, and
+/// an admin re-index in between would index them as real files. This sweep
+/// (run at startup and every 6 hours, see `main`) removes every staging file
+/// older than `STALE_PART_MAX_AGE`, plus hidden directories that are empty
+/// and older than the cutoff (leftovers of aborted uploads). Their index
+/// rows go with them — the tree UI lists from the index, so phantom rows
+/// would otherwise linger — and `used_bytes` is recomputed per user.
+///
+/// Returns the number of removed paths (staging files and emptied
+/// directories) across all users.
+pub async fn sweep_stale_parts(
+    pool: &SqlitePool,
+    config: &AppConfig,
+) -> Result<usize, AppError> {
+    let cutoff = std::time::SystemTime::now()
+        .checked_sub(STALE_PART_MAX_AGE)
+        .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+    let rows = sqlx::query_as::<_, (String, String)>("SELECT id, username FROM users")
+        .fetch_all(pool)
+        .await?;
+    let mut removed_total = 0usize;
+    for (user_id, username) in rows {
+        let root = user_root(config, &username);
+        if !root.is_dir() {
+            continue;
+        }
+        let mut removed_rels: Vec<String> = Vec::new();
+        sweep_dir(&root, &root, &cutoff, &mut removed_rels);
+        if !removed_rels.is_empty() {
+            removed_total += removed_rels.len();
+            // The index rows for the deleted staging files go with them, so
+            // a re-index can no longer resurrect them and the quota follows.
+            let mut tx = pool.begin().await?;
+            for rel in &removed_rels {
+                sqlx::query("DELETE FROM files_metadata WHERE user_id = ? AND rel_path = ?")
+                    .bind(&user_id)
+                    .bind(rel)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            tx.commit().await?;
+            recompute_used_bytes(pool, &user_id).await?;
+        }
+    }
+    Ok(removed_total)
+}
+
+/// One directory of the sweep walk. Returns `true` when the directory itself
+/// was removed (so its parent may now be empty).
+fn sweep_dir(
+    dir: &Path,
+    root: &Path,
+    cutoff: &std::time::SystemTime,
+    removed_rels: &mut Vec<String>,
+) -> bool {
+    // Read the directory's own mtime before its children are deleted:
+    // deleting a child updates the parent's mtime.
+    let dir_mtime = std::fs::metadata(dir).ok().and_then(|m| m.modified().ok());
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(_) => return false,
+    };
+    let mut touched = false;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().to_string();
+        let Ok(md) = entry.metadata() else {
+            continue;
+        };
+        if md.is_dir() {
+            if sweep_dir(&path, root, cutoff, removed_rels) {
+                // A child went away: this directory may now be empty.
+                touched = true;
+            }
+        } else if md.is_file()
+            && name.ends_with(".part")
+            && staged_nanos_suffix(&name)
+            && md.modified().ok().is_some_and(|m| m < *cutoff)
+            && std::fs::remove_file(&path).is_ok()
+        {
+            touched = true;
+            if let Ok(rel) = path.strip_prefix(root) {
+                removed_rels.push(rel.to_string_lossy().to_string());
+            }
+        }
+    }
+    // A directory is removed when it is hidden and was already older than
+    // the cutoff (an aborted upload's leftover) or this sweep just removed
+    // something from it — and it is now empty.
+    let hidden = dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.starts_with('.'));
+    if touched || (hidden && dir_mtime.is_some_and(|m| m < *cutoff)) {
+        let empty = std::fs::read_dir(dir)
+            .map(|mut it| it.next().is_none())
+            .unwrap_or(false);
+        if empty && std::fs::remove_dir(dir).is_ok() {
+            // The directory's index row goes with it: the tree UI lists from
+            // the index, so a phantom row would linger until the next re-index.
+            if let Ok(rel) = dir.strip_prefix(root)
+                && !rel.as_os_str().is_empty()
+            {
+                removed_rels.push(rel.to_string_lossy().to_string());
+            }
+            return true;
+        }
+    }
+    false
+}
+
+/// True when `<name>` ends in `.<digits>.part` — the staging-file shape the
+/// upload handler writes (`{file_name}.{nanos}.part`). Requiring the numeric
+/// suffix spares genuine user files that merely end in `.part`.
+fn staged_nanos_suffix(name: &str) -> bool {
+    name.strip_suffix(".part")
+        .and_then(|stem| stem.rsplit_once('.')?.1.parse::<u64>().ok())
+        .is_some()
+}
+
 /// Outcome of parsing a `Range` header against a resource of `total` bytes.
 pub enum RangePlan {
     /// The requested range cannot be satisfied — answer 416 with

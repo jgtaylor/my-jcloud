@@ -1083,48 +1083,99 @@
                 var label = 'Uploading ' + what +
                     ' to ' + (dir === '' ? 'All Files (root)' : dir) + '…';
                 this.upload = { dir: dir, label: label, loaded: 0, total: 0 };
-                var fd = new FormData();
-                fd.append('dir', dir);
                 var bytes = 0;
-                for (var d = 0; d < dirs.length; d++) {
-                    fd.append('dname', dirs[d].rel);
-                }
-                for (var i = 0; i < files.length; i++) {
-                    var f = files[i].file;
-                    // The relative path travels as the part's filename, so
-                    // the server recreates the folder tree under `dir`.
-                    fd.append('file', f, files[i].rel);
-                    fd.append('mtime', String(Math.floor(f.lastModified / 1000)));
-                    bytes += f.size;
-                }
+                for (var b = 0; b < files.length; b++) bytes += files[b].file.size;
                 this.upload.total = bytes || 1;
 
-                // XHR (not fetch) so upload progress events are available.
-                var xhr = new XMLHttpRequest();
-                xhr.open('POST', '/files/upload');
-                xhr.setRequestHeader('Accept', 'application/json');
-                xhr.upload.onprogress = function (e) {
-                    if (e.lengthComputable && self.upload) self.upload.loaded = e.loaded;
-                };
-                xhr.onload = function () {
+                // Send the drop as a sequence of chunked requests instead of
+                // one giant XHR: a single stalled file (browser bug, source
+                // disk sleep, network drop) used to freeze the whole transfer
+                // with nothing committed, while the progress bar sat at 100%
+                // counting bytes handed to the network layer rather than
+                // bytes delivered. Each chunk is an independent
+                // /files/upload; completed chunks stay committed, and a
+                // chunk that dies on a network error or 5xx is retried once.
+                // Retrying a chunk whose response was lost is safe because
+                // the server's commit is rename-based and idempotent.
+                var MAX_FILES = 200;
+                var MAX_BYTES = 1024 * 1024 * 1024; // 1 GiB per request
+                var chunks = [];
+                var cur = [];
+                var curBytes = 0;
+                for (var i = 0; i < files.length; i++) {
+                    cur.push(files[i]);
+                    curBytes += files[i].file.size;
+                    if (cur.length >= MAX_FILES || curBytes >= MAX_BYTES) {
+                        chunks.push(cur);
+                        cur = [];
+                        curBytes = 0;
+                    }
+                }
+                if (cur.length > 0 || chunks.length === 0) chunks.push(cur);
+
+                var chunkIdx = 0;
+                function done(failed, msg) {
                     self.upload = null;
-                    if (xhr.status >= 200 && xhr.status < 300) {
+                    if (failed) self.showToast(msg, true);
+                    else {
                         self.showToast('Uploaded ' + what);
                         self.reloadPath(dir, true);
-                    } else {
-                        var msg = 'Upload failed (HTTP ' + xhr.status + ')';
-                        try {
-                            var data = JSON.parse(xhr.responseText);
-                            if (data && data.message) msg = data.message;
-                        } catch (e) { /* not JSON */ }
-                        self.showToast(msg, true);
                     }
-                };
-                xhr.onerror = function () {
-                    self.upload = null;
-                    self.showToast('Upload failed — network error', true);
-                };
-                xhr.send(fd);
+                }
+                function sendChunk(attempt) {
+                    var isLast = chunkIdx === chunks.length - 1;
+                    var fd = new FormData();
+                    fd.append('dir', dir);
+                    // Empty-folder markers ride with the last chunk.
+                    if (isLast) {
+                        for (var d = 0; d < dirs.length; d++) {
+                            fd.append('dname', dirs[d].rel);
+                        }
+                    }
+                    var chunkBytes = 0;
+                    var items = chunks[chunkIdx];
+                    for (var j = 0; j < items.length; j++) {
+                        var f = items[j].file;
+                        // The relative path travels as the part's filename,
+                        // so the server recreates the folder tree under `dir`.
+                        fd.append('file', f, items[j].rel);
+                        fd.append('mtime', String(Math.floor(f.lastModified / 1000)));
+                        chunkBytes += f.size;
+                    }
+                    var base = self.upload ? self.upload.loaded : 0;
+                    var xhr = new XMLHttpRequest();
+                    xhr.open('POST', '/files/upload');
+                    xhr.setRequestHeader('Accept', 'application/json');
+                    // XHR (not fetch) so upload progress events are available.
+                    xhr.upload.onprogress = function (e) {
+                        if (e.lengthComputable && self.upload) {
+                            self.upload.loaded = base + Math.min(e.loaded, chunkBytes);
+                        }
+                    };
+                    xhr.onload = function () {
+                        if (xhr.status >= 200 && xhr.status < 300) {
+                            if (self.upload) self.upload.loaded = base + chunkBytes;
+                            chunkIdx++;
+                            if (chunkIdx < chunks.length) sendChunk(0);
+                            else done(false, '');
+                        } else if (xhr.status >= 500 && attempt < 1) {
+                            sendChunk(attempt + 1); // server hiccup: retry once
+                        } else {
+                            var msg = 'Upload failed (HTTP ' + xhr.status + ')';
+                            try {
+                                var data = JSON.parse(xhr.responseText);
+                                if (data && data.message) msg = data.message;
+                            } catch (e) { /* not JSON */ }
+                            done(true, msg);
+                        }
+                    };
+                    xhr.onerror = function () {
+                        if (attempt < 1) sendChunk(attempt + 1);
+                        else done(true, 'Upload failed — network error');
+                    };
+                    xhr.send(fd);
+                }
+                sendChunk(0);
             },
         };
     };

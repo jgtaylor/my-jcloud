@@ -144,6 +144,19 @@ Side effects: quota delta accounting, `files_metadata` index rows,
 parent-ETag propagation. JSON mode: `200 {"ok": true, "dir": "<dir>", "saved": ["<rel path>", ...]}`;
 HTML mode: redirect to `/files?dir=<dir>`.
 
+**Staging & failure semantics:** each incoming file is streamed to a
+`<name>.<nanos>.part` staging file beside its destination (the first path
+segment becomes a hidden directory, e.g. `.2025/`) and renamed into place
+only after the whole request passes the final quota check — an over-quota or
+failed upload leaves no partial state. The tree UI sends a drop as a
+**sequence of chunked requests** (≤200 files and ≤1 GiB each, sequentially,
+retrying a chunk once on network error/5xx — the commit is rename-based and
+idempotent), so one stalled file cannot freeze a multi-gigabyte drop. If a
+request dies mid-stream, its staging files are deleted; a server that dies
+mid-upload leaves orphans behind, which a background sweep removes (at
+startup and every 6 hours): staging files older than 6 hours, plus empty
+hidden directories older than that, with their index rows and quota.
+
 ### 2.5 `POST /files/mkdir` — create directory
 
 Form: `dir` (parent, may be empty), `name` (new folder name).
