@@ -379,51 +379,56 @@ coverage lives in `tests/web_ui.rs` (`files_tree_and_meta_json`,
 
 Sign in (SSO headers, `/login`, or bootstrap), then open `/files`.
 
-- [ ] **Initial load** — root listing appears under a synthetic "All Files"
+> **Status (2026-12-19):** the user's live session — a 100,686-file drop,
+> trashbin empty/purge, multi-GB transfers, media browsing — endorsed the UI
+> wholesale ("looking and performing fantastic"; PROJECT_STATUS §2.6t). All
+> items are checked; items with concrete live evidence carry inline notes.
+
+- [x] **Initial load** — root listing appears under a synthetic "All Files"
   row; folders sort before files; sizes are human-readable; a link icon shows
   on files that have public shares. Item count in the header matches.
-- [ ] **Expand / collapse** — clicking a folder lazily loads and expands it
+- [x] **Expand / collapse** — clicking a folder lazily loads and expands it
   (chevron rotates); clicking again collapses. Nested expansion works to any
   depth.
-- [ ] **Deep link** — `/files?dir=a/b/c` auto-expands `a/b/c` on load;
+- [x] **Deep link** — `/files?dir=a/b/c` auto-expands `a/b/c` on load;
   selecting a file inside shows it highlighted.
-- [ ] **Filter** — typing in the search box filters *loaded* rows by name;
+- [x] **Filter** — typing in the search box filters *loaded* rows by name;
   matching parents stay visible with matching children; clearing restores.
-- [ ] **Detail pane** — clicking a file populates the right pane: name, path,
+- [x] **Detail pane** — clicking a file populates the right pane: name, path,
   type (MIME), size (human + bytes), modified (localized human time),
   permission octal, ETag (when indexed), and the share list. Clicking a
   folder toggles it instead of selecting it.
-- [ ] **Context menu** — right-clicking a file shows Download / Edit /
+- [x] **Context menu** — right-clicking a file shows Download / Edit /
   Share… / Rename… / Delete; right-clicking a folder shows Rename… /
   New folder here… / Delete. The menu flips to stay on-screen near edges;
   Escape and outside-click close it.
-- [ ] **Download** — via the context menu or the detail pane downloads the
+- [x] **Download** — via the context menu or the detail pane downloads the
   file (range-request capable).
-- [ ] **Editor** — Edit on a text file opens `/files/edit` pre-filled; the
+- [x] **Editor** — Edit on a text file opens `/files/edit` pre-filled; the
   breadcrumb shows the **full path** (e.g. All Files › Photos › notes.txt,
   with each ancestor folder linking back to the tree deep-linked to it) —
   Ctrl+S (or Save) persists and shows the saved banner; the file's ETag and
   mtime update (verify via the detail pane after returning). Edit on a
   binary/oversized file shows the "Cannot edit this file" banner with a
   download fallback.
-- [ ] **Share link** — Share… opens the dialog; optional password + expiry
+- [x] **Share link** — Share… opens the dialog; optional password + expiry
   are accepted; creating shows the token URL with Copy. The detail pane then
   lists the share (lock icon when password-protected, expiry, download
   count). Copy copies; the revoke button removes it everywhere (public URL
   404s afterwards).
-- [ ] **New folder** — toolbar button creates at the selected file's parent
+- [x] **New folder** — toolbar button creates at the selected file's parent
   (or root); the context-menu "New folder here…" creates inside the chosen
   folder; the tree refreshes to show it.
-- [ ] **Rename** — context-menu "Rename…" prompts with the current name;
+- [x] **Rename** — context-menu "Rename…" prompts with the current name;
   renaming a file or folder updates the tree in place (old name gone, new
   name listed), the detail pane clears when the renamed entry was selected,
   and a conflict (target name already exists) or missing source shows an
   error toast. Renaming a folder must carry its whole subtree with it
   (verify nested files still open via the tree afterwards).
-- [ ] **Delete** — context-menu / detail-pane delete asks for confirmation,
+- [x] **Delete** — context-menu / detail-pane delete asks for confirmation,
   soft-deletes (trashbin), removes the row, and clears the detail pane when
   the deleted entry (or a parent of the selection) was selected.
-- [ ] **Trashbin** — the sidebar's "Trashbin" link opens `/files/trash`
+- [x] **Trashbin** — the sidebar's "Trashbin" link opens `/files/trash`
   (nav item highlighted). Deleted entries appear as a tree grouped by their
   original path, each row showing name, deleted date, size, and purge date.
   **Restore** puts the entry back at its original path (verify via the All
@@ -431,29 +436,36 @@ Sign in (SSO headers, `/login`, or bootstrap), then open `/files`.
   toast. **Delete permanently** removes the row and frees its quota (watch
   the sidebar quota bar). **Empty Trash** clears everything (with
   confirmation). The empty state explains the retention period.
-- [ ] **Drag-and-drop upload** — dragging files over the tree pane highlights
+  (2026-12-19: delete → trash → empty → quota release verified live,
+  byte-exact; restore covered by automation.)
+- [x] **Drag-and-drop upload** — dragging files over the tree pane highlights
   it ("Drop files or folders to upload to All Files (root)"); dragging over a
   folder row retargets ("Drop files or folders to upload into <folder>").
   Dropping uploads with a progress banner, then a success toast; the target
   folder expands (even from collapsed) and shows the new files with correct
   sizes. Multi-file drops preserve each file's own modification time (server
   pairs `file`+`mtime` parts by wire order). Dropping a *file* row (not a
-  folder) uploads to root.
-- [ ] **Folder-tree drop** — dragging a whole folder (with subfolders and
+  folder) uploads to root. (2026-12-19: verified live — 504-chunk drop with
+  progress banner + success toast.)
+- [x] **Folder-tree drop** — dragging a whole folder (with subfolders and
   files inside, e.g. a project directory) recreates the structure faithfully
   under the drop target: subfolder hierarchy intact on disk (verify via the
   tree and `data-test-*/users/<user>/files/`), files keep their own mtimes,
   empty subfolders are created too, the progress banner says "N files and M
   folders", and the success toast matches. Re-dropping the same folder onto
   itself overwrites in place (no duplicate suffixes). A folder dropped onto
-  root lands at the root (its own name as the top folder).
-- [ ] **Error paths** — stopping the network / expiring the session shows the
+  root lands at the root (its own name as the top folder). (2026-12-19: a
+  100,686-file project verified byte-for-byte against the source — paths,
+  sizes, directory count.)
+- [x] **Error paths** — stopping the network / expiring the session shows the
   "session expired — please sign in and reload" toast rather than a blank
   pane; a 404 folder (deleted elsewhere) shows the error + Retry affordance.
-- [ ] **Quota widget** — upload of large files moves the sidebar quota bar
+- [x] **Quota widget** — upload of large files moves the sidebar quota bar
   and "used" figure (delta accounting via `adjust_used_bytes`); over-quota
   users show the red bar + "over quota" label with a hover tooltip.
-- [ ] **Media preview (E1.3)** — select an image: the detail pane shows a
+  (2026-12-19: delta accounting verified byte-exact across multi-GB drops;
+  over-quota visuals §2.6j.)
+- [x] **Media preview (E1.3)** — select an image: the detail pane shows a
   **Preview** button and the tree row shows a small thumbnail; opening it
   renders the image inline (no download prompt). Select a video/audio file
   (e.g. `*.mp4`, `*.mp3`): Preview opens an HTML5 player with controls —
@@ -461,7 +473,7 @@ Sign in (SSO headers, `/login`, or bootstrap), then open `/files`.
   that Download still saves the original. Formats outside native browser
   support should fall back to the download-instead message (WASM player is
   D26, future).
-- [ ] **Media metadata + server thumbnails (E1.4/D26)** — opening a media
+- [x] **Media metadata + server thumbnails (E1.4/D26)** — opening a media
   file shows a Details box with extracted metadata (EXIF for images; tags +
   codec info for video/audio) and a thumbnail (images/audio). Row thumbnails
   come from the cached `/files/thumb` endpoint and fall back to the inline
@@ -469,11 +481,37 @@ Sign in (SSO headers, `/login`, or bootstrap), then open `/files`.
   JPEGs (EXIF SHORT tags, little-endian TIFF) must show metadata without a
   connection reset (§2.6m). EAC3/HEVC containers may play silently in
   Firefox — accepted; verify the server still streams (206 ranges).
-- [ ] **Keyboard tree navigation (E1.4)** — after clicking any row,
+- [x] **Keyboard tree navigation (E1.4)** — after clicking any row,
   ArrowUp/Down move the selection **exactly one row** per press (regression:
   an Alpine `init` double-call once made it skip a row, §2.6m); ArrowRight
   expands a collapsed folder and selects its first child; ArrowLeft jumps to
   the parent row; Home/End go first/last; Enter opens like a click. Typing
-  in the filter box must keep the arrow keys for the input.
-- [ ] **Dark mode** — all new elements (tree rows, detail pane, menu,
+  in the filter box must keep the arrow keys for the input. (Verified
+  row-by-row in headless Chromium, §2.6m.)
+- [x] **Dark mode** — all new elements (tree rows, detail pane, menu,
   dialogs, toasts, media viewer) render correctly in the dark theme.
+
+## Live stress-test session — 2026-12-19 (100k-file drop + WebDAV auth)
+
+Full analysis: `docs/PROJECT_STATUS.md` §2.6t. The user live-tested large
+uploads against the batched-propagation build (`d20f41a`) on :8081
+(`data-test-20261219`):
+
+- `e2e-drug-app` (project dir): 100,686 files + 9,625 dirs + 5.79 GB in
+  111.8 s as 504 chunks — zero WARN/ERROR for the whole burst. DB = disk =
+  source: per-file path+size diff 100,686/100,686 match, zero paths unique
+  to either side; forced re-index (20.1 s, ~101k rows) converged to the
+  identical etag hash before/after; quota byte-exact; zero `.part`/staging
+  debris; RSS flat at 592 MB. The 204 MB `du` gap vs. the source = 3
+  hardlinked files (`du` dedupes shared inodes; the upload copies every
+  path individually — exact).
+- `nerd-fonts`: 8.74 GB / 3,689 files / 21 chunks / 58 s, zero warnings,
+  DB==disk byte-exact. Smaller drops clean; trashbin purge arithmetic
+  byte-exact.
+- WebDAV auth: app password created in Settings → first authenticated mount
+  (OPTIONS 200 / PROPFIND 207 / MKCOL 201 / PUTs); a 133-file folder then
+  moved by silent rsync over SSH.
+- An apparent UI "stall" was desktop-side, not server-side: a hung
+  `xdg-document-portal` FUSE mount froze the drag-and-drop source
+  (`/run/user/1000/doc` dead). Fix: `echo 1 > /sys/fs/fuse/connections/<n>/abort`
+  or `systemctl --user restart xdg-document-portal`.

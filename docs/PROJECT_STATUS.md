@@ -759,18 +759,65 @@ A view into public access of the data, for operators and owners alike.
   shows only the viewer's; non-admin gets 403; both revoke paths work and are
   scoped correctly; empty states render). Suite now 64/64.
 
+### 2.6t Live stress-test session: 100k-file drop, WebDAV auth, memory probe (2026-12-19)
+
+The user live-tested large uploads against the batched-propagation binary
+(`d20f41a`) on :8081. Result: everything verified at 57× the earlier
+stress-test's file count, plus the first authenticated WebDAV session and
+a blanket Web UI endorsement ("looking and performing fantastic").
+
+- **Batched propagation proven at scale (`e2e-drug-app`):** a
+  100,686-file + 9,625-dir + 5.79 GB project directory dropped in 111.8 s
+  (22:28:57→22:30:49Z) as 504 chunks (503×200 + 86 — exactly the client's
+  ≤200-file batching). Zero WARN/ERROR for the whole burst — not even the
+  1 s slow-statement warnings that fired on drops this size before the
+  fix. Post-hoc audit: DB file rows = disk files = source files (100,686);
+  per-file path+size diff against the source: 100,686/100,686 match, zero
+  paths unique to either side; dir rows 9,625 = source 9,625; quota
+  indexed+trash = `used_bytes` byte-exact; zero `.part`/staging-dir
+  debris; RSS flat at 592 MB. A forced admin re-index (20.1 s over ~101k
+  rows) converged to the identical etag hash before/after — batched
+  propagation provably equals the re-index on this tree. The 204 MB `du`
+  gap vs. the source was 3 hardlinked files (each linked twice): `du`
+  dedupes shared inodes; the upload correctly copies every path
+  individually (all-entries sum = DB = server, exact).
+- **Other drops in the same session:** `nerd-fonts` 8.74 GB / 3,689 files /
+  21 chunks / 58 s with zero warnings (DB==disk byte-exact); small drops
+  (`allegro-sensor-pd`, `Office Document Scans`) clean; trashbin
+  empty/purge arithmetic byte-exact.
+- **WebDAV + app-password auth verified live:** the user created an app
+  password in Settings (22:21:07Z) and mounted the server — first
+  authenticated WebDAV session (OPTIONS 200, PROPFIND 207, MKCOL 201, 6
+  PUTs; a 133-file `Financial` folder then moved by silent rsync over SSH).
+- **DnD "stall" root-caused to the desktop, not the server:** zero drop
+  POSTs after 21:46:35Z while the UI showed an upload in progress; kernel
+  hung-task warnings showed `xdg-document-portal` wedged in
+  `fuse_reverse_inval_entry` with `/run/user/1000/doc` dead (11 queued
+  `stat`s). Aborting the FUSE connection (`echo 1 >
+  /sys/fs/fuse/connections/<n>/abort`) recovered the drop path
+  immediately; systemd auto-restarted the daemon. Recurrence fix: the same
+  one-liner, or `systemctl --user restart xdg-document-portal`. Control
+  upload+delete exonerated the server throughout.
+- **Memory ratchet diagnosed and accepted:** thumbnail full-res decodes +
+  glibc fragmentation grew RSS 13 MB → ~580 MB (HWM 1.87 GB during
+  photo-grid browsing). gdb/`malloc_trim` probes + a `MALLOC_ARENA_MAX=2`
+  A/B showed the retention is glibc arena behavior, not a leak. The user
+  accepted the ~580 MB footprint as-is; no jemalloc/decode-cap work.
+
 ### 2.7 Branch/promotion state
 
-- `dev` = working branch (48 commits; includes dev-only `d4f4ca4`; the
+- `dev` = working branch (49 commits; includes dev-only `d4f4ca4`; the
   optimization sweep §2.6o added eight: `fa347ad` build, `14a6c19` db,
   `bd17912` auth, `130a0ba` webdav, `0b05b2b` candidates doc, `f496474` web,
   `f7a9c66` deploy, `fbd7040` docs; directory sharing §2.6p, the share
   listing panels §2.6q, the share-preserving rebuilds §2.6r, and upload
   hardening §2.6s (with its staging-dir prune and batched-propagation
-  follow-ups) add six more).
+  follow-ups) add six more; the §2.6t status/IRL docs refresh adds one).
 - `main` = 25 commits (tip `d819d77`, cherry-picked status docs),
-  **22 ahead of `origin/main`** (`fac938c`), unpushed; `dev` is 15 ahead of
-  `main` (cherry-picks mean content parity despite SHA divergence).
+  **22 ahead of `origin/main`** (`fac938c`), unpushed; `dev` is 25 ahead of
+  `main` by patch (40 by SHA) — `main`'s 17 unique commits are 15
+  cherry-picks from `dev` plus two `main`-only (`48ba9a3` test-env
+  procedure, `538d22c` feature-triage baseline).
 - Promotion flow used: `git checkout main && git cherry-pick <sha>` — D6, D2,
   D7, D1 all cherry-picked cleanly (`696a07a`, `dfd05f0`, `7739726`, `e391fcb`).
 
@@ -789,6 +836,13 @@ A view into public access of the data, for operators and owners alike.
   (partitioned thumb cache, lazy `/files/details` fragment, streaming
   uploads).
 - **Clippy:** `--all-targets -D warnings` clean.
+- **Live stress test (2026-12-19, §2.6t):** a 100,686-file / 9,625-dir /
+  5.79 GB drop committed in 111.8 s as 504 chunks with zero WARN/ERROR;
+  DB = disk = source byte-for-byte (per-file diff 100,686/100,686 match);
+  forced re-index converged to the identical etag hash; quota byte-exact;
+  zero debris; RSS flat at 592 MB. First authenticated WebDAV mount (app
+  password via Settings) verified; the user endorsed the Web UI at scale
+  ("looking and performing fantastic").
 - **Live server (:8081, `data-test-20261219` — user's real file tree):**
   iPhone-JPEG EXIF previews render all tags after the SHORT-panic fix;
   keyboard tree navigation verified row-by-row in headless Chromium (§2.6m);
@@ -816,18 +870,18 @@ A view into public access of the data, for operators and owners alike.
 
 | # | Item | Status |
 | --- | --- | --- |
-| V1 | Live desktop-client sync session | **Unblocked** (all D-items landed) — not yet run |
+| V1 | Live desktop-client sync session | **Unblocked** (all D-items landed) — not yet run; WebDAV mount + app-password auth live-verified 2026-12-19 (§2.6t), so the auth path is proven — the sync session itself is still unrun |
 | V2 | Android Login Flow without spurious alert (M9) | Not yet run |
 | V3 | UNVERIFIED-items list (extendedSupport readers, Android capability-parse failure semantics, `webdav-root` consumers, `files.locking` origin, 424 semantics) | Carried; none block MVP |
 
-### 4.2 Remaining protocol hardening (9 of D1–D15)
+### 4.2 Remaining protocol hardening (8 of D1–D15)
 
 | Item | One-liner | Impact |
 | --- | --- | --- |
 | ~~D3~~ | ~~Quota exceeded → 507 (currently 403)~~ ✅ (§2.6i — Web UI uploads + editor saves enforce quota) | Done |
 | D4 | Sabre error-code alignment (PUT-on-dir 409, MKCOL-exists 405, etc.) | Low — clients don't branch |
 | ~~D5~~ | ~~`WWW-Authenticate: Basic realm` on 401s~~ ✅ (§2.6h — unblocks KIO/Dolphin) | Done |
-| D8 | Upload staging cleanup (72 h TTL) | Medium — orphans accumulate once chunked uploads are exercised live |
+| ~~D8~~ | ~~Upload staging cleanup (72 h TTL)~~ ✅ (§2.6s — 6 h lazy sweep + abort cleanup + staging-dir prune; live-verified zero-debris across a 504-chunk drop) | Done |
 | D9 | ETag granularity (same-second same-size rewrite collision) | Medium — known correctness limit; change counter or ctime |
 | D10 | `Depth: infinity` recursion | Low-Medium — desktop uses Depth: 1; third-party tools may need it |
 | D11 | Login Flow niceties (TTL 1200 s, 128-char tokens, path-style URLs) | Very low — byte-parity only |
@@ -847,9 +901,10 @@ path — archiving itself works) · D24 SSH/rsync spec alignment (argv parsing,
 
 ### 4.4 UI gaps (design ↔ backend, deliberately omitted during the Stitch round)
 
-- No "Shared Links" nav item / page; ~~no trashbin page~~ (done: §2.6g).
+- No dedicated "Shared Links" page — listing panels live in the admin
+  console + Settings (§2.6q); ~~no trashbin page~~ (done: §2.6g).
 - No modified-date column in the tree view (the detail pane shows Modified; a sortable column would need list-level mtimes — already in `/files/tree`).
-- Admin: no per-user re-index / purge / quota-edit / role-select controls.
+- Admin: ~~no per-user actions~~ (done: edit user + password reset §2.6b, share revoke §2.6q); per-user re-index / purge / quota-edit controls still missing (re-index exists as a POST-only admin API).
 - App passwords: no revoke UI.
 - Files: no rename/move in the web UI (DAV MOVE exists). **Done since:** tree view + detail pane + context menu (Download/Edit/Share/Delete) + drag-and-drop upload + in-browser text editor (§2.6d).
 
@@ -915,6 +970,8 @@ path — archiving itself works) · D24 SSH/rsync spec alignment (argv parsing,
 
 ### P0 — declare MVP done (blocking)
 - [ ] **V1** Run the live desktop-client sync session against :8081 (verification plan item 1).
+  (2026-12-19: WebDAV mount + app-password auth live-verified, §2.6t — the
+  auth path is proven; the sync session itself is still unrun.)
 - [ ] **V2** Confirm Android completes Login Flow without the spurious alert.
 - [ ] After V1/V2: `git push origin main` (and `dev`) — 21+ commits staged.
 
@@ -954,7 +1011,9 @@ path — archiving itself works) · D24 SSH/rsync spec alignment (argv parsing,
   (done 2026-12-18, §2.6h — unblocks KIO/Dolphin WebDAV clients).
 
 ### P2 — robustness / correctness
-- [ ] **D8** Upload staging cleanup: 72 h TTL sweep on staging access (lazy, like trashbin purge).
+- [x] **D8** Upload staging cleanup (done 2026-12-19, §2.6s — 6 h lazy sweep
+  + abort cleanup + staging-dir prune; live-verified zero debris across a
+  504-chunk / 100k-file drop).
 - [ ] **D9** ETag granularity: fix same-second same-size collisions (content-change counter or ctime-based etag).
 - [ ] **D4** Sabre error-code alignment (PUT-on-dir 409, MKCOL-exists 405, MKCOL-parent-missing 409, MOVE/COPY dest-parent 409/415).
 - [ ] **D10** `Depth: infinity` recursion in PROPFIND.
@@ -1001,18 +1060,19 @@ path — archiving itself works) · D24 SSH/rsync spec alignment (argv parsing,
 | --- | --- | --- |
 | Roadmap phases 1–6 | ~100% | All phases implemented and running |
 | MVP protocol parity (M1–M11) | 100% | Source-verified; **live client verification pending (V1/V2)** |
-| Web UI | ~97% | Stitch redesign + tree view/detail/context menu/DnD upload/editor (§2.6d); trashbin management page + rename (§2.6g); shared-links page, move missing (§4.4) |
+| Web UI | ~97% | Tree view/detail/context menu/DnD upload/editor (§2.6d); trashbin (§2.6g); shared-links panels (§2.6q); live-verified at 100k-file scale by the user 2026-12-19 (§2.6t); move missing (§4.4) |
 | rsync-over-SSH | ~95% | Working + indexed on disconnect; D24 spec-alignment pending |
 | Deployment (Caddy/Authelia/Podman) | ~100% | Templates + Containerfile + compose; no known gaps |
-| Protocol hardening (D1–D15) | ~47% | D1–D3, D5–D7 done (+D15 mostly); 8 items remain, mostly low-impact |
-| Product features (D16–D25) | ~5% | Only trashbin (D1) landed; 9.5 items remain |
-| Verification plan | 0/3 | V1 unblocked and ready to run |
+| Protocol hardening (D1–D15) | ~53% | D1–D3, D5–D8 done (+D15 mostly); 7 items remain, mostly low-impact |
+| Product features (D16–D25) | ~7% | Trashbin (D1) + upload staging (D8) landed; 8 items remain |
+| Verification plan | 0/3 | V1 unblocked — WebDAV auth path live-verified 2026-12-19 (§2.6t); sync session itself still unrun |
 
 **Bottom line:** the app is functionally complete as an MVP — every roadmap
-phase and every M-item is implemented and unit/integration-tested; the only
-thing standing between it and "MVP done" is the live desktop-client sync
-session (V1) and the Android check (V2). Including all nice-to-haves, roughly
-**75–80%** of the remaining surface is optional polish (D8–D15) and
-optional product features (D16–D25); none of it blocks official-client sync.
-Recommended path: run V1/V2 → push → D8/D9 (a week of cheap wins) →
-then pick P3 features by demand.
+phase and every M-item is implemented and unit/integration-tested, and the
+build now has a live 100k-file stress test plus first-authenticated-WebDAV
+verification behind it (§2.6t); the only things standing between it and
+"MVP done" are the live desktop-client sync session (V1) and the Android
+check (V2). Including all nice-to-haves, roughly **75–80%** of the remaining
+surface is optional polish (D9–D15) and optional product features
+(D16–D25); none of it blocks official-client sync. Recommended path: run
+V1/V2 → push → D9 (a week of cheap wins) → then pick P3 features by demand.

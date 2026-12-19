@@ -134,7 +134,8 @@ Status legend: `[ ]` pending · `[x]` done · `[~]` partial/decided differently.
 2. `AGENTS.md:30-31` pins `dav-server 0.12.0`; not a dependency (custom actix
    handlers).
 3. `DATABASE_SCHEMA.md` — `trashbin` table + index entirely missing.
-4. Test counts stale/inconsistent (README "47 tests" vs docs "62").
+4. ~~Test counts stale/inconsistent (README "47 tests" vs docs "62")~~ —
+   fixed 2026-12-19: README + docs uniformly say 69.
 5. `API_SPEC.md` — `/files/thumb` undocumented.
 6. `compose.yml:28` — `authelia/config/config.yml` → `configuration.yml`.
 7. `IRL_TESTS.md` header — `data-dev/` framing stale.
