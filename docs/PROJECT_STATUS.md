@@ -468,10 +468,46 @@ edit this file" banner.
   duration), mp4 (container + duration), webm/mkv (EBML: codec ids,
   3759×2160 @ 59 fps, HEVC/EAC3/ASS tracks, NUL-clean tags).
 
+### 2.6m Hotfix round: EXIF SHORT panic + Alpine `init` double-call (2026-12-19)
+
+Two live-usage fixes found while exercising the user's real file tree
+(migrated to `data-test-20261219`):
+
+- **EXIF SHORT-tag panic** (`45c2d22`, `src/media.rs`): `ifd_value()` read
+  every dtype-3 (SHORT) IFD entry as a 32-bit value, running two bytes past
+  the end of the 2-byte value slice and panicking the request — iPhone JPEGs
+  (little-endian TIFF, e.g. `PixelXDimension`) took the whole `/files/edit`
+  preview page down (~120 panics in the test-instance log before the fix).
+  Fixed with width-aware SHORT/SSHORT reads, a bound check on LONG reads, and
+  a bounded `rational_to_f64`. Regression test `tiff_short_entries_do_not_panic`
+  (synthetic little-endian TIFF). Verified live: both iPhone photos
+  (`25-05-*.jpg`) now render Make/Model/Orientation/Date/F-number.
+- **Arrow-key navigation skipping one row** (`2fce801`, `templates/files.html`
+  + `templates/trashbin.html`): Alpine 3 auto-calls a method named `init` on
+  the `x-data` object, and both components also declared `x-init="init(...)"`
+  — so `init()` ran twice, registering the document keydown listener twice;
+  every arrow-key press invoked `treeKeydown` twice and the selection moved
+  two rows ("skipping" one file). Renamed the component methods
+  (`startTree` / `start`) so the auto-call convention cannot collide, with
+  code comments explaining the trap. Headless-Chromium verification: exactly
+  one `treeKeydown` per keypress, selection walks row-by-row in both
+  directions. Side effect also fixed: `/files/tree` (Files page) and the
+  trash list (Trash page) had been double-loaded on every view.
+- **Browser codec limits — accepted behavior**: an EAC3 5.1 / HEVC mkv plays
+  without audio (and often without video) in Firefox, which ships no native
+  EAC3/HEVC decoders. Server streaming verified perfect (206 ranges,
+  ~600 MB/s, correct `video/x-matroska`). The user accepted the behavior for
+  now; a server-side ffmpeg transcode endpoint was considered and deferred —
+  D26's WASM player remains the long-term answer.
+- **Tests**: media parser tests 11 → 12 (+1 regression); **62/62 green**,
+  clippy clean, release build clean.
+
 ### 2.7 Branch/promotion state
 
-- `dev` = working branch (25 commits; includes dev-only `d4f4ca4`).
-- `main` = 24 commits, **21 ahead of `origin/main`** (`fac938c`), unpushed.
+- `dev` = working branch (31 commits; includes dev-only `d4f4ca4`).
+- `main` = 25 commits (tip `d819d77`, cherry-picked status docs),
+  **22 ahead of `origin/main`** (`fac938c`), unpushed; `dev` is 23 ahead of
+  `main`.
 - Promotion flow used: `git checkout main && git cherry-pick <sha>` — D6, D2,
   D7, D1 all cherry-picked cleanly (`696a07a`, `dfd05f0`, `7739726`, `e391fcb`).
 
@@ -479,22 +515,27 @@ edit this file" banner.
 
 ## 3. Currently verified state
 
-- **Tests:** 61/61 green on `dev` — 20 lib unit (incl. 11 `media.rs` parser
+- **Tests:** 62/62 green on `dev` — 21 lib unit (incl. 12 `media.rs` parser
   tests), `auth_flow` 4, `discovery` 3, `ssh_rsync` 3, `web_ui` 20,
   `webdav` 11. Includes the E1 tree-view JSON API tests (§2.6d), the
-  folder-tree upload test (§2.6e), the trashbin/rename tests (§2.6g), and the
-  thumbnail/media-metadata tests (§2.6l).
+  folder-tree upload test (§2.6e), the trashbin/rename tests (§2.6g), the
+  thumbnail/media-metadata tests (§2.6l), and the EXIF SHORT-panic regression
+  (§2.6m).
 - **Clippy:** `--all-targets -D warnings` clean.
-- **Live server (:8081, user `jgtaylor`):** spot-checked end of the D-series
-  round — capabilities `undelete=true`, OCS 412 without `OCS-APIRequest`,
+- **Live server (:8081, `data-test-20261219` — user's real file tree):**
+  iPhone-JPEG EXIF previews render all tags after the SHORT-panic fix;
+  keyboard tree navigation verified row-by-row in headless Chromium (§2.6m);
+  EAC3/HEVC mkv streams perfectly but needs browser-side EAC3/HEVC decoders
+  (accepted behavior, §2.6m). Earlier D-series round (user `jgtaylor`):
+  capabilities `undelete=true`, OCS 412 without `OCS-APIRequest`,
   DAV ranges 206/416, web-UI range 206, `If-None-Match` → 304, full trashbin
   flow (soft delete → quota retained → list → download → restore/409 →
   permanent delete → quota freed).
 - **IRL:** Dolphin mount verified; bulk-transfer + CPU analyses in
   `docs/IRL_TESTS.md` with graphs.
-- **Known deferred warnings:** 4 unused deps (`actix-files`, `dav-server`,
-  `quick-xml`, `rust-embed`) + pre-existing `ShareTemplate` never-read
-  fields. Addressed by D15 housekeeping (todo).
+- **Warnings:** none — the four unused deps (`actix-files`, `dav-server`,
+  `quick-xml`, `rust-embed`, plus `walkdir`) were removed in the A1 commit;
+  clippy `--all-targets -D warnings` is clean.
 
 ---
 
@@ -508,13 +549,13 @@ edit this file" banner.
 | V2 | Android Login Flow without spurious alert (M9) | Not yet run |
 | V3 | UNVERIFIED-items list (extendedSupport readers, Android capability-parse failure semantics, `webdav-root` consumers, `files.locking` origin, 424 semantics) | Carried; none block MVP |
 
-### 4.2 Remaining protocol hardening (11 of D1–D15)
+### 4.2 Remaining protocol hardening (9 of D1–D15)
 
 | Item | One-liner | Impact |
 | --- | --- | --- |
-| D3 | Quota exceeded → 507 (currently 403) | Low — clients treat both alike |
+| ~~D3~~ | ~~Quota exceeded → 507 (currently 403)~~ ✅ (§2.6i — Web UI uploads + editor saves enforce quota) | Done |
 | D4 | Sabre error-code alignment (PUT-on-dir 409, MKCOL-exists 405, etc.) | Low — clients don't branch |
-| D5 | `WWW-Authenticate: Basic realm` on 401s | Low — masked by Login Flow today |
+| ~~D5~~ | ~~`WWW-Authenticate: Basic realm` on 401s~~ ✅ (§2.6h — unblocks KIO/Dolphin) | Done |
 | D8 | Upload staging cleanup (72 h TTL) | Medium — orphans accumulate once chunked uploads are exercised live |
 | D9 | ETag granularity (same-second same-size rewrite collision) | Medium — known correctness limit; change counter or ctime |
 | D10 | `Depth: infinity` recursion | Low-Medium — desktop uses Depth: 1; third-party tools may need it |
@@ -535,7 +576,7 @@ path — archiving itself works) · D24 SSH/rsync spec alignment (argv parsing,
 
 ### 4.4 UI gaps (design ↔ backend, deliberately omitted during the Stitch round)
 
-- No "Shared Links" nav item / page; no trashbin page (D1 follow-up — DAV-only restore for now).
+- No "Shared Links" nav item / page; ~~no trashbin page~~ (done: §2.6g).
 - No modified-date column in the tree view (the detail pane shows Modified; a sortable column would need list-level mtimes — already in `/files/tree`).
 - Admin: no per-user re-index / purge / quota-edit / role-select controls.
 - App passwords: no revoke UI.
@@ -623,6 +664,10 @@ path — archiving itself works) · D24 SSH/rsync spec alignment (argv parsing,
   §2.6l): EXIF/ID3/MP4/EBML/RIFF/FLAC tag display on the preview page,
   cached server-side thumbnails (D26 partial), arrow-key tree navigation.
   61/61 tests, clippy clean.
+- [x] **Hotfix round** (2026-12-19, §2.6m): EXIF SHORT-tag panic that killed
+  iPhone-JPEG previews (`45c2d22`); Alpine `init` double-call that made
+  arrow-key navigation skip a row and double-load tree/trash lists
+  (`2fce801`). 62/62 tests, clippy clean.
 - [x] **D15** Housekeeping (partially done 2026-12-18): ~~remove unused deps~~
   done (`actix-files`, `dav-server`, `quick-xml`, `rust-embed`, `walkdir`);
   ~~root `README.md`~~ done; ~~create `docs/API_SPEC.md`~~ done (§2.6d —
@@ -657,6 +702,10 @@ path — archiving itself works) · D24 SSH/rsync spec alignment (argv parsing,
   - [ ] Video frame-grab thumbnails (ffmpeg-based; the test box has
     `/usr/bin/ffmpeg` 7.1.6).
   - [ ] WASM player for non-HTML5-native codecs.
+  - Live finding (2026-12-19, §2.6m): an EAC3 5.1 / HEVC mkv streams perfectly
+    but Firefox has no native EAC3/HEVC decoders — user accepted the
+    silent/no-video behavior for now; a server-side ffmpeg transcode endpoint
+    was considered and deferred.
   - [ ] `media::gather()` currently reads whole files into memory — a 1.1 GB
     mkv spikes RAM; seek-based parsing (or tail-read for MKV tags, which
     usually live at EOF) would remove the spike.
@@ -680,7 +729,7 @@ path — archiving itself works) · D24 SSH/rsync spec alignment (argv parsing,
 | Web UI | ~97% | Stitch redesign + tree view/detail/context menu/DnD upload/editor (§2.6d); trashbin management page + rename (§2.6g); shared-links page, move missing (§4.4) |
 | rsync-over-SSH | ~95% | Working + indexed on disconnect; D24 spec-alignment pending |
 | Deployment (Caddy/Authelia/Podman) | ~100% | Templates + Containerfile + compose; no known gaps |
-| Protocol hardening (D1–D15) | ~27% | D1, D2, D6, D7 done; 11 items remain, mostly low-impact |
+| Protocol hardening (D1–D15) | ~47% | D1–D3, D5–D7 done (+D15 mostly); 8 items remain, mostly low-impact |
 | Product features (D16–D25) | ~5% | Only trashbin (D1) landed; 9.5 items remain |
 | Verification plan | 0/3 | V1 unblocked and ready to run |
 
@@ -688,7 +737,7 @@ path — archiving itself works) · D24 SSH/rsync spec alignment (argv parsing,
 phase and every M-item is implemented and unit/integration-tested; the only
 thing standing between it and "MVP done" is the live desktop-client sync
 session (V1) and the Android check (V2). Including all nice-to-haves, roughly
-**75–80%** of the remaining surface is optional polish (D3–D5, D8–D15) and
+**75–80%** of the remaining surface is optional polish (D8–D15) and
 optional product features (D16–D25); none of it blocks official-client sync.
-Recommended path: run V1/V2 → push → D15/D3/D5/D8 (a week of cheap wins) →
+Recommended path: run V1/V2 → push → D8/D9 (a week of cheap wins) →
 then pick P3 features by demand.

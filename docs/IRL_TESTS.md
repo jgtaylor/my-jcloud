@@ -461,5 +461,19 @@ Sign in (SSO headers, `/login`, or bootstrap), then open `/files`.
   that Download still saves the original. Formats outside native browser
   support should fall back to the download-instead message (WASM player is
   D26, future).
+- [ ] **Media metadata + server thumbnails (E1.4/D26)** — opening a media
+  file shows a Details box with extracted metadata (EXIF for images; tags +
+  codec info for video/audio) and a thumbnail (images/audio). Row thumbnails
+  come from the cached `/files/thumb` endpoint and fall back to the inline
+  download URL for undecodable formats (e.g. SVG). Regression: iPhone-style
+  JPEGs (EXIF SHORT tags, little-endian TIFF) must show metadata without a
+  connection reset (§2.6m). EAC3/HEVC containers may play silently in
+  Firefox — accepted; verify the server still streams (206 ranges).
+- [ ] **Keyboard tree navigation (E1.4)** — after clicking any row,
+  ArrowUp/Down move the selection **exactly one row** per press (regression:
+  an Alpine `init` double-call once made it skip a row, §2.6m); ArrowRight
+  expands a collapsed folder and selects its first child; ArrowLeft jumps to
+  the parent row; Home/End go first/last; Enter opens like a click. Typing
+  in the filter box must keep the arrow keys for the input.
 - [ ] **Dark mode** — all new elements (tree rows, detail pane, menu,
   dialogs, toasts, media viewer) render correctly in the dark theme.
