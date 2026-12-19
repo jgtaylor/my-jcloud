@@ -276,7 +276,7 @@
                 </button>
             </template>
             <template x-if="menu.target">
-                <button type="button" role="menuitem" x-show="!menu.target.is_dir" @click="menuShare()" class="flex items-center gap-gutter-sm px-gutter-md py-gutter-sm text-left font-label text-label-lg text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low transition-colors duration-[100ms] ease-state-change">
+                <button type="button" role="menuitem" @click="menuShare()" class="flex items-center gap-gutter-sm px-gutter-md py-gutter-sm text-left font-label text-label-lg text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low transition-colors duration-[100ms] ease-state-change">
                     <span class="material-symbols-outlined text-[18px]" aria-hidden="true">share</span>Share…
                 </button>
             </template>

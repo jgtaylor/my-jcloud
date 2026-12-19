@@ -604,11 +604,57 @@ batch, plus live :8081 spot-checks and a podman build at the end.
   body fragments, `avif-native` if AVIF thumbnails are ever wanted, authelia
   config typo, V1/V2 live-client verification runs, push of `main`.
 
+### 2.6p Directory sharing: browsable folder shares + folder zip (2026-12-19)
+
+`create_share` already accepted directory paths; the public page, children,
+and downloads now do too. The filesystem is the source of truth for whether a
+share points at a folder (fs metadata of the share root — no `is_dir` column,
+no stale-index divergence).
+
+- **Folder landing page (`share_folder.html`):** server-rendered first level
+  (folders-first, case-insensitive), one "Download Folder (ZIP)" button.
+  Protected folders show a password form that POSTs to `/s/{token}`; a
+  successful unlock sets an HttpOnly `mj_share_<token>` cookie (percent-encoded
+  plaintext, `Path=/s/<token>`) so every later child request stays unlocked
+  without repeating the password in URLs. `GET ?password=` unlocks too and
+  sets the same cookie. The shared `<head>` was extracted into
+  `share_head.html`; `share_entries.html` serves as both the standalone
+  `/children` fragment and the folder page's include.
+- **`GET /s/{token}/children?dir=<rel>`:** one directory level as a fragment,
+  jail-contained via `storage::resolve_within` (empty `dir` = the share root,
+  escapes rejected). Subfolders lazy-load on first open — a plain-JS
+  capture-phase `toggle` listener (toggle doesn't bubble) + `fetch`; no htmx
+  needed. Locked shares answer with a message fragment, not a bare 403.
+- **`GET /s/{token}/download?path=<rel>`:** folder shares stream one child
+  file (jail-contained; 400 when the path is a folder; 302 → the listing when
+  no `path` is given); file shares ignore `path`. Download counter bumps per
+  child download.
+- **`GET /s/{token}/download.zip`:** the whole tree as a streaming STORE-only
+  zip — `spawn_blocking` walker + bounded mpsc (backpressure keeps memory flat
+  on huge folders) bridged into actix's streaming body via a small
+  `ChannelStream`. Files >4 GiB / folders >65 535 entries get zip64 records;
+  version-made-by 0x0314 + unix external attrs; DOS timestamps from mtime;
+  symlinks skipped; sorted names; an empty folder yields a valid empty
+  archive. Direct deps `crc32fast` + `futures-core` (both already in the
+  lockfile — zero added compilation). Non-ASCII folder names survive via the
+  RFC 5987 `filename*` form.
+- **UI fixes:** the Share… context-menu entry is no longer gated on
+  `!menu.target.is_dir` (folders were always shareable via the dialog; only
+  the button was hidden); `tree_json` now counts shares on directory rows
+  (the `if is_dir { 0 }` gate dropped) so a shared folder shows its link icon.
+- **Tests:** new `share_directory_tree` (landing listing, `/children`
+  fragments, `?path=` child download + traversal clamp, 302 redirect, zip
+  headers + tree names, tree share_count=1 for the folder row, password
+  cookie unlock via query + POST + wrong-password re-show, locked children
+  message, expiry 410 on download and zip). Suite now 63/63.
+
 ### 2.7 Branch/promotion state
 
-- `dev` = working branch (40 commits; includes dev-only `d4f4ca4`; the
-  optimization sweep §2.6o added six: `fa347ad` build, `14a6c19` db,
-  `bd17912` auth, `130a0ba` webdav, `0b05b2b` candidates doc, `f496474` web).
+- `dev` = working branch (43 commits; includes dev-only `d4f4ca4`; the
+  optimization sweep §2.6o added eight: `fa347ad` build, `14a6c19` db,
+  `bd17912` auth, `130a0ba` webdav, `0b05b2b` candidates doc, `f496474` web,
+  `f7a9c66` deploy, `fbd7040` docs; directory sharing §2.6p adds one more
+  (this commit, `web: directory shares …`).
 - `main` = 25 commits (tip `d819d77`, cherry-picked status docs),
   **22 ahead of `origin/main`** (`fac938c`), unpushed; `dev` is 15 ahead of
   `main` (cherry-picks mean content parity despite SHA divergence).
@@ -619,13 +665,14 @@ batch, plus live :8081 spot-checks and a podman build at the end.
 
 ## 3. Currently verified state
 
-- **Tests:** 62/62 green on `dev` — 21 lib unit (12 in the `jcloud-media`
+- **Tests:** 63/63 green on `dev` — 21 lib unit (12 in the `jcloud-media`
   crate + 9 in the app lib; see §2.6n), `auth_flow` 4, `discovery` 3,
-  `ssh_rsync` 3, `web_ui` 20, `webdav` 11. Includes the E1 tree-view JSON API
+  `ssh_rsync` 3, `web_ui` 21, `webdav` 11. Includes the E1 tree-view JSON API
   tests (§2.6d), the folder-tree upload test (§2.6e), the trashbin/rename
   tests (§2.6g), the thumbnail/media-metadata tests (§2.6l), the EXIF
-  SHORT-panic regression (§2.6m), and the §2.6o sweep adaptations (partitioned
-  thumb cache, lazy `/files/details` fragment, streaming uploads).
+  SHORT-panic regression (§2.6m), the directory-share test (§2.6p), and the
+  §2.6o sweep adaptations (partitioned thumb cache, lazy `/files/details`
+  fragment, streaming uploads).
 - **Clippy:** `--all-targets -D warnings` clean.
 - **Live server (:8081, `data-test-20261219` — user's real file tree):**
   iPhone-JPEG EXIF previews render all tags after the SHORT-panic fix;

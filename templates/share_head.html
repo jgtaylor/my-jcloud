@@ -1,0 +1,117 @@
+    <!-- Fonts: Wix Madefor Display (headlines), Instrument Sans (UI), Spline Sans Mono (numerals), Material Symbols (icons) -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600;700&amp;family=Spline+Sans+Mono:wght@400;500&amp;family=Wix+Madefor+Display:wght@600;700&amp;display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+
+    <!-- Tailwind CSS v4 browser build + my-jcloud design tokens -->
+    <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
+    <style type="text/tailwindcss">
+        @custom-variant dark (&:where(.dark, .dark *));
+        @theme {
+            /* Light mode palette */
+            --color-light-primary: #3525CD;
+            --color-light-on-primary: #FFFFFF;
+            --color-light-secondary-container: #E2DFFF;
+            --color-light-on-secondary-container: #1D00A5;
+            --color-light-tertiary: #7E3000;
+            --color-light-tertiary-container: #FFDBCC;
+            --color-light-on-tertiary-container: #571F00;
+            --color-light-error: #BA1A1A;
+            --color-light-on-error: #FFFFFF;
+            --color-light-error-container: #FFDAD6;
+            --color-light-on-error-container: #93000A;
+            --color-light-surface: #FCF8FF;
+            --color-light-surface-container-low: #F5F2FF;
+            --color-light-surface-container-lowest: #FFFFFF;
+            --color-light-on-surface: #1B1B24;
+            --color-light-on-surface-variant: #464555;
+            --color-light-outline-variant: #C7C4D8;
+
+            /* Dark mode palette */
+            --color-dark-primary: #C3C0FF;
+            --color-dark-on-primary: #1D00A5;
+            --color-dark-secondary-container: #413F82;
+            --color-dark-on-secondary-container: #C3C0FF;
+            --color-dark-tertiary: #FFB695;
+            --color-dark-tertiary-container: #7B2F00;
+            --color-dark-on-tertiary-container: #FFDBCC;
+            --color-dark-error: #FFB4AB;
+            --color-dark-on-error: #690005;
+            --color-dark-error-container: #930005;
+            --color-dark-on-error-container: #FFDAD6;
+            --color-dark-surface: #13121B;
+            --color-dark-surface-container-low: #1B1B24;
+            --color-dark-surface-container-lowest: #0E0D16;
+            --color-dark-on-surface: #E4E1EE;
+            --color-dark-on-surface-variant: #C7C4D8;
+
+            /* Corner radii: crisp and utilitarian */
+            --radius-sm: 6px;
+            --radius: 8px;
+            --radius-md: 12px;
+            --radius-lg: 16px;
+
+            /* 4px base grid */
+            --spacing-gutter-xs: 4px;
+            --spacing-gutter-sm: 8px;
+            --spacing-gutter-md: 12px;
+            --spacing-gutter-lg: 16px;
+            --spacing-gutter-xl: 24px;
+
+            /* Typography */
+            --font-title: "Instrument Sans", sans-serif;
+            --font-body: "Instrument Sans", sans-serif;
+            --font-label: "Instrument Sans", sans-serif;
+            --font-mono: "Spline Sans Mono", monospace;
+
+            --text-title-md: 16px;
+            --text-title-md--line-height: 24px;
+            --text-title-md--font-weight: 600;
+            --text-body-md: 14px;
+            --text-body-md--line-height: 20px;
+            --text-body-sm: 13px;
+            --text-body-sm--line-height: 18px;
+            --text-label-lg: 14px;
+            --text-label-lg--line-height: 20px;
+            --text-label-lg--font-weight: 500;
+            --text-label-md: 12px;
+            --text-label-md--line-height: 16px;
+            --text-label-md--font-weight: 500;
+            --text-mono-sm: 12px;
+            --text-mono-sm--line-height: 18px;
+        }
+    </style>
+    <style>
+        .material-symbols-outlined, .material-symbols-rounded, .material-symbols-sharp, .material-icons {
+            display: inline-block;
+            width: 1em;
+            height: 1em;
+            line-height: 1 !important;
+            box-sizing: content-box;
+            overflow: hidden;
+            white-space: nowrap;
+            direction: ltr;
+            vertical-align: middle;
+        }
+        [hidden] { display: none !important; }
+        @media (prefers-reduced-motion: reduce) {
+            *, *::before, *::after { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; }
+        }
+        /* Shared-folder listings: collapsible subfolders (plain <details>,
+           lazy-loaded by the page script — no framework required). */
+        details > summary { list-style: none; }
+        details > summary::-webkit-details-marker { display: none; }
+        details[open] > summary .chevron { transform: rotate(90deg); }
+    </style>
+
+    <!-- Apply the saved theme before first paint -->
+    <script>
+        (function () {
+            try {
+                if (localStorage.getItem('my-jcloud-theme') === 'dark') {
+                    document.documentElement.classList.add('dark');
+                }
+            } catch (e) {}
+        })();
+    </script>

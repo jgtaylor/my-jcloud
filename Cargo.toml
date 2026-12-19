@@ -65,6 +65,12 @@ tokio = { version = "1.54.2", features = [
 ] }
 tokio-util = "0.7"
 futures-util = "0.3"
+# Zip folder downloads (share `download.zip`): `futures-core` supplies the
+# `Stream` trait for the mpsc-backed streaming body actix consumes; both
+# crates were already compiled in the tree (flate2 pulls crc32fast, tokio
+# pulls futures-core), so neither adds build time.
+futures-core = "0.3"
+crc32fast = "1.4"
 
 # WebDAV
 mime_guess = "2.0"

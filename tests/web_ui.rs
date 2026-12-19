@@ -136,8 +136,10 @@ async fn spawn_server(data_dir: PathBuf) -> TestServer {
             .service(web::resource("/files/meta").route(web::get().to(ui::files::meta_json)))
             .service(web::resource("/files/edit").route(web::get().to(ui::files::edit_form)).route(web::post().to(ui::files::edit_save)))
             .service(web::resource("/files/share-delete").route(web::post().to(ui::files::delete_share)))
-            .service(web::resource("/s/{token}").route(web::get().to(ui::share::show)))
+            .service(web::resource("/s/{token}").route(web::get().to(ui::share::show)).route(web::post().to(ui::share::show)))
+            .service(web::resource("/s/{token}/children").route(web::get().to(ui::share::children)))
             .service(web::resource("/s/{token}/download").route(web::get().to(ui::share::download)).route(web::post().to(ui::share::download)))
+            .service(web::resource("/s/{token}/download.zip").route(web::get().to(ui::share::download_zip)))
             .service(web::resource("/settings").route(web::get().to(ui::settings::show)))
             .service(web::resource("/settings/app-password").route(web::post().to(ui::settings::create_app_password)))
             .service(web::resource("/settings/password").route(web::post().to(ui::settings::change_password)))
@@ -810,6 +812,362 @@ async fn share_json_create_and_revoke() {
     )
     .await;
     assert_eq!(status, 404, "revoking twice");
+
+    server._handle.abort();
+    std::fs::remove_dir_all(&data_dir).ok();
+}
+
+/// Directory share: server-rendered top-level listing, lazy `/children`
+/// fragments, `?path=` child downloads (jail-contained), the streaming
+/// folder zip, cookie-based password unlocks, and the tree's share count
+/// for the folder row.
+#[actix_web::test]
+async fn share_directory_tree() {
+    let data_dir = temp_data_dir("share-dir");
+    let server = spawn_server(data_dir.clone()).await;
+    let owner_h = headers("dirowner", "dirowner@example.com");
+
+    // Reports/ with a nested file tree.
+    let (status, _) = http(
+        server.addr,
+        "POST",
+        "/files/mkdir",
+        &owner_h,
+        &form_body(&[("dir", ""), ("name", "Reports")]),
+    )
+    .await;
+    assert_eq!(status, 200, "mkdir Reports");
+    let (status, _) = http(
+        server.addr,
+        "POST",
+        "/files/mkdir",
+        &owner_h,
+        &form_body(&[("dir", "Reports"), ("name", "Sub")]),
+    )
+    .await;
+    assert_eq!(status, 200, "mkdir Reports/Sub");
+
+    let upload = |dir: &'static str, name: &'static str, content: &'static str| {
+        async move {
+            let (ctype, body) =
+                multipart(dir, &[( "file", Some(name), content.as_bytes().to_vec())]);
+            let hdrs = vec![
+                ("Remote-User".to_string(), "dirowner".to_string()),
+                ("Content-Type".to_string(), ctype),
+            ];
+            http(server.addr, "POST", "/files/upload", &hdrs, &body).await
+        }
+    };
+    let (status, _) = upload("Reports", "quarter.txt", "Q3 numbers look good").await;
+    assert_eq!(status, 200, "upload quarter.txt");
+    let (status, _) = upload("Reports/Sub", "deep.txt", "deep payload").await;
+    assert_eq!(status, 200, "upload deep.txt");
+
+    /// Create a share through the JSON endpoint and return its token.
+    async fn create_share(
+        addr: SocketAddr,
+        file: &str,
+        password: &str,
+        expires: &str,
+    ) -> String {
+        let mut h = headers("dirowner", "dirowner@example.com");
+        h.push(("Accept".to_string(), "application/json".to_string()));
+        let mut pairs: Vec<(&str, &str)> = vec![("file", file)];
+        if !password.is_empty() {
+            pairs.push(("password", password));
+        }
+        if !expires.is_empty() {
+            pairs.push(("expires", expires));
+        }
+        let (status, body) =
+            http(addr, "POST", "/files/share", &h, &urlencoded_body(&pairs)).await;
+        assert_eq!(status, 200, "share created");
+        let json: serde_json::Value = serde_json::from_slice(&body).expect("share json");
+        json["token"].as_str().unwrap_or_default().to_string()
+    }
+
+    let token = create_share(server.addr, "Reports", "", "").await;
+    assert!(!token.is_empty(), "folder share token");
+
+    // Landing page: server-rendered top-level listing, zip button, lazy hooks.
+    let (status, body) = http(
+        server.addr,
+        "GET",
+        &format!("/s/{token}"),
+        &[] as &[(&str, &str)],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200, "folder share landing");
+    let html = String::from_utf8_lossy(&body).to_string();
+    assert!(html.contains("Shared folder"), "folder title");
+    assert!(html.contains(">Sub<"), "top-level folder listed");
+    assert!(html.contains("quarter.txt"), "top-level file listed");
+    assert!(html.contains("data-kids"), "subfolder lazy-load hook");
+    assert!(html.contains("download.zip"), "zip download button");
+    assert!(!html.contains("deep.txt"), "children load lazily");
+
+    // /children fragments list one level; no full page in the markup.
+    let (status, body) = http(
+        server.addr,
+        "GET",
+        &format!("/s/{token}/children?dir="),
+        &[] as &[(&str, &str)],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200, "children of share root");
+    let frag = String::from_utf8_lossy(&body).to_string();
+    assert!(frag.contains("quarter.txt"), "root children list files");
+    assert!(frag.contains("data-kids"), "root children list folders");
+    assert!(!frag.contains("<html"), "fragment is markup only");
+
+    let (status, body) = http(
+        server.addr,
+        "GET",
+        &format!("/s/{token}/children?dir=Sub"),
+        &[] as &[(&str, &str)],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200, "children of Sub");
+    assert!(
+        String::from_utf8_lossy(&body).contains("deep.txt"),
+        "nested file listed"
+    );
+
+    // Individual child download; jail traversal is rejected.
+    let (status, body) = http(
+        server.addr,
+        "GET",
+        &format!("/s/{token}/download?path=Sub%2Fdeep.txt"),
+        &[] as &[(&str, &str)],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200, "child download");
+    assert_eq!(body, b"deep payload");
+
+    let (status, _) = http(
+        server.addr,
+        "GET",
+        &format!("/s/{token}/download?path=..%2F..%2F.."),
+        &[] as &[(&str, &str)],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 404, "traversal clamped to the share");
+
+    // Folder root without ?path redirects to the listing.
+    let raw = http_raw(
+        server.addr,
+        "GET",
+        &format!("/s/{token}/download"),
+        &[] as &[(&str, &str)],
+        b"",
+    )
+    .await;
+    assert!(
+        raw.starts_with("HTTP/1.1 302"),
+        "folder root download redirects"
+    );
+    assert_eq!(
+        location(&raw).map(|l| l.trim().to_string()),
+        Some(format!("/s/{token}"))
+    );
+
+    // The folder zip streams the whole tree.
+    let raw = http_raw_bytes(
+        server.addr,
+        "GET",
+        &format!("/s/{token}/download.zip"),
+        &[] as &[(&str, &str)],
+        b"",
+    )
+    .await;
+    assert!(
+        String::from_utf8_lossy(&raw).to_ascii_lowercase().contains("content-disposition"),
+        "zip disposition"
+    );
+    let sep = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .map(|i| i + 4)
+        .unwrap_or(raw.len());
+    let zip = &raw[sep..];
+    assert!(zip.windows(4).any(|w| w == b"PK\x03\x04"), "zip local file header");
+    assert!(
+        zip.windows(4).any(|w| w == b"PK\x05\x06"),
+        "zip end-of-central-directory"
+    );
+    let text = String::from_utf8_lossy(zip);
+    assert!(text.contains("quarter.txt"), "zip contains the top-level file");
+    assert!(
+        text.contains("Sub/deep.txt"),
+        "zip contains the nested file"
+    );
+
+    // The owner's tree counts the folder share on the folder row.
+    let (status, body) = http(server.addr, "GET", "/files/tree?dir=", &owner_h, b"").await;
+    assert_eq!(status, 200, "tree");
+    let tree: serde_json::Value = serde_json::from_slice(&body).expect("tree json");
+    let entries = tree["entries"].as_array().expect("entries array");
+    let reports = entries
+        .iter()
+        .find(|e| e["name"] == "Reports")
+        .expect("Reports entry");
+    assert_eq!(
+        reports["share_count"],
+        serde_json::json!(1),
+        "folder share counted"
+    );
+
+    // Password-protected folder share: locked landing, gated children and
+    // downloads, cookie-based unlock.
+    let locked = create_share(server.addr, "Reports", "s3cret", "").await;
+    let (status, body) = http(
+        server.addr,
+        "GET",
+        &format!("/s/{locked}"),
+        &[] as &[(&str, &str)],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200, "locked folder landing");
+    let html = String::from_utf8_lossy(&body).to_string();
+    assert!(html.contains("Access Password"), "password form shown");
+    assert!(!html.contains("quarter.txt"), "contents hidden while locked");
+
+    let (status, body) = http(
+        server.addr,
+        "GET",
+        &format!("/s/{locked}/children?dir="),
+        &[] as &[(&str, &str)],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200, "locked children answer with a message");
+    assert!(
+        String::from_utf8_lossy(&body).contains("password protected"),
+        "locked children message"
+    );
+
+    let (status, _) = http(
+        server.addr,
+        "GET",
+        &format!("/s/{locked}/download?path=quarter.txt"),
+        &[] as &[(&str, &str)],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 403, "locked download");
+    let (status, _) = http(
+        server.addr,
+        "GET",
+        &format!("/s/{locked}/download.zip"),
+        &[] as &[(&str, &str)],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 403, "locked zip");
+
+    // Query unlock renders the listing and sets the unlock cookie.
+    let raw = http_raw(
+        server.addr,
+        "GET",
+        &format!("/s/{locked}?password=s3cret"),
+        &[] as &[(&str, &str)],
+        b"",
+    )
+    .await;
+    assert!(raw.starts_with("HTTP/1.1 200"), "query unlock renders");
+    assert!(raw.contains("quarter.txt"), "query unlock lists contents");
+    let cookie = set_cookie(&raw).expect("unlock cookie on query unlock");
+    assert!(
+        cookie.starts_with(&format!("mj_share_{locked}=")),
+        "cookie name scoped to the share"
+    );
+
+    // The cookie alone unlocks later requests — no password in any URL.
+    let cookie_pair = cookie.split(';').next().unwrap_or_default();
+    let (status, body) = http(
+        server.addr,
+        "GET",
+        &format!("/s/{locked}/children?dir="),
+        &[("Cookie", cookie_pair)],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200, "cookie unlocks children");
+    assert!(String::from_utf8_lossy(&body).contains("quarter.txt"));
+    let (status, body) = http(
+        server.addr,
+        "GET",
+        &format!("/s/{locked}/download?path=quarter.txt"),
+        &[("Cookie", cookie_pair)],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200, "cookie unlocks download");
+    assert_eq!(body, b"Q3 numbers look good");
+
+    // The unlock form POSTs back to /s/{token} and sets the cookie too; a
+    // wrong password re-shows the form.
+    let raw = http_raw(
+        server.addr,
+        "POST",
+        &format!("/s/{locked}"),
+        &owner_h,
+        &form_body(&[("password", "s3cret")]),
+    )
+    .await;
+    assert!(raw.starts_with("HTTP/1.1 200"), "POST unlock renders");
+    assert!(raw.contains("quarter.txt"));
+    assert!(
+        raw.contains(&format!("mj_share_{locked}=")),
+        "POST unlock sets the cookie"
+    );
+    let (status, body) = http(
+        server.addr,
+        "POST",
+        &format!("/s/{locked}"),
+        &owner_h,
+        &form_body(&[("password", "nope")]),
+    )
+    .await;
+    assert_eq!(status, 200, "wrong password re-shows the form");
+    assert!(String::from_utf8_lossy(&body).contains("Access Password"));
+
+    // Expiry: an expired folder share is gone everywhere.
+    let expired = create_share(server.addr, "Reports", "", "2000-01-01").await;
+    let (status, body) = http(
+        server.addr,
+        "GET",
+        &format!("/s/{expired}"),
+        &[] as &[(&str, &str)],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200, "expired page renders");
+    assert!(String::from_utf8_lossy(&body).contains("expired"));
+    let (status, _) = http(
+        server.addr,
+        "GET",
+        &format!("/s/{expired}/download"),
+        &[] as &[(&str, &str)],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 410, "expired download is gone");
+    let (status, _) = http(
+        server.addr,
+        "GET",
+        &format!("/s/{expired}/download.zip"),
+        &[] as &[(&str, &str)],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 410, "expired zip is gone");
 
     server._handle.abort();
     std::fs::remove_dir_all(&data_dir).ok();

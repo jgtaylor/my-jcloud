@@ -226,11 +226,21 @@ seeking working.
 
 ## 3. Public shares (`/s/*`)
 
+Shares created via `POST /files/share` may point at a file or a folder. The
+filesystem is the source of truth: a share that resolves to a directory
+renders the folder listing; otherwise the single-file card is shown.
+
 | Endpoint | Purpose |
 | --- | --- |
-| `GET /s/{token}` | Share landing page (password form when protected; expiry/download-count shown). |
-| `GET/POST /s/{token}` | Password gate: supply the password as `?password=` (GET) or a urlencoded `password=` form field (POST); on success the share may be downloaded. |
-| `GET /s/{token}/download` | Stream the file (ranges supported); 403 password required, 404 expired/missing. |
+| `GET /s/{token}` | Share landing page. File shares: password form when protected, download button otherwise (expiry/download-count shown). Folder shares: unlocked — server-rendered top-level listing, one "Download Folder (ZIP)" button; protected — password form. |
+| `POST /s/{token}` | Folder-share unlock: urlencoded `password=` form field. On success the listing renders and an HttpOnly `mj_share_<token>` cookie is set (scoped to `Path=/s/<token>`) so later child requests stay unlocked. Wrong password re-shows the form. |
+| `GET /s/{token}?password=<pw>` | File/folder unlock via query; sets the same unlock cookie when the share is protected. |
+| `GET /s/{token}/children?dir=<rel>` | One directory level of a folder share as an HTML fragment (folder page lazy-loads each subfolder into it). Empty `dir` = the share root. Jail-contained; 400 when `dir` is not a directory. |
+| `GET/POST /s/{token}/download` | File shares stream their single file (ranges supported; 403 password required). Folder shares stream the file at `?path=<rel-within-the-share>` (jail-contained, 400 when the path is a folder); without `path` the browser is redirected (302) to the listing. Password: `?password=`, POST body, or the unlock cookie. |
+| `GET /s/{token}/download.zip` | Folder shares only: the whole tree as a STORE-only zip, streamed (zip64 when needed, symlinks skipped). 400 for file shares; 403/410 as above. |
+
+A download (root file, child file, or folder zip) increments the share's
+`download_count`. Expired shares are `410 Gone` everywhere.
 
 ## 4. WebDAV, OCS, discovery, Login Flow
 

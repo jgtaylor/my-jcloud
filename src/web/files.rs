@@ -923,7 +923,8 @@ struct TreeEntryJson {
 /// `GET /files/tree?dir=<rel>` — one directory level as JSON for the
 /// client-side tree view. Folders first, then case-insensitive name order
 /// (the order the server-rendered browser used). `share_count` counts the
-/// public link shares pointing at each file; directories always report 0.
+/// public link shares pointing at each entry — folders included, so a shared
+/// folder shows its link icon like a shared file.
 pub async fn tree_json(
     req: HttpRequest,
     pool: web::Data<sqlx::SqlitePool>,
@@ -1006,15 +1007,13 @@ pub async fn tree_json(
             } else {
                 format!("{rel}/{name}")
             };
-            let share_count = if is_dir {
-                0
-            } else {
-                file_id_of
-                    .get(&child_rel)
-                    .and_then(|fid| share_counts.get(fid))
-                    .copied()
-                    .unwrap_or(0)
-            };
+            // Shares point at a file_id, and directories are indexed too —
+            // a shared folder must show its link icon like a shared file.
+            let share_count = file_id_of
+                .get(&child_rel)
+                .and_then(|fid| share_counts.get(fid))
+                .copied()
+                .unwrap_or(0);
             let media_kind = if is_dir {
                 String::new()
             } else {
