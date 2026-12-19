@@ -804,6 +804,36 @@ a blanket Web UI endorsement ("looking and performing fantastic").
   A/B showed the retention is glibc arena behavior, not a leak. The user
   accepted the ~580 MB footprint as-is; no jemalloc/decode-cap work.
 
+### 2.6u Nextcloud desktop-client V1 attempt — connection-check fixes (2026-12-19)
+
+The user finally ran the Nextcloud desktop client (mirall build 43512)
+against :8081. Login Flow v2 worked end-to-end (`POST /index.php/login/v2`
+→ browser approval → poll → app password; OCS user + capabilities +
+PROPFIND all 200/207), but the wizard's connection check failed:
+
+- `HEAD /remote.php/dav/files/j2/` → **404** — `serve()` answered 404
+  "is a directory (use PROPFIND)" for HEAD on a collection. The client's
+  `EntityExistsJob` reads 404 as "root missing" and falls back to MKCOL.
+- `MKCOL /remote.php/dav/files/j2/` → **403** — `mkcol()` answered
+  Forbidden for an existing target; the client treated that as fatal
+  (`ContentAccessDenied`, wizard aborts).
+
+Fixes (`src/webdav/handlers.rs`, `src/error.rs`):
+
+- **HEAD on a collection answers 200** with no body (real-Nextcloud
+  behaviour); GET on a collection stays 404.
+- **MKCOL on an existing resource answers 405 Method Not Allowed** (new
+  `AppError::MethodNotAllowed` variant) — the Sabre convention, completing
+  the MKCOL-exists half of D4.
+- New test `head_on_collection_200_and_mkcol_exists_405` (root HEAD 200 +
+  empty body, root MKCOL 405, subfolder 201/200/405, GET-on-collection
+  still 404). Suite 70/70. Live: HEAD root 200, MKCOL root 405, PROPFIND
+  207, HEAD on files still 200.
+- Not a defect (noted): the client's avatar fetch
+  (`/remote.php/dav/avatars/j2/80.png`) 404s — no avatar support; the
+  client proceeds regardless. A placeholder-avatar endpoint is optional
+  polish.
+
 ### 2.7 Branch/promotion state
 
 - `dev` = working branch (49 commits; includes dev-only `d4f4ca4`; the
@@ -825,14 +855,15 @@ a blanket Web UI endorsement ("looking and performing fantastic").
 
 ## 3. Currently verified state
 
-- **Tests:** 69/69 green on `dev` — 21 lib unit (12 in the `jcloud-media`
+- **Tests:** 70/70 green on `dev` — 21 lib unit (12 in the `jcloud-media`
   crate + 9 in the app lib; see §2.6n), `auth_flow` 4, `discovery` 3,
-  `ssh_rsync` 3, `web_ui` 27, `webdav` 11. Includes the E1 tree-view JSON API
+  `ssh_rsync` 3, `web_ui` 27, `webdav` 12. Includes the E1 tree-view JSON API
   tests (§2.6d), the folder-tree upload test (§2.6e), the trashbin/rename
   tests (§2.6g), the thumbnail/media-metadata tests (§2.6l), the EXIF
   SHORT-panic regression (§2.6m), the directory-share and share-listing
   tests (§2.6p/§2.6q), the share-preserving rebuild regression (§2.6r), the
-  upload-hardening tests (§2.6s), and the §2.6o sweep adaptations
+  upload-hardening tests (§2.6s), the desktop-client connection-check
+  regression (§2.6u), and the §2.6o sweep adaptations
   (partitioned thumb cache, lazy `/files/details` fragment, streaming
   uploads).
 - **Clippy:** `--all-targets -D warnings` clean.
@@ -879,7 +910,7 @@ a blanket Web UI endorsement ("looking and performing fantastic").
 | Item | One-liner | Impact |
 | --- | --- | --- |
 | ~~D3~~ | ~~Quota exceeded → 507 (currently 403)~~ ✅ (§2.6i — Web UI uploads + editor saves enforce quota) | Done |
-| D4 | Sabre error-code alignment (PUT-on-dir 409, MKCOL-exists 405, etc.) | Low — clients don't branch |
+| D4 | Sabre error-code alignment (~~MKCOL-exists 405~~ ✅ §2.6u; PUT-on-dir 409, MKCOL-parent-missing 409, MOVE/COPY dest-parent 409/415 remain) | Low — clients don't branch |
 | ~~D5~~ | ~~`WWW-Authenticate: Basic realm` on 401s~~ ✅ (§2.6h — unblocks KIO/Dolphin) | Done |
 | ~~D8~~ | ~~Upload staging cleanup (72 h TTL)~~ ✅ (§2.6s — 6 h lazy sweep + abort cleanup + staging-dir prune; live-verified zero-debris across a 504-chunk drop) | Done |
 | D9 | ETag granularity (same-second same-size rewrite collision) | Medium — known correctness limit; change counter or ctime |
@@ -970,8 +1001,10 @@ path — archiving itself works) · D24 SSH/rsync spec alignment (argv parsing,
 
 ### P0 — declare MVP done (blocking)
 - [ ] **V1** Run the live desktop-client sync session against :8081 (verification plan item 1).
-  (2026-12-19: WebDAV mount + app-password auth live-verified, §2.6t — the
-  auth path is proven; the sync session itself is still unrun.)
+  (2026-12-19: WebDAV mount + app-password auth live-verified, §2.6t; the
+  client's Login Flow v2 works and the connection-check blockers —
+  HEAD-on-collection 404, MKCOL-exists 403 — are fixed, §2.6u. Awaiting a
+  successful retry.)
 - [ ] **V2** Confirm Android completes Login Flow without the spurious alert.
 - [ ] After V1/V2: `git push origin main` (and `dev`) — 21+ commits staged.
 
@@ -1065,7 +1098,7 @@ path — archiving itself works) · D24 SSH/rsync spec alignment (argv parsing,
 | Deployment (Caddy/Authelia/Podman) | ~100% | Templates + Containerfile + compose; no known gaps |
 | Protocol hardening (D1–D15) | ~53% | D1–D3, D5–D8 done (+D15 mostly); 7 items remain, mostly low-impact |
 | Product features (D16–D25) | ~7% | Trashbin (D1) + upload staging (D8) landed; 8 items remain |
-| Verification plan | 0/3 | V1 unblocked — WebDAV auth path live-verified 2026-12-19 (§2.6t); sync session itself still unrun |
+| Verification plan | 0/3 | V1 unblocked — client login flow works, connection-check blockers fixed (§2.6u); awaiting a successful sync-session retry |
 
 **Bottom line:** the app is functionally complete as an MVP — every roadmap
 phase and every M-item is implemented and unit/integration-tested, and the

@@ -225,6 +225,17 @@ pub(crate) async fn serve(
     let meta = std::fs::metadata(abs)
         .map_err(|_| AppError::NotFound(abs.display().to_string()))?;
     if meta.is_dir() {
+        // HEAD on a collection answers 200 with no body — the Nextcloud
+        // desktop client's connection check HEADs the user root and reads
+        // 404 as "root missing", then fails on the follow-up MKCOL. Real
+        // Nextcloud returns 200 here; GET on a collection stays 404.
+        if head_only {
+            let mut response = HttpResponse::Ok();
+            response
+                .insert_header(("Content-Length", 0))
+                .insert_header(("Accept-Ranges", "bytes"));
+            return Ok(response.finish());
+        }
         return Err(AppError::NotFound(format!(
             "{} is a directory (use PROPFIND)",
             abs.display()
@@ -764,8 +775,11 @@ async fn mkcol(
     tree: DavTree,
 ) -> Result<HttpResponse, AppError> {
     if abs.exists() {
-        return Err(AppError::Forbidden(format!(
-            "{} already exists",
+        // Sabre convention (D4, partial): MKCOL on an existing resource is
+        // 405 Method Not Allowed — not 403, which the Nextcloud desktop
+        // client's connection fallback treated as fatal.
+        return Err(AppError::MethodNotAllowed(format!(
+            "{} already exists (MKCOL)",
             abs.display()
         )));
     }

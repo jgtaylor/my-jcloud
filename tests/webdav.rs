@@ -1864,3 +1864,83 @@ async fn trashbin_soft_delete_and_restore() {
     server._handle.abort();
     std::fs::remove_dir_all(&data_dir).ok();
 }
+
+/// The Nextcloud desktop client's connection check HEADs the user root and,
+/// on 404, falls back to MKCOL'ing it — and treats a 403 from that MKCOL as
+/// fatal. HEAD on a collection must answer 200 (real-Nextcloud behaviour) so
+/// the client sees the root as present, and MKCOL on an existing path must
+/// answer 405 (Sabre convention, D4 partial).
+#[actix_web::test]
+async fn head_on_collection_200_and_mkcol_exists_405() {
+    let data_dir = temp_data_dir("head-collection");
+    let server = spawn_server(data_dir.clone()).await;
+    let (username, password, _user_id) = seed_user(&server, "headroot").await;
+    let auth = basic(&username, &password);
+    let auth_slice: [(String, String); 1] = [(auth.0.clone(), auth.1.clone())];
+
+    // The user root exists from the start: HEAD on it answers 200, no body.
+    let (status, body) = http(
+        server.addr,
+        "HEAD",
+        "/remote.php/dav/files/headroot/",
+        &auth_slice,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200, "HEAD on collection");
+    assert!(body.is_empty(), "HEAD on collection body empty");
+
+    // MKCOL on the existing root answers 405 (not 403).
+    let (status, _) = http(
+        server.addr,
+        "MKCOL",
+        "/remote.php/dav/files/headroot/",
+        &auth_slice,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 405, "MKCOL exists");
+
+    // A freshly created subfolder: HEAD 200, MKCOL-exists 405.
+    let (status, _) = http(
+        server.addr,
+        "MKCOL",
+        "/remote.php/dav/files/headroot/sub",
+        &auth_slice,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 201, "MKCOL sub");
+    let (status, _) = http(
+        server.addr,
+        "HEAD",
+        "/remote.php/dav/files/headroot/sub",
+        &auth_slice,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200, "HEAD on subfolder");
+    let (status, _) = http(
+        server.addr,
+        "MKCOL",
+        "/remote.php/dav/files/headroot/sub",
+        &auth_slice,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 405, "MKCOL sub exists");
+
+    // GET on a collection stays 404 (unchanged behaviour).
+    let (status, _) = http(
+        server.addr,
+        "GET",
+        "/remote.php/dav/files/headroot/sub",
+        &auth_slice,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 404, "GET on collection");
+
+    server._handle.abort();
+    std::fs::remove_dir_all(&data_dir).ok();
+}

@@ -34,6 +34,9 @@ pub enum AppError {
     #[error("conflict: {0}")]
     Conflict(String),
 
+    #[error("method not allowed: {0}")]
+    MethodNotAllowed(String),
+
     #[error("bad request: {0}")]
     BadRequest(String),
 
@@ -59,6 +62,7 @@ impl ResponseError for AppError {
             AppError::NotFound(_) => StatusCode::NOT_FOUND,
             AppError::Gone(_) => StatusCode::GONE,
             AppError::Conflict(_) => StatusCode::CONFLICT,
+            AppError::MethodNotAllowed(_) => StatusCode::METHOD_NOT_ALLOWED,
             AppError::BadRequest(_) => StatusCode::BAD_REQUEST,
             AppError::PreconditionFailed(_) => StatusCode::PRECONDITION_FAILED,
             AppError::InsufficientStorage(_) => StatusCode::INSUFFICIENT_STORAGE,
@@ -86,6 +90,7 @@ impl ResponseError for AppError {
                 AppError::NotFound(_) => "not found",
                 AppError::Gone(_) => "gone",
                 AppError::Conflict(_) => "conflict",
+                AppError::MethodNotAllowed(_) => "method not allowed",
                 AppError::BadRequest(_) => "bad request",
                 AppError::PreconditionFailed(_) => "precondition failed",
                 AppError::InsufficientStorage(_) => "insufficient storage",

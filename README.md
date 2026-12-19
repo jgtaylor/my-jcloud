@@ -102,6 +102,6 @@ design.
 ## Development
 
 ```sh
-cargo check && cargo test      # 69 tests: unit + integration (web, dav, ssh, auth)
+cargo check && cargo test      # 70 tests: unit + integration (web, dav, ssh, auth)
 cargo run -- --config config.toml
 ```
