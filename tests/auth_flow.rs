@@ -261,24 +261,27 @@ async fn basic_auth_against_app_passwords() {
         .await
         .expect("create carol");
 
-    let (_id, plain) = auth::app_passwords::create_app_password(&pool, &user.id, "Test Device")
-        .await
-        .expect("create app password");
+    let secret = cfg.auth.session_secret.clone();
+    let (_id, plain) = auth::app_passwords::create_app_password(
+        &pool, &user.id, "Test Device", &secret,
+    )
+    .await
+    .expect("create app password");
 
     // Correct credentials resolve to the user id.
-    let verified = auth::app_passwords::verify_basic_auth(&pool, "carol", &plain)
+    let verified = auth::app_passwords::verify_basic_auth(&pool, "carol", &plain, &secret)
         .await
         .expect("verify basic auth");
-    assert_eq!(verified, user.id);
+    assert_eq!(verified.id, user.id);
 
     // Wrong password rejected.
-    let err = auth::app_passwords::verify_basic_auth(&pool, "carol", "WRONG-PASSWORD")
+    let err = auth::app_passwords::verify_basic_auth(&pool, "carol", "WRONG-PASSWORD", &secret)
         .await
         .expect_err("wrong password must fail");
     assert!(matches!(err, my_jcloud::error::AppError::Unauthorized(_)));
 
     // Unknown user rejected.
-    let err = auth::app_passwords::verify_basic_auth(&pool, "dave", &plain)
+    let err = auth::app_passwords::verify_basic_auth(&pool, "dave", &plain, &secret)
         .await
         .expect_err("unknown user must fail");
     assert!(matches!(err, my_jcloud::error::AppError::Unauthorized(_)));

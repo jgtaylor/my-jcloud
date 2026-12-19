@@ -7,7 +7,8 @@
 //! `<data_dir>/db/session_secret` when not configured).
 
 use base64::Engine;
-use hmac::{Hmac, Mac};
+// hmac 0.13 moved `new_from_slice` onto the `KeyInit` trait.
+use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 
 use crate::config::AppConfig;
@@ -52,7 +53,7 @@ pub fn ensure_secret(config: &mut AppConfig) -> Result<(), AppError> {
 }
 
 #[cfg(unix)]
-fn write_secret_file(path: &std::path::Path, secret: &str) -> Result<(), AppError> {
+pub(crate) fn write_secret_file(path: &std::path::Path, secret: &str) -> Result<(), AppError> {
     use std::io::Write;
     use std::os::unix::fs::PermissionsExt;
     let mut file = std::fs::File::create(path)?;
@@ -62,7 +63,7 @@ fn write_secret_file(path: &std::path::Path, secret: &str) -> Result<(), AppErro
 }
 
 #[cfg(not(unix))]
-fn write_secret_file(path: &std::path::Path, secret: &str) -> Result<(), AppError> {
+pub(crate) fn write_secret_file(path: &std::path::Path, secret: &str) -> Result<(), AppError> {
     std::fs::write(path, secret)?;
     Ok(())
 }
@@ -98,6 +99,17 @@ fn sign(message: &str, secret: &str) -> String {
     let mut mac = <Hmac::<Sha256>>::new_from_slice(secret.as_bytes())
         .expect("hmac accepts any key length");
     mac.update(message.as_bytes());
+    hex::encode(mac.finalize().into_bytes())
+}
+
+/// HMAC-SHA256 (hex) of `plain` keyed with the session secret. Stored as
+/// `app_passwords.lookup_hash` (migration 0004) so Basic-auth verification
+/// argon2-checks exactly one device row instead of scanning every stored
+/// hash for the user.
+pub fn lookup_digest(secret: &str, plain: &str) -> String {
+    let mut mac = <Hmac::<Sha256>>::new_from_slice(secret.as_bytes())
+        .expect("hmac accepts any key length");
+    mac.update(plain.as_bytes());
     hex::encode(mac.finalize().into_bytes())
 }
 
@@ -166,6 +178,10 @@ pub async fn revoke_sessions_before(
 }
 
 /// Whether the user's sessions were revoked at or after `issued_epoch`.
+///
+/// `user_from_request` folds this check into its single JOIN query; the
+/// standalone helper remains for the unit test below.
+#[cfg(test)]
 async fn revoked_at_or_after(
     pool: &sqlx::SqlitePool,
     user_id: &str,
@@ -177,6 +193,23 @@ async fn revoked_at_or_after(
             .fetch_optional(pool)
             .await?;
     Ok(revoked.is_some_and(|r| r >= issued_epoch))
+}
+
+/// Row shape for the combined session lookup: the user columns plus the
+/// revocation watermark (NULL when the user has no revocation row).
+#[derive(sqlx::FromRow)]
+struct SessionUserRow {
+    id: String,
+    username: String,
+    email: String,
+    display_name: String,
+    role: String,
+    status: String,
+    quota_bytes: i64,
+    used_bytes: i64,
+    created_at: String,
+    updated_at: String,
+    revoked_epoch: Option<i64>,
 }
 
 /// Resolve the signed-in user from the request's cookies, if any.
@@ -203,11 +236,36 @@ pub async fn user_from_request(
     let Some((user_id, issued)) = cookie_claims(cookie_value, secret) else {
         return Ok(None);
     };
-    if revoked_at_or_after(pool, &user_id, issued).await? {
+    // One query: the user row plus the revocation watermark. Separate
+    // lookups used to cost every cookie-authenticated UI request a second
+    // round trip (and the UI fires one request per thumbnail/tree poll).
+    let row: Option<SessionUserRow> = sqlx::query_as(
+        "SELECT u.id, u.username, u.email, u.display_name, u.role, u.status, \
+         u.quota_bytes, u.used_bytes, u.created_at, u.updated_at, \
+         r.revoked_epoch \
+         FROM users u LEFT JOIN session_revocations r ON r.user_id = u.id \
+         WHERE u.id = ?",
+    )
+    .bind(&user_id)
+    .fetch_optional(pool)
+    .await?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    if row.revoked_epoch.is_some_and(|r| r >= issued) {
         return Ok(None);
     }
-    let Some(user) = crate::auth::users::get_user_by_id(pool, &user_id).await? else {
-        return Ok(None);
+    let user = crate::auth::users::UserRow {
+        id: row.id,
+        username: row.username,
+        email: row.email,
+        display_name: row.display_name,
+        role: row.role,
+        status: row.status,
+        quota_bytes: row.quota_bytes,
+        used_bytes: row.used_bytes,
+        created_at: row.created_at,
+        updated_at: row.updated_at,
     };
     Ok(if user.is_active() { Some(user) } else { None })
 }

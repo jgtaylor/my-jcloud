@@ -161,6 +161,7 @@ pub async fn create_app_password(
         pool.get_ref(),
         &user.id,
         device_name,
+        config.auth.session_secret.trim(),
     )
     .await
     {

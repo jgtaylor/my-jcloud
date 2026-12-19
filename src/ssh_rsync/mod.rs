@@ -5,8 +5,9 @@
 //! the user's account) and restricts remote execution to commands that
 //! start with `rsync --server`. The command runs with its working directory
 //! set to `<data_dir>/users/<username>/files`, which jails rsync transfers
-//! to the user's own storage. When a connection drops, the user's file tree
-//! is re-indexed into SQLite so WebDAV/UI views stay consistent.
+//! to the user's own storage. When an rsync transfer actually ran during the
+//! connection, the user's file tree is re-indexed into SQLite on disconnect
+//! so WebDAV/UI views stay consistent; idle/probe connections pay nothing.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -39,6 +40,10 @@ struct RsyncHandler {
     user_id: Option<String>,
     username: Option<String>,
     channels: Arc<Mutex<HashMap<ChannelId, Channel<Msg>>>>,
+    /// Set when an `rsync --server` channel is actually bridged, so the
+    /// disconnect re-index only runs when something could have changed on
+    /// disk (idle/probe connections are free).
+    dirty: bool,
 }
 
 impl russh::server::Server for SshRsyncServer {
@@ -50,6 +55,7 @@ impl russh::server::Server for SshRsyncServer {
             user_id: None,
             username: None,
             channels: Arc::new(Mutex::new(HashMap::new())),
+            dirty: false,
         }
     }
 
@@ -133,6 +139,7 @@ impl russh::server::Handler for RsyncHandler {
         let Some(channel) = channel else {
             return Ok(());
         };
+        self.dirty = true;
         tokio::spawn(bridge_exec(root, command, channel));
         Ok(())
     }
@@ -141,7 +148,14 @@ impl russh::server::Handler for RsyncHandler {
 impl Drop for RsyncHandler {
     fn drop(&mut self) {
         // Re-index the user's files tree when the connection goes away:
-        // rsync wrote directly to disk, bypassing the WebDAV index.
+        // rsync wrote directly to disk, bypassing the WebDAV index. Only
+        // connections that actually bridged an rsync --server channel are
+        // dirty; a port scan or an auth-only connection costs nothing.
+        // Tradeoff: out-of-band disk drift now heals after a real rsync (or
+        // a manual re-index) instead of on every connection.
+        if !self.dirty {
+            return;
+        }
         let (Some(user_id), Some(username)) = (self.user_id.clone(), self.username.clone())
         else {
             return;
@@ -304,6 +318,10 @@ async fn bridge_exec(root: std::path::PathBuf, command: String, channel: Channel
 /// Load the persistent host key, generating an Ed25519 key if missing.
 fn load_or_create_host_key(path: &Path) -> anyhow::Result<russh::keys::PrivateKey> {
     if path.exists() {
+        // Keys generated before the 0600 fix were world-readable; tighten
+        // them in place (docs/SSH_RSYNC_SPEC.md §2).
+        #[cfg(unix)]
+        tighten_to_0600(path);
         let pem = std::fs::read_to_string(path)?;
         Ok(russh::keys::decode_secret_key(&pem, None)?)
     } else {
@@ -314,9 +332,22 @@ fn load_or_create_host_key(path: &Path) -> anyhow::Result<russh::keys::PrivateKe
             russh::keys::PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519)?;
         let mut pem = Vec::new();
         russh::keys::encode_pkcs8_pem(&key, &mut pem)?;
-        std::fs::write(path, pem)?;
+        // Mode 0600 per docs/SSH_RSYNC_SPEC.md §2, via the same helper the
+        // session secret file uses.
+        crate::auth::sessions::write_secret_file(path, &String::from_utf8(pem)?)?;
         tracing::info!(path = %path.display(), "generated ssh host key");
         Ok(key)
+    }
+}
+
+/// Tighten an existing host key to mode 0600 (docs/SSH_RSYNC_SPEC.md §2).
+#[cfg(unix)]
+fn tighten_to_0600(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    if let Ok(meta) = std::fs::metadata(path)
+        && meta.permissions().mode() & 0o777 != 0o600
+    {
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
     }
 }
 

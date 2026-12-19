@@ -134,18 +134,21 @@ pub async fn login_v2_browser(
         Err(other) => return Err(other),
     };
 
-    // Generate the app password once; persist hash + temporary plaintext.
+    // Generate the app password once; persist hash + lookup digest + temporary
+    // plaintext (consumed exactly once by the poll endpoint).
     let plain = app_passwords::generate_app_password();
     let hash = app_passwords::hash_app_password(&plain)?;
+    let lookup_hash = app_passwords::lookup_digest(config.auth.session_secret.trim(), &plain);
     let ap_id = uuid::Uuid::now_v7().to_string();
     sqlx::query(
-        "INSERT INTO app_passwords (id, user_id, device_name, token_hash, created_at) \
-         VALUES (?, ?, ?, ?, ?)",
+        "INSERT INTO app_passwords (id, user_id, device_name, token_hash, lookup_hash, \
+         created_at) VALUES (?, ?, ?, ?, ?, ?)",
     )
     .bind(&ap_id)
     .bind(&user.id)
     .bind(&device_name)
     .bind(&hash)
+    .bind(&lookup_hash)
     .bind(users::now_utc())
     .execute(pool.get_ref())
     .await?;

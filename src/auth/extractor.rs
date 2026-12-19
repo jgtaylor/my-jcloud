@@ -142,11 +142,13 @@ pub async fn authenticate_ui(
     // 2. HTTP Basic (app passwords) — explicit credentials win so scripted
     //    clients are never bounced to the login page.
     if let Some((username, password)) = basic_credentials(headers)? {
-        let user_id =
-            crate::auth::app_passwords::verify_basic_auth(pool, &username, &password).await?;
-        let user = users::get_user_by_id(pool, &user_id)
-            .await?
-            .ok_or_else(|| AppError::Unauthorized("user not found".to_string()))?;
+        let user = crate::auth::app_passwords::verify_basic_auth(
+            pool,
+            &username,
+            &password,
+            config.auth.session_secret.trim(),
+        )
+        .await?;
         return Ok(Some(user));
     }
 
@@ -187,12 +189,13 @@ pub async fn authenticate_dav(
             let username = parts.next().unwrap_or_default().to_string();
             let password = parts.next().unwrap_or_default();
 
-            let user_id =
-                crate::auth::app_passwords::verify_basic_auth(pool, &username, password)
-                    .await?;
-            let user = users::get_user_by_id(pool, &user_id)
-                .await?
-                .ok_or_else(|| AppError::Unauthorized("user not found".to_string()))?;
+            let user = crate::auth::app_passwords::verify_basic_auth(
+                pool,
+                &username,
+                password,
+                config.auth.session_secret.trim(),
+            )
+            .await?;
             return Ok(user);
         }
 
