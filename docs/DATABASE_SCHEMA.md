@@ -69,12 +69,21 @@ CREATE TABLE app_passwords (
     user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     device_name TEXT NOT NULL,               -- e.g., "Nextcloud Desktop (Work Laptop)"
     token_hash TEXT NOT NULL,                -- Argon2id hash of the generated app password
+    lookup_hash TEXT,                        -- HMAC-SHA256(session secret, plaintext), hex (migration 0004)
     last_used_at TEXT,                       -- Updated periodically on WebDAV activity
     created_at TEXT NOT NULL
 );
 
 CREATE INDEX idx_app_passwords_user_id ON app_passwords(user_id);
+CREATE INDEX idx_app_passwords_lookup ON app_passwords(user_id, lookup_hash);
 ```
+
+The `lookup_hash` column (migration `0004_optimizations.sql`) makes Basic-auth
+verification a single-row Argon2 check (`WHERE lookup_hash = ?`) instead of a
+linear scan of every device hash for the user. It is derived from the session
+secret (`<data>/db/session_secret`), so it is never the plaintext and never the
+Argon2 hash itself. Rows created before migration 0004 keep `NULL` and fall
+back to the linear scan (see `src/auth/app_passwords.rs::verify_basic_auth`).
 
 ### `login_flow_sessions`
 Ephemeral state table supporting Nextcloud's two-step **Login Flow v2** polling handshake (`/index.php/login/v2` -> browser Authelia auth -> `/index.php/login/v2/poll`). Expired rows are pruned automatically.
@@ -89,6 +98,9 @@ CREATE TABLE login_flow_sessions (
     expires_at TEXT NOT NULL,                -- Short TTL (e.g., 15 minutes from creation)
     created_at TEXT NOT NULL
 );
+
+-- Migration 0004: pruning scans expires_at on every POST /index.php/login/v2.
+CREATE INDEX idx_login_flow_expires ON login_flow_sessions(expires_at);
 ```
 
 ### `ssh_keys`
@@ -144,7 +156,38 @@ CREATE TABLE public_shares (
 );
 
 CREATE INDEX idx_public_shares_user_id ON public_shares(user_id);
+-- Migration 0004: share counts are looked up by file_id.
+CREATE INDEX idx_public_shares_file_id ON public_shares(file_id);
 ```
+
+### `trashbin`
+Soft-deleted files and directories (migration `0002_trashbin.sql`). A DELETE on
+the files tree moves the entry here instead of erasing it; Nextcloud semantics
+apply — trashbin bytes count toward the user quota until purged, and
+`expires_at` drives lazy retention purging (throttled to ~1 h inside the
+opportunistic purge on delete; explicit trashbin views always purge).
+
+```sql
+CREATE TABLE trashbin (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    original_path TEXT NOT NULL,             -- User-relative path to restore to
+    storage_path TEXT NOT NULL,              -- Where the bytes live now (see below)
+    is_dir INTEGER NOT NULL DEFAULT 0,
+    size_bytes INTEGER NOT NULL,
+    deleted_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL
+);
+
+CREATE INDEX idx_trashbin_user_expires ON trashbin(user_id, expires_at);
+```
+
+`storage_path` is `<data>/users/<username>/trashbin/.trash-<nanos>` — a unique
+staging name that becomes the permanent storage path. The move is rename-first,
+insert-second: the entry lands under a fresh unique name *before* the row is
+written, so a crash between the two steps can only orphan a file (swept by
+later purges), never an orphan row pointing at missing bytes. Restore renames
+back to `original_path`; purge deletes the stored bytes and the row together.
 
 ---
 
@@ -195,7 +238,8 @@ Actions written by the running server today:
 ---
 
 ## 4. State Transitions & Cascading Rules
-1. **Active -> Offboarded:** `POST /admin/offboard` tar+zstd-archives the user's files tree into `/data/archives/<username>-<ts>.tar.zstd`, records it in `user_archives`, and sets `users.status = 'offboarded'` with `offboarded_at`. Non-`active` users are rejected by every auth channel (UI, WebDAV/OCS, rsync) immediately.
+1. **Active -> Offboarded:** `POST /admin/offboard` tar+zstd-archives the user's files tree into `/data/archives/<username>-<ts>.tar.zstd`, records it in `user_archives` (the SHA-256 is computed while the archive is written — no read-back of the finished file), and sets `users.status = 'offboarded'` with `offboarded_at`. Non-`active` users are rejected by every auth channel (UI, WebDAV/OCS, rsync) immediately.
 2. **Offboarded -> Active:** `POST /admin/onboard` re-enables the account (`status = 'active'`, `offboarded_at = NULL`). The edit page (`/admin/edit`) lets admins adjust profile/role/quota for offboarded accounts but keeps their lifecycle status; the suspend toggle (`active <-> suspended`) applies to non-offboarded accounts and revokes the user's sessions on suspend.
-3. **Final Purge:** Deleting the `users` row cascades automatically (`ON DELETE CASCADE`) to `app_passwords`, `ssh_keys`, `files_metadata`, `public_shares`, `user_archives`, and `session_revocations`, while leaving `lifecycle_audit_log` intact for compliance history.
+3. **Delete -> Trashbin -> Purge:** deleting a file or directory moves it into the user's `trashbin` table (bytes stay under `<data>/users/<username>/trashbin/.trash-<nanos>` and still count against quota) until retention purges it or the user empties the trash from the Web UI. Expired entries are purged lazily — throttled to roughly hourly inside the delete path, unconditionally whenever the trashbin itself is viewed, emptied, or purged.
+4. **Final Purge:** Deleting the `users` row cascades automatically (`ON DELETE CASCADE`) to `app_passwords`, `ssh_keys`, `files_metadata`, `public_shares`, `trashbin`, `user_archives`, and `session_revocations`, while leaving `lifecycle_audit_log` intact for compliance history.
 

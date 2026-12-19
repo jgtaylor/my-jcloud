@@ -534,11 +534,83 @@ into a workspace-member library (`82475a8`, code; docs commit follows):
   build single ELF, live :8081 spot-check of mp3 tags + cover thumbnail,
   iPhone-JPEG EXIF, and mkv metadata — byte-identical to before the split.
 
+### 2.6o Optimization sweep: 4-agent review → Tier 0–2 executed (2026-12-19)
+
+A four-agent review (data plane, UI plane, control plane, docs/build hygiene)
+produced `docs/OPTIMIZATION_CANDIDATES.md` (31 tracked candidates across four
+tiers). Tiers 0 (correctness bugs), 1 (quick wins), and 2 (medium effort) were
+executed on `dev` in seven batches; Tier 3/4 deferred. Per-batch gates:
+`cargo test --workspace` + `cargo clippy --all-targets -D warnings` after every
+batch, plus live :8081 spot-checks and a podman build at the end.
+
+- **Batch 1 — build/dependency hygiene:** `[profile.release]` added (thin LTO,
+  `codegen-units = 1`, `strip`); `russh` switched off `aws-lc-rs` to
+  `ring`+`rsa`; `tokio "full"` trimmed to seven features; `base64`/`sha2`/
+  `hmac` deduped with their transitive versions; `zstd` 0.13→0.14; actix
+  `Compress` mounted (gzip only — media is intentionally uncompressed);
+  `.containerignore` cuts the build context from ~39 GB to the six copied
+  paths.
+- **Batch 2 — migration `0004_optimizations.sql`:** `idx_login_flow_expires`
+  (prune no longer scans), `app_passwords.lookup_hash` + composite index
+  (digest-indexed verification), `idx_public_shares_file_id` (share counts
+  index-backed).
+- **Batch 3 — auth:** session resolution collapsed to one LEFT JOIN (revocation
+  watermark + user; zero staleness, TTL cache deferred); app-password verify/
+  create uses the lookup digest (fast path `WHERE lookup_hash = ?`, linear-scan
+  fallback for pre-0004 rows); SSH host key written 0600 with legacy
+  tightening; rsync `Drop` re-index gated on a dirty flag (port-scan
+  connections no longer pay prune-all + full walk).
+- **Batch 4 — WebDAV/data plane:** PROPFIND batched (one `parent_path` query
+  per listing, staging skips DB); MOVE/COPY/restore subtree-scoped
+  (`sync_subtree` + parent-chain etag propagation; COPY charges the subtree
+  delta instead of a full quota recompute); PUT + chunk assembly on tokio::fs
+  with a post-write flush (see findings); `copy_tree`/`remove_dir_all` in
+  `spawn_blocking`; trashbin C2–C4 (rename-first transactional inserts,
+  fresh quota on every mutation, Range support); throttled purge;
+  `resolve_within` canonical-root cache; OCS capabilities memoized +
+  `ocs_user` ETag; `/files/download` + `/s/{token}/download` gained
+  ETag/Last-Modified/304.
+- **Batch 5 — UI plane:** thumb cache checked before the source read,
+  partitioned per user (fixes C1), ETag/304 revalidation, single-flight per
+  key, header-only dimension pre-check, decode/encode on `spawn_blocking`,
+  30-day startup sweep; `/files/tree` queries scoped to the directory level
+  (uses the 0004 indexes); uploads stream to staging temp files with
+  mid-stream quota checks and rename-only commits (O(1) RAM per request);
+  `gather()` results cached as JSON sidecars and the Details box lazy-loads
+  via a new `/files/details` HTMX fragment; admin offboard hashes the archive
+  while writing it (no read-back).
+- **Batch 6 — deploy & experiments:** compose healthcheck for my-jcloud
+  (bash `/dev/tcp` against `/status.php` — no curl in the slim runtime);
+  `run-test-env.sh` SIGKILL-escalates and prints `$USER`; Caddy `encode`
+  deliberately left out (actix gzip is the single compressor — documented in
+  the Caddyfile header); Containerfile `libssl-dev` dropped (ldd proves no
+  libssl/libcrypto; podman build exits 0 without it); image `avif` feature
+  dropped after a probe showed it is encode-only in image 0.25 (the decoder
+  is the never-enabled `avif-native`) — **−47 lockfile packages** (rav1e,
+  rayon, rand trees); AVIF files still list/download/render in-browser, they
+  just get no server thumbnail.
+- **Batch 7 — docs + final gates:** `DATABASE_SCHEMA.md` brought current
+  (trashbin table, `.trash-<nanos>` storage-path semantics, 0004 columns +
+  indexes, purge lifecycle); `MEDIA_CRATE.md` feature list corrected;
+  candidate statuses updated; clippy/test/release/podman/live gates re-run.
+- **Findings worth remembering:**
+  - tokio 1.54.2: `File::write_all().await` can resolve before the write is
+    observable to `metadata()` — always follow with `flush().await` before
+    stat/sync (index briefly saw zero-length files otherwise).
+  - image 0.25's `avif` feature = encoder only (`ravif`); decoding requires
+    the separate `avif-native` feature (mp4parse + dav1d C lib).
+  - Askama: bare `{% if some_string %}` silently fails — compare explicitly.
+- **Deferred (Tier 3/4):** session TTL cache, Tailwind pre-compile + HTMX
+  body fragments, `avif-native` if AVIF thumbnails are ever wanted, authelia
+  config typo, V1/V2 live-client verification runs, push of `main`.
+
 ### 2.7 Branch/promotion state
 
-- `dev` = working branch (34 commits; includes dev-only `d4f4ca4`).
+- `dev` = working branch (40 commits; includes dev-only `d4f4ca4`; the
+  optimization sweep §2.6o added six: `fa347ad` build, `14a6c19` db,
+  `bd17912` auth, `130a0ba` webdav, `0b05b2b` candidates doc, `f496474` web).
 - `main` = 25 commits (tip `d819d77`, cherry-picked status docs),
-  **22 ahead of `origin/main`** (`fac938c`), unpushed; `dev` is 25 ahead of
+  **22 ahead of `origin/main`** (`fac938c`), unpushed; `dev` is 15 ahead of
   `main` (cherry-picks mean content parity despite SHA divergence).
 - Promotion flow used: `git checkout main && git cherry-pick <sha>` — D6, D2,
   D7, D1 all cherry-picked cleanly (`696a07a`, `dfd05f0`, `7739726`, `e391fcb`).
@@ -551,14 +623,19 @@ into a workspace-member library (`82475a8`, code; docs commit follows):
   crate + 9 in the app lib; see §2.6n), `auth_flow` 4, `discovery` 3,
   `ssh_rsync` 3, `web_ui` 20, `webdav` 11. Includes the E1 tree-view JSON API
   tests (§2.6d), the folder-tree upload test (§2.6e), the trashbin/rename
-  tests (§2.6g), the thumbnail/media-metadata tests (§2.6l), and the EXIF
-  SHORT-panic regression (§2.6m).
+  tests (§2.6g), the thumbnail/media-metadata tests (§2.6l), the EXIF
+  SHORT-panic regression (§2.6m), and the §2.6o sweep adaptations (partitioned
+  thumb cache, lazy `/files/details` fragment, streaming uploads).
 - **Clippy:** `--all-targets -D warnings` clean.
 - **Live server (:8081, `data-test-20261219` — user's real file tree):**
   iPhone-JPEG EXIF previews render all tags after the SHORT-panic fix;
   keyboard tree navigation verified row-by-row in headless Chromium (§2.6m);
   EAC3/HEVC mkv streams perfectly but needs browser-side EAC3/HEVC decoders
-  (accepted behavior, §2.6m). Earlier D-series round (user `jgtaylor`):
+  (accepted behavior, §2.6m). Sweep spot-checks (§2.6o): thumb 200 + ETag then
+  304 on revalidation, partitioned cache layout under `thumbs/<user-hash>/`,
+  gather sidecars under `thumbs/gather/`, details fragment serving ID3
+  metadata, compose healthcheck command verified against `/status.php`.
+  Earlier D-series round (user `jgtaylor`):
   capabilities `undelete=true`, OCS 412 without `OCS-APIRequest`,
   DAV ranges 206/416, web-UI range 206, `If-None-Match` → 304, full trashbin
   flow (soft delete → quota retained → list → download → restore/409 →
@@ -624,6 +701,10 @@ path — archiving itself works) · D24 SSH/rsync spec alignment (argv parsing,
 ---
 
 ## 5. Todo list
+
+> Performance/correctness sweep status lives in
+> `docs/OPTIMIZATION_CANDIDATES.md` (§2.6o): Tiers 0–2 executed on `dev`;
+> Tier 3/4 deferred.
 
 ### P0 — A1: Authelia-optional auth with local login fallback (new requirement)
 - [x] **A1** Decouple the project from Authelia: keep header-auth support, but fall back to
