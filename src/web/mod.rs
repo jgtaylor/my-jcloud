@@ -147,3 +147,95 @@ impl PageContext {
         }
     }
 }
+
+/// One row of the public-share listings: everything an operator (admin
+/// console) or the owner (settings page) needs to see about public access —
+/// who owns the link, what it points at, whether a password protects it,
+/// when it expires, and how often it has been downloaded.
+pub struct ShareListRow {
+    pub token: String,
+    pub owner: String,
+    /// Path of the shared item relative to the owner's root.
+    pub path: String,
+    pub is_dir: bool,
+    pub password_set: bool,
+    /// Human-readable expiry: `Never`, `expires YYYY-MM-DD`, or
+    /// `expired YYYY-MM-DD`.
+    pub expiry_display: String,
+    pub expired: bool,
+    pub downloads: i64,
+    /// Creation date (`YYYY-MM-DD`).
+    pub created_display: String,
+}
+
+/// Format a share's expiry for the listing panels. Stored values are
+/// `%Y-%m-%dT%H:%M:%SZ`, so the date is the first ten characters; comparing
+/// the full timestamp against now decides `expired`.
+pub fn share_expiry_display(expires_at: Option<&str>) -> (String, bool) {
+    match expires_at {
+        None => ("Never".to_string(), false),
+        Some(value) => {
+            let date = value.get(..10).unwrap_or(value);
+            let expired = value < crate::auth::users::now_utc().as_str();
+            if expired {
+                (format!("expired {date}"), true)
+            } else {
+                (format!("expires {date}"), false)
+            }
+        }
+    }
+}
+
+/// Load share rows for the listing panels: `Some(user_id)` scopes to one
+/// user's shares (the settings page), `None` loads every share (the admin
+/// console). Newest first.
+pub async fn load_share_rows(
+    pool: &sqlx::SqlitePool,
+    user_id: Option<&str>,
+) -> Result<Vec<ShareListRow>, sqlx::Error> {
+    type Row = (String, String, String, bool, bool, Option<String>, i64, String);
+    let rows: Vec<Row> = match user_id {
+        Some(id) => sqlx::query_as::<_, Row>(
+            "SELECT ps.token, u.username, fm.rel_path, fm.is_dir, \
+             (ps.password_hash IS NOT NULL) AS password_set, \
+             ps.expires_at, ps.download_count, ps.created_at \
+             FROM public_shares ps \
+             JOIN users u ON u.id = ps.user_id \
+             JOIN files_metadata fm ON fm.file_id = ps.file_id \
+             WHERE ps.user_id = ? ORDER BY ps.created_at DESC",
+        )
+        .bind(id)
+        .fetch_all(pool)
+        .await?,
+        None => sqlx::query_as::<_, Row>(
+            "SELECT ps.token, u.username, fm.rel_path, fm.is_dir, \
+             (ps.password_hash IS NOT NULL) AS password_set, \
+             ps.expires_at, ps.download_count, ps.created_at \
+             FROM public_shares ps \
+             JOIN users u ON u.id = ps.user_id \
+             JOIN files_metadata fm ON fm.file_id = ps.file_id \
+             ORDER BY ps.created_at DESC",
+        )
+        .fetch_all(pool)
+        .await?,
+    };
+    Ok(rows
+        .into_iter()
+        .map(
+            |(token, owner, path, is_dir, password_set, expires_at, downloads, created_at)| {
+                let (expiry_display, expired) = share_expiry_display(expires_at.as_deref());
+                ShareListRow {
+                    token,
+                    owner,
+                    path,
+                    is_dir,
+                    password_set,
+                    expiry_display,
+                    expired,
+                    downloads,
+                    created_display: created_at.get(..10).unwrap_or(&created_at).to_string(),
+                }
+            },
+        )
+        .collect())
+}

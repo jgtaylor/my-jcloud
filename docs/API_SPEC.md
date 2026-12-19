@@ -263,12 +263,14 @@ A download (root file, child file, or folder zip) increments the share's
 | Endpoint | Purpose |
 | --- | --- |
 | `GET/POST /login`, `GET /logout` | Local login page (bootstrap admin creation while no password exists) / sign-out. |
-| `GET /settings` | Profile, app passwords, SSH keys, password + display-name/email forms. |
+| `GET /settings` | Profile, app passwords, SSH keys, password + display-name/email forms, and "My Public Share Links" (the viewer's own shares: item, password state, expiry, downloads, link, revoke). |
 | `POST /settings/password` | Change own password (current required when one exists). |
 | `POST /settings/profile` | Edit own display name / email (uniqueness-checked, audited `USER_EDIT`). |
 | `POST /settings/app-password`, `/settings/ssh-key`, `/settings/ssh-key-delete` | Credential management. |
-| `GET /admin`, `GET/POST /admin/edit?id=<uuid>` | Admin console; per-user edit form. |
+| `POST /settings/share-delete` | Revoke one of the viewer's own shares by `token` (owner-scoped; re-renders settings with a confirmation). |
+| `GET /admin`, `GET/POST /admin/edit?id=<uuid>` | Admin console (user lifecycle + "Public Share Links" panel: every share across all users with owner, item, password state, expiry, downloads, link, revoke); per-user edit form. |
 | `POST /admin/user`, `/admin/offboard`, `/admin/onboard`, `/admin/reindex`, `/admin/password` | User lifecycle, re-index, password set/reset. |
+| `POST /admin/share-delete` | Revoke any user's share by `token` (admin-only; re-renders the dashboard with a confirmation). |
 
 ## 6. Error shapes
 

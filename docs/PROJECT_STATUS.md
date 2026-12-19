@@ -650,11 +650,35 @@ no stale-index divergence).
 
 ### 2.7 Branch/promotion state
 
-- `dev` = working branch (43 commits; includes dev-only `d4f4ca4`; the
+- `dev` = working branch (44 commits; includes dev-only `d4f4ca4`; the
   optimization sweep §2.6o added eight: `fa347ad` build, `14a6c19` db,
   `bd17912` auth, `130a0ba` webdav, `0b05b2b` candidates doc, `f496474` web,
-  `f7a9c66` deploy, `fbd7040` docs; directory sharing §2.6p adds one more
-  (this commit, `web: directory shares …`).
+  `f7a9c66` deploy, `fbd7040` docs; directory sharing §2.6p and the share
+  listing panels §2.6q add two more).
+
+### 2.6q Share listing panels: admin console + settings (2026-12-19)
+
+A view into public access of the data, for operators and owners alike.
+
+- **Admin console (`/admin`)** — new "Public Share Links" panel listing
+  every share across all users (newest first): owner, item path (folder/file
+  icon), password Set/Open badge, expiry (`expires YYYY-MM-DD` /
+  `expired …` / `Never`), download count, creation date, the `/s/<token>`
+  link, and a Revoke button. Summary line: total / active / password-
+  protected / expired counts. `POST /admin/share-delete` revokes any share
+  (no owner check) and re-renders the dashboard.
+- **Settings (`/settings`)** — new "My Public Share Links" card with the same
+  columns minus the owner, scoped to the viewer; `POST /settings/share-delete`
+  revokes one of the viewer's own shares (owner-scoped delete — a forged
+  token 404s).
+- Shared listing code lives in `src/web/mod.rs`: `ShareListRow`,
+  `share_expiry_display` (date-only rendering from the stored
+  `%Y-%m-%dT%H:%M:%SZ` timestamp), and `load_share_rows` (one query shape,
+  optionally user-scoped, newest first). No new migrations, deps, or
+  endpoints beyond the two revoke posts.
+- **Tests:** new `share_listing_panels` (admin sees all owners/rows; settings
+  shows only the viewer's; non-admin gets 403; both revoke paths work and are
+  scoped correctly; empty states render). Suite now 64/64.
 - `main` = 25 commits (tip `d819d77`, cherry-picked status docs),
   **22 ahead of `origin/main`** (`fac938c`), unpushed; `dev` is 15 ahead of
   `main` (cherry-picks mean content parity despite SHA divergence).
@@ -665,14 +689,14 @@ no stale-index divergence).
 
 ## 3. Currently verified state
 
-- **Tests:** 63/63 green on `dev` — 21 lib unit (12 in the `jcloud-media`
+- **Tests:** 64/64 green on `dev` — 21 lib unit (12 in the `jcloud-media`
   crate + 9 in the app lib; see §2.6n), `auth_flow` 4, `discovery` 3,
-  `ssh_rsync` 3, `web_ui` 21, `webdav` 11. Includes the E1 tree-view JSON API
+  `ssh_rsync` 3, `web_ui` 22, `webdav` 11. Includes the E1 tree-view JSON API
   tests (§2.6d), the folder-tree upload test (§2.6e), the trashbin/rename
   tests (§2.6g), the thumbnail/media-metadata tests (§2.6l), the EXIF
-  SHORT-panic regression (§2.6m), the directory-share test (§2.6p), and the
-  §2.6o sweep adaptations (partitioned thumb cache, lazy `/files/details`
-  fragment, streaming uploads).
+  SHORT-panic regression (§2.6m), the directory-share and share-listing
+  tests (§2.6p/§2.6q), and the §2.6o sweep adaptations (partitioned thumb
+  cache, lazy `/files/details` fragment, streaming uploads).
 - **Clippy:** `--all-targets -D warnings` clean.
 - **Live server (:8081, `data-test-20261219` — user's real file tree):**
   iPhone-JPEG EXIF previews render all tags after the SHORT-panic fix;

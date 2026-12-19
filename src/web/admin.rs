@@ -31,6 +31,15 @@ struct AdminTemplate {
     total_quota_display: String,
     users: Vec<UserAdminRow>,
     message: String,
+    /// Every public share link across all users (newest first), for the
+    /// "Public Share Links" panel — the admin view into public access.
+    shares: Vec<crate::web::ShareListRow>,
+    share_total: usize,
+    /// Shares whose expiry is in the future (or none).
+    share_active: usize,
+    /// Shares protected by a password.
+    share_protected: usize,
+    share_expired: usize,
 }
 
 struct UserAdminRow {
@@ -97,6 +106,11 @@ async fn render_dashboard(
     )
     .fetch_all(pool)
     .await;
+    let shares = crate::web::load_share_rows(pool, None).await.unwrap_or_default();
+    let share_total = shares.len();
+    let share_active = shares.iter().filter(|s| !s.expired).count();
+    let share_protected = shares.iter().filter(|s| s.password_set).count();
+    let share_expired = share_total - share_active;
     match rows {
         Ok(rows) => {
             let total_users = rows.len();
@@ -169,6 +183,11 @@ async fn render_dashboard(
                     )
                     .collect(),
                 message,
+                shares,
+                share_total,
+                share_active,
+                share_protected,
+                share_expired,
             })
         }
         Err(err) => AppError::Database(err).error_response(),
@@ -490,6 +509,48 @@ pub async fn set_password(
         )
         .await,
         Err(err) => err.error_response(),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Share links (admin view of public access)
+// ---------------------------------------------------------------------------
+
+#[derive(serde::Deserialize)]
+pub struct ShareActionForm {
+    token: String,
+}
+
+/// `POST /admin/share-delete` — revoke any user's public share link from the
+/// admin console (the token scopes the delete; no owner check — admins see
+/// everything). Re-renders the dashboard with a confirmation message.
+pub async fn share_delete(
+    req: HttpRequest,
+    pool: web::Data<sqlx::SqlitePool>,
+    config: web::Data<AppConfig>,
+    form: web::Form<ShareActionForm>,
+) -> HttpResponse {
+    if let Err(err) = require_admin(&req, pool.get_ref(), &config).await {
+        return ui_auth_error(err, &req);
+    }
+    let token = form.token.trim().to_string();
+    if token.is_empty() {
+        return AppError::BadRequest("'token' is required".to_string()).error_response();
+    }
+    let result = sqlx::query("DELETE FROM public_shares WHERE token = ?")
+        .bind(&token)
+        .execute(pool.get_ref())
+        .await;
+    match result {
+        Ok(rows) if rows.rows_affected() > 0 => load_and_render(
+            &req,
+            pool.get_ref(),
+            &config,
+            format!("share '{token}' revoked"),
+        )
+        .await,
+        Ok(_) => AppError::NotFound(format!("share '{token}' not found")).error_response(),
+        Err(err) => AppError::Database(err).error_response(),
     }
 }
 

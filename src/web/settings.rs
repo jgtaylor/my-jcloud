@@ -29,6 +29,10 @@ struct SettingsTemplate {
     has_password: bool,
     password_message: String,
     profile_message: String,
+    /// The viewer's own public share links (newest first), for the "My
+    /// Public Share Links" card.
+    shares: Vec<crate::web::ShareListRow>,
+    shares_message: String,
 }
 
 /// Resolve the identity for a settings request; `None` from the UI gate
@@ -65,6 +69,7 @@ async fn load_and_render(
     new_app_password: String,
     password_message: String,
     profile_message: String,
+    shares_message: String,
 ) -> HttpResponse {
     let user = match authenticate_settings(req, pool, config).await {
         Ok(user) => user,
@@ -86,6 +91,9 @@ async fn load_and_render(
     .bind(&user.id)
     .fetch_all(pool)
     .await;
+    let shares = crate::web::load_share_rows(pool, Some(&user.id))
+        .await
+        .unwrap_or_default();
     let ssh_host = config
         .server
         .external_url
@@ -115,6 +123,8 @@ async fn load_and_render(
             has_password,
             password_message,
             profile_message,
+            shares,
+            shares_message,
         }),
         (Err(e), _) | (_, Err(e)) => AppError::Database(e).error_response(),
     }
@@ -130,6 +140,7 @@ pub async fn show(
         &req,
         pool.get_ref(),
         &config,
+        String::new(),
         String::new(),
         String::new(),
         String::new(),
@@ -171,6 +182,7 @@ pub async fn create_app_password(
                 pool.get_ref(),
                 &config,
                 plain,
+                String::new(),
                 String::new(),
                 String::new(),
             )
@@ -251,6 +263,7 @@ pub async fn change_password(
             &config,
             String::new(),
             "Local password updated.".to_string(),
+            String::new(),
             String::new(),
         )
         .await,
@@ -340,6 +353,7 @@ pub async fn save_profile(
             String::new(),
             String::new(),
             "Profile updated.".to_string(),
+            String::new(),
         )
         .await,
         Err(err) => err.error_response(),
@@ -402,6 +416,7 @@ pub async fn add_ssh_key(
             String::new(),
             String::new(),
             String::new(),
+            String::new(),
         )
         .await,
         Err(err) => AppError::Database(err).error_response(),
@@ -437,8 +452,53 @@ pub async fn delete_ssh_key(
             String::new(),
             String::new(),
             String::new(),
+            String::new(),
         )
         .await,
+        Err(err) => AppError::Database(err).error_response(),
+    }
+}
+
+#[derive(serde::Deserialize)]
+pub struct ShareDeleteForm {
+    token: String,
+}
+
+/// `POST /settings/share-delete` — revoke one of the viewer's own public
+/// share links. The delete is scoped to the authenticated user (`user_id`),
+/// so a forged token from another account 404s. Re-renders the settings page
+/// with a confirmation message.
+pub async fn share_delete(
+    req: HttpRequest,
+    pool: web::Data<sqlx::SqlitePool>,
+    config: web::Data<AppConfig>,
+    form: web::Form<ShareDeleteForm>,
+) -> HttpResponse {
+    let user = match authenticate_settings(&req, pool.get_ref(), &config).await {
+        Ok(user) => user,
+        Err(err) => return ui_auth_error(err, &req),
+    };
+    let token = form.token.trim().to_string();
+    if token.is_empty() {
+        return AppError::BadRequest("'token' is required".to_string()).error_response();
+    }
+    let result = sqlx::query("DELETE FROM public_shares WHERE token = ? AND user_id = ?")
+        .bind(&token)
+        .bind(&user.id)
+        .execute(pool.get_ref())
+        .await;
+    match result {
+        Ok(rows) if rows.rows_affected() > 0 => load_and_render(
+            &req,
+            pool.get_ref(),
+            &config,
+            String::new(),
+            String::new(),
+            String::new(),
+            format!("share '{token}' revoked"),
+        )
+        .await,
+        Ok(_) => AppError::NotFound(format!("share '{token}' not found")).error_response(),
         Err(err) => AppError::Database(err).error_response(),
     }
 }

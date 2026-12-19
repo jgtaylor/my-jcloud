@@ -246,6 +246,98 @@
         </table>
     </div>
 </section>
+
+<section aria-labelledby="shares-table-heading" class="flex flex-col gap-gutter-md">
+    <div class="flex flex-wrap items-center justify-between gap-gutter-md">
+        <div class="flex items-center gap-gutter-md">
+            <h2 id="shares-table-heading" class="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">Public Share Links</h2>
+            <span class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">{{ share_total }} links · {{ share_active }} active · {{ share_protected }} password-protected · {{ share_expired }} expired</span>
+        </div>
+    </div>
+
+    {% if shares.is_empty() %}
+    <div class="rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest px-gutter-lg py-gutter-md">
+        <p class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">No public share links exist yet.</p>
+    </div>
+    {% else %}
+    <div class="w-full overflow-x-auto rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest">
+        <table class="w-full text-left border-collapse">
+            <thead>
+                <tr class="bg-light-surface-container-low dark:bg-dark-surface-container-low">
+                    <th scope="col" class="px-gutter-lg py-gutter-md whitespace-nowrap"><span class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Owner</span></th>
+                    <th scope="col" class="px-gutter-lg py-gutter-md whitespace-nowrap"><span class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Item</span></th>
+                    <th scope="col" class="px-gutter-lg py-gutter-md whitespace-nowrap"><span class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Password</span></th>
+                    <th scope="col" class="px-gutter-lg py-gutter-md whitespace-nowrap"><span class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Expiry</span></th>
+                    <th scope="col" class="px-gutter-lg py-gutter-md whitespace-nowrap"><span class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Downloads</span></th>
+                    <th scope="col" class="px-gutter-lg py-gutter-md whitespace-nowrap"><span class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Created</span></th>
+                    <th scope="col" class="px-gutter-lg py-gutter-md whitespace-nowrap"><span class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Link</span></th>
+                    <th scope="col" class="px-gutter-lg py-gutter-md text-right whitespace-nowrap"><span class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Actions</span></th>
+                </tr>
+            </thead>
+            <tbody class="divide-y divide-light-outline-variant dark:divide-dark-outline-variant">
+                {% for row in shares %}
+                <tr class="hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low transition-colors duration-[100ms] ease-state-change">
+                    <td class="px-gutter-lg py-gutter-md whitespace-nowrap">
+                        <span class="font-label text-label-lg text-light-on-surface dark:text-dark-on-surface">{{ row.owner }}</span>
+                    </td>
+                    <td class="px-gutter-lg py-gutter-md">
+                        <div class="flex items-center gap-gutter-sm min-w-0">
+                            <span class="material-symbols-outlined text-[18px] text-light-on-surface-variant dark:text-dark-on-surface-variant shrink-0" aria-hidden="true">{% if row.is_dir %}folder{% else %}description{% endif %}</span>
+                            <span class="font-body text-body-sm text-light-on-surface dark:text-dark-on-surface truncate max-w-[24rem]" title="{{ row.path }}">{{ row.path }}</span>
+                        </div>
+                    </td>
+                    <td class="px-gutter-lg py-gutter-md whitespace-nowrap">
+                        {% if row.password_set %}
+                        <span class="inline-flex items-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded-sm bg-light-secondary-container dark:bg-dark-secondary-container text-light-on-secondary-container dark:text-dark-on-secondary-container">
+                            <span class="material-symbols-outlined text-[14px]" aria-hidden="true">lock</span>
+                            <span class="font-label text-label-md">Set</span>
+                        </span>
+                        {% else %}
+                        <span class="inline-flex items-center px-gutter-sm py-gutter-xs rounded-sm bg-light-surface-container-high dark:bg-dark-surface-container-high text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                            <span class="font-label text-label-md">Open</span>
+                        </span>
+                        {% endif %}
+                    </td>
+                    <td class="px-gutter-lg py-gutter-md whitespace-nowrap">
+                        {% if row.expired %}
+                        <span class="inline-flex items-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded-full bg-light-error-container dark:bg-dark-error-container text-light-on-error-container dark:text-dark-on-error-container">
+                            <span class="font-label text-label-md">{{ row.expiry_display }}</span>
+                        </span>
+                        {% elif row.expiry_display == "Never" %}
+                        <span class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Never</span>
+                        {% else %}
+                        <span class="font-body text-body-sm text-light-on-surface dark:text-dark-on-surface">{{ row.expiry_display }}</span>
+                        {% endif %}
+                    </td>
+                    <td class="px-gutter-lg py-gutter-md whitespace-nowrap">
+                        <span class="font-mono text-mono-sm tabular-nums text-light-on-surface dark:text-dark-on-surface">{{ row.downloads }}</span>
+                    </td>
+                    <td class="px-gutter-lg py-gutter-md whitespace-nowrap">
+                        <span class="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">{{ row.created_display }}</span>
+                    </td>
+                    <td class="px-gutter-lg py-gutter-md whitespace-nowrap">
+                        <a href="/s/{{ row.token }}" target="_blank" rel="noopener" title="Open the public share page"
+                           class="inline-flex items-center gap-gutter-xs font-mono text-mono-sm text-light-primary dark:text-dark-primary hover:underline">
+                            <span>/s/{{ row.token }}</span>
+                        </a>
+                    </td>
+                    <td class="px-gutter-lg py-gutter-md whitespace-nowrap text-right">
+                        <form hx-target="body" hx-post="/admin/share-delete" class="inline-flex">
+                            <input type="hidden" name="token" value="{{ row.token }}">
+                            <button type="submit" title="Revoke this share link"
+                                    class="inline-flex items-center justify-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-error-container dark:hover:bg-dark-error-container hover:text-light-error dark:hover:text-dark-error transition-colors duration-[100ms] ease-state-change">
+                                <span class="material-symbols-outlined text-[16px]" aria-hidden="true">link_off</span>
+                                <span class="font-label text-label-md whitespace-nowrap">Revoke</span>
+                            </button>
+                        </form>
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% endif %}
+</section>
 {% endblock %}
 
 {% block scripts %}

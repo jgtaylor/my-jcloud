@@ -146,10 +146,12 @@ async fn spawn_server(data_dir: PathBuf) -> TestServer {
             .service(web::resource("/settings/profile").route(web::post().to(ui::settings::save_profile)))
             .service(web::resource("/settings/ssh-key").route(web::post().to(ui::settings::add_ssh_key)))
             .service(web::resource("/settings/ssh-key-delete").route(web::post().to(ui::settings::delete_ssh_key)))
+            .service(web::resource("/settings/share-delete").route(web::post().to(ui::settings::share_delete)))
             .service(web::resource("/admin").route(web::get().to(ui::admin::dashboard)))
             .service(web::resource("/admin/edit").route(web::get().to(ui::admin::edit_user_form)).route(web::post().to(ui::admin::edit_user_save)))
             .service(web::resource("/admin/user").route(web::post().to(ui::admin::create_user)))
             .service(web::resource("/admin/password").route(web::post().to(ui::admin::set_password)))
+            .service(web::resource("/admin/share-delete").route(web::post().to(ui::admin::share_delete)))
             .service(web::resource("/admin/offboard").route(web::post().to(ui::admin::offboard)))
             .service(web::resource("/admin/onboard").route(web::post().to(ui::admin::onboard)))
             .service(web::resource("/admin/reindex").route(web::post().to(ui::admin::reindex)))
@@ -1168,6 +1170,163 @@ async fn share_directory_tree() {
     )
     .await;
     assert_eq!(status, 410, "expired zip is gone");
+
+    server._handle.abort();
+    std::fs::remove_dir_all(&data_dir).ok();
+}
+
+/// The admin console's "Public Share Links" panel shows every share across
+/// all users; the settings page shows only the viewer's own; revocation works
+/// from both sides (and is scoped correctly).
+#[actix_web::test]
+async fn share_listing_panels() {
+    let data_dir = temp_data_dir("share-panels");
+    let server = spawn_server(data_dir.clone()).await;
+    let pool = db::init_pool(&server.data_dir).await.expect("pool");
+
+    // Seed an admin and a regular user.
+    let mut cfg = config::AppConfig::default();
+    cfg.server.data_dir = data_dir.clone();
+    auth::users::create_user(&pool, &cfg, "overlord", "overlord@example.com", "admin")
+        .await
+        .expect("admin");
+    auth::users::create_user(&pool, &cfg, "mallory", "mallory@example.com", "user")
+        .await
+        .expect("user");
+
+    let admin_h = headers("overlord", "overlord@example.com");
+    let mallory_h = headers("mallory", "mallory@example.com");
+
+    /// Upload one file as a given user and return nothing (the index picks
+    /// the file up synchronously, so the share can point at it immediately).
+    async fn upload(addr: SocketAddr, user: &str, name: &str) {
+        let (ctype, body) = multipart("", &[("file", Some(name), b"payload".to_vec())]);
+        let hdrs = vec![
+            ("Remote-User".to_string(), user.to_string()),
+            ("Content-Type".to_string(), ctype),
+        ];
+        let (status, _) = http(addr, "POST", "/files/upload", &hdrs, &body).await;
+        assert_eq!(status, 200, "upload {name} as {user}");
+    }
+    upload(server.addr, "mallory", "mallory-report.txt").await;
+    upload(server.addr, "overlord", "overlord-notes.txt").await;
+
+    /// Create a share through the JSON endpoint and return its token.
+    async fn create_share(addr: SocketAddr, user: &str, file: &str, password: &str, expires: &str) -> String {
+        let mut h = headers(user, &format!("{user}@example.com"));
+        h.push(("Accept".to_string(), "application/json".to_string()));
+        let mut pairs: Vec<(&str, &str)> = vec![("file", file)];
+        if !password.is_empty() {
+            pairs.push(("password", password));
+        }
+        if !expires.is_empty() {
+            pairs.push(("expires", expires));
+        }
+        let (status, body) = http(addr, "POST", "/files/share", &h, &urlencoded_body(&pairs)).await;
+        assert_eq!(status, 200, "share created for {user}");
+        let json: serde_json::Value = serde_json::from_slice(&body).expect("share json");
+        json["token"].as_str().unwrap_or_default().to_string()
+    }
+
+    let m_password = create_share(
+        server.addr, "mallory", "mallory-report.txt", "pw1", "2099-01-02",
+    )
+    .await;
+    let m_expired = create_share(
+        server.addr, "mallory", "mallory-report.txt", "", "2000-01-01",
+    )
+    .await;
+    let o_open = create_share(server.addr, "overlord", "overlord-notes.txt", "", "").await;
+
+    // Admin console: every share, every owner, with password/expiry state.
+    let (status, body) = http(server.addr, "GET", "/admin", &admin_h, b"").await;
+    assert_eq!(status, 200, "admin dashboard");
+    let html = String::from_utf8_lossy(&body).to_string();
+    assert!(html.contains("Public Share Links"), "shares panel heading");
+    assert!(html.contains("mallory-report.txt"), "mallory's item listed");
+    assert!(html.contains("overlord-notes.txt"), "overlord's item listed");
+    assert!(html.contains(&format!("/s/{m_password}")), "mallory share link");
+    assert!(html.contains(&format!("/s/{o_open}")), "overlord share link");
+    // Password state badges.
+    assert!(html.contains(">Set<"), "password-set badge");
+    assert!(html.contains(">Open<"), "open badge");
+    // Expiry rendering: future, past, none.
+    assert!(html.contains("expires 2099-01-02"), "future expiry shown");
+    assert!(html.contains("expired 2000-01-01"), "past expiry shown");
+    assert!(html.contains("Never"), "no-expiry share shown");
+    assert!(html.contains("3 links"), "share count summary");
+    assert!(html.contains("2 active"), "active count (the expired one excluded)");
+
+    // Settings page: only mallory's own shares.
+    let (status, body) = http(server.addr, "GET", "/settings", &mallory_h, b"").await;
+    assert_eq!(status, 200, "settings page");
+    let html = String::from_utf8_lossy(&body).to_string();
+    assert!(html.contains("My Public Share Links"), "shares card heading");
+    assert!(html.contains(&format!("/s/{m_password}")), "own share listed");
+    assert!(html.contains(&format!("/s/{m_expired}")), "expired own share listed");
+    assert!(!html.contains(&format!("/s/{o_open}")), "other user's share hidden");
+    assert!(!html.contains("overlord-notes.txt"), "other user's item hidden");
+
+    // A non-admin cannot reach the admin console.
+    let (status, _) = http(server.addr, "GET", "/admin", &mallory_h, b"").await;
+    assert_eq!(status, 403, "non-admin forbidden");
+
+    // Admin revokes another user's share.
+    let (status, body) = http(
+        server.addr,
+        "POST",
+        "/admin/share-delete",
+        &admin_h,
+        &urlencoded_body(&[("token", m_password.as_str())]),
+    )
+    .await;
+    assert_eq!(status, 200, "admin revoke");
+    assert!(
+        String::from_utf8_lossy(&body).contains("revoked"),
+        "revoke confirmation"
+    );
+    let (status, body) = http(server.addr, "GET", "/settings", &mallory_h, b"").await;
+    assert_eq!(status, 200);
+    let html = String::from_utf8_lossy(&body).to_string();
+    assert!(!html.contains(&format!("/s/{m_password}")), "revoked share gone");
+    assert!(html.contains(&format!("/s/{m_expired}")), "sibling share remains");
+
+    // Settings revoke is owner-scoped: another user's token 404s.
+    let (status, _) = http(
+        server.addr,
+        "POST",
+        "/settings/share-delete",
+        &mallory_h,
+        &urlencoded_body(&[("token", o_open.as_str())]),
+    )
+    .await;
+    assert_eq!(status, 404, "other user's share not revocable via settings");
+
+    // Own settings revoke works.
+    let (status, body) = http(
+        server.addr,
+        "POST",
+        "/settings/share-delete",
+        &mallory_h,
+        &urlencoded_body(&[("token", m_expired.as_str())]),
+    )
+    .await;
+    assert_eq!(status, 200, "settings revoke");
+    assert!(
+        String::from_utf8_lossy(&body).contains("revoked"),
+        "revoke confirmation"
+    );
+    let (status, body) = http(server.addr, "GET", "/settings", &mallory_h, b"").await;
+    assert_eq!(status, 200);
+    let html = String::from_utf8_lossy(&body).to_string();
+    assert!(html.contains("No public share links yet."), "empty state after revokes");
+
+    // Admin console empty state for the revoked shares.
+    let (status, body) = http(server.addr, "GET", "/admin", &admin_h, b"").await;
+    assert_eq!(status, 200);
+    let html = String::from_utf8_lossy(&body).to_string();
+    assert!(html.contains("1 links"), "only overlord's share remains");
+    assert!(!html.contains(&format!("/s/{m_password}")), "revoked share gone from admin view");
 
     server._handle.abort();
     std::fs::remove_dir_all(&data_dir).ok();

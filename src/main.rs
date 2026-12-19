@@ -261,6 +261,10 @@ async fn run() -> anyhow::Result<()> {
                     .route(web::post().to(ui::settings::save_profile)),
             )
             .service(
+                web::resource("/settings/share-delete")
+                    .route(web::post().to(ui::settings::share_delete)),
+            )
+            .service(
                 web::resource("/admin")
                     .route(web::get().to(ui::admin::dashboard)),
             )
@@ -288,6 +292,10 @@ async fn run() -> anyhow::Result<()> {
             .service(
                 web::resource("/admin/password")
                     .route(web::post().to(ui::admin::set_password)),
+            )
+            .service(
+                web::resource("/admin/share-delete")
+                    .route(web::post().to(ui::admin::share_delete)),
             )
     })
     .bind(&bind)?
