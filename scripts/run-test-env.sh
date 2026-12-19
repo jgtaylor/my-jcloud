@@ -9,10 +9,12 @@
 #
 # All settings are injected through MYJCLOUD_* environment variables, so the
 # instance behaves exactly like the documented dev setup: port 8081, external
-# URL http://localhost:8081, request tracing, dev-user auth fallback, and its
-# SSH host key inside the data directory. Whatever currently holds port 8081
-# is stopped first (the SSH/rsync listener on 2222 belongs to the same binary
-# and dies with it).
+# URL http://localhost:8081, request tracing, and its SSH host key inside the
+# data directory. The web UI uses the built-in login page (local-login auth);
+# the former `dev_user` no-credential fallback has been removed — the first
+# login claims the admin account, after which admins manage accounts from the
+# Admin Console. Whatever currently holds port 8081 is stopped first (the
+# SSH/rsync listener on 2222 belongs to the same binary and dies with it).
 #
 # The server runs as a release build (opt-level 3, no debug assertions) and
 # sqlx query logging is off by default: both were measured to matter during
@@ -61,7 +63,6 @@ export MYJCLOUD_SERVER__PORT="$PORT"
 export MYJCLOUD_SERVER__DATA_DIR="$DATA_DIR"
 export MYJCLOUD_SERVER__EXTERNAL_URL="http://localhost:$PORT"
 export MYJCLOUD_SSH_RSYNC__HOST_KEY_PATH="$DATA_DIR/ssh_host_ed25519_key"
-export MYJCLOUD_AUTH__DEV_USER=jgtaylor
 
 echo "data dir : $DATA_DIR"
 echo "log      : $LOG"

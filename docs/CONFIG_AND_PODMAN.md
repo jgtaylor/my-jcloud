@@ -25,11 +25,16 @@ data_dir = "/data"
 version = "30.0.0.1"
 
 [auth]
-# Trust Remote-User / Remote-Email / Remote-Groups from Caddy + Authelia
+# Trust Remote-User / Remote-Email / Remote-Groups from Caddy + Authelia.
+# Optional: when headers are absent (no Authelia), my-jcloud falls back to
+# its built-in login page (/login) with locally stored Argon2id passwords.
 proxy_mode = true
 auto_create_users = true
 default_quota_gb = 25
 admin_group = "jcloud-admins"
+# HMAC key for local-login session cookies. When empty, a secret is generated
+# on first start and persisted to <data_dir>/db/session_secret (mode 0600).
+# session_secret = "..."
 
 [ssh_rsync]
 enabled = true
@@ -48,7 +53,25 @@ trashbin_retention_days = 30
 - `MYJCLOUD_SERVER__EXTERNAL_URL=https://example.com`
 - `MYJCLOUD_AUTH__PROXY_MODE=true`
 - `MYJCLOUD_AUTH__DEFAULT_QUOTA_GB=50`
+- `MYJCLOUD_AUTH__SESSION_SECRET=<hex>` (auto-generated when unset)
 - `MYJCLOUD_SSH_RSYNC__ENABLED=true`
+
+## 2a. Authentication channels
+
+my-jcloud does not require Authelia; it supports it. Web-UI requests are
+resolved in this order:
+
+1. `Remote-User` headers (Caddy + Authelia) when `proxy_mode = true`.
+2. HTTP Basic with a Nextcloud app password (scripted/curl access).
+3. Local-login session cookie issued by `POST /login` (Argon2id password on
+   `users.password_hash`; signed HMAC cookie, 24 h lifetime, revoked on
+   logout and password changes).
+
+When none resolves, every page redirects to `/login`. While no user has a
+local password yet, the first successful login creates (or claims, for an
+existing password-less account) the admin account (bootstrap mode). Admins
+can set/reset user passwords and edit accounts in the Admin Console; users
+can change their own password and profile under Settings.
 
 ## 3. Podman Deployment (`Containerfile` & Quadlet)
 - **Containerfile:** Multi-stage build compiling a release binary (`cargo build --release`) and copying it into `debian:bookworm-slim` (with `rsync` and `ca-certificates` installed). Runs as non-root UID `1000`.

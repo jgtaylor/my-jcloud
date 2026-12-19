@@ -22,19 +22,12 @@ pub fn random_token(len: usize) -> String {
 
 /// Hash an app password with Argon2id (argon2 0.6 PHC string format).
 pub fn hash_app_password(plain: &str) -> Result<String, AppError> {
-    use argon2::PasswordHasher;
-    Ok(argon2::Argon2::default()
-        .hash_password(plain.as_bytes())
-        .map_err(|e| AppError::Internal(format!("argon2 hash failed: {e}")))?
-        .to_string())
+    crate::auth::passwords::hash_password(plain)
 }
 
 /// Verify an app password against its stored Argon2id PHC hash.
 pub fn verify_app_password(plain: &str, phc_hash: &str) -> bool {
-    use argon2::PasswordVerifier;
-    argon2::Argon2::default()
-        .verify_password(plain.as_bytes(), phc_hash)
-        .is_ok()
+    crate::auth::passwords::verify_password(plain, phc_hash)
 }
 
 /// Store a newly generated app password for a user.

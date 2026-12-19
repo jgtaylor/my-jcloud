@@ -1,0 +1,110 @@
+{% extends "base.html" %}
+{% block title %}Edit {{ target.username }} — my-jcloud{% endblock %}
+
+{% block breadcrumb %}
+<nav aria-label="Breadcrumb">
+    <ol class="flex flex-wrap items-center gap-gutter-xs">
+        <li class="inline-flex items-center gap-gutter-xs">
+            <a href="/files?dir=" class="inline-flex items-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low hover:text-light-on-surface dark:hover:text-dark-on-surface transition-colors duration-[100ms] ease-state-change">
+                <span class="material-symbols-outlined text-[18px] text-light-primary dark:text-dark-primary" aria-hidden="true">hard_drive</span>
+                <span class="font-body text-body-sm whitespace-nowrap">All Files</span>
+            </a>
+            <span class="material-symbols-outlined text-[16px] text-light-on-surface-variant dark:text-dark-on-surface-variant" aria-hidden="true">chevron_right</span>
+        </li>
+        <li class="inline-flex items-center gap-gutter-xs">
+            <a href="/admin" class="inline-flex items-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low hover:text-light-on-surface dark:hover:text-dark-on-surface transition-colors duration-[100ms] ease-state-change">
+                <span class="material-symbols-outlined text-[18px] text-light-primary dark:text-dark-primary" aria-hidden="true">admin_panel_settings</span>
+                <span class="font-body text-body-sm whitespace-nowrap">Admin Console</span>
+            </a>
+            <span class="material-symbols-outlined text-[16px] text-light-on-surface-variant dark:text-dark-on-surface-variant" aria-hidden="true">chevron_right</span>
+        </li>
+        <li aria-current="page" class="inline-flex items-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded bg-light-surface-container-low dark:bg-dark-surface-container-low">
+            <span class="material-symbols-outlined text-[18px] text-light-primary dark:text-dark-primary" aria-hidden="true">edit</span>
+            <span class="font-label text-label-lg text-light-on-surface dark:text-dark-on-surface whitespace-nowrap">Edit {{ target.username }}</span>
+        </li>
+    </ol>
+</nav>
+{% endblock %}
+
+{% block content %}
+<div class="flex flex-col gap-gutter-xs">
+    <h1 class="font-headline text-headline-lg text-light-on-surface dark:text-dark-on-surface text-balance">Edit user</h1>
+    <p class="font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant text-pretty">Update the profile, role, status, or quota for <strong class="font-body text-body-md text-light-on-surface dark:text-dark-on-surface">{{ target.username }}</strong>. The username itself is immutable (it names the storage directory).</p>
+</div>
+
+{% if !message.is_empty() %}
+<div id="admin-message" role="status" class="rounded border border-light-error dark:border-dark-error bg-light-error-container dark:bg-dark-error-container px-gutter-lg py-gutter-md flex items-center gap-gutter-sm">
+    <span class="material-symbols-outlined text-[18px] text-light-error dark:text-dark-error" aria-hidden="true">error</span>
+    <span class="font-body text-body-md text-light-error dark:text-dark-error">{{ message }}</span>
+</div>
+{% endif %}
+
+<section aria-labelledby="edit-user-heading" class="rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest p-gutter-lg flex flex-col gap-gutter-lg">
+    <div class="flex items-center justify-between gap-gutter-md">
+        <h2 id="edit-user-heading" class="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">Account settings</h2>
+        <span class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">{{ target.used_display }} used</span>
+    </div>
+
+    <form hx-target="body" hx-post="/admin/edit" method="post" action="/admin/edit" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-gutter-md items-end">
+        <input type="hidden" name="id" value="{{ target.id }}">
+
+        <div class="lg:col-span-3 flex flex-col gap-gutter-xs">
+            <span class="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">Username</span>
+            <input type="text" value="{{ target.username }}" disabled aria-label="Username (immutable)"
+                   class="w-full px-gutter-md py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-high font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+        </div>
+        <div class="lg:col-span-4 flex flex-col gap-gutter-xs">
+            <label for="edit-display-name" class="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">Display name</label>
+            <input id="edit-display-name" type="text" name="display_name" value="{{ target.display_name }}" required maxlength="128"
+                   class="w-full px-gutter-md py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest text-body-md font-body text-light-on-surface dark:text-dark-on-surface focus:border-light-primary dark:focus:border-dark-primary focus:ring-1 focus:ring-light-primary dark:focus:ring-dark-primary focus:outline-none">
+        </div>
+        <div class="lg:col-span-5 flex flex-col gap-gutter-xs">
+            <label for="edit-email" class="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">Email</label>
+            <input id="edit-email" type="email" name="email" value="{{ target.email }}" required maxlength="254"
+                   class="w-full px-gutter-md py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest text-body-md font-body text-light-on-surface dark:text-dark-on-surface focus:border-light-primary dark:focus:border-dark-primary focus:ring-1 focus:ring-light-primary dark:focus:ring-dark-primary focus:outline-none">
+        </div>
+
+        <div class="lg:col-span-3 flex flex-col gap-gutter-xs">
+            <label for="edit-role" class="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">Role</label>
+            <select id="edit-role" name="role"
+                    class="w-full px-gutter-md py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest text-body-md font-body text-light-on-surface dark:text-dark-on-surface focus:border-light-primary dark:focus:border-dark-primary focus:outline-none">
+                <option value="user" {% if target.role == "user" %}selected{% endif %}>User</option>
+                <option value="admin" {% if target.role == "admin" %}selected{% endif %}>Admin</option>
+            </select>
+        </div>
+        <div class="lg:col-span-3 flex flex-col gap-gutter-xs">
+            <span class="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">Status</span>
+            {% if target_offboarded %}
+            <input type="text" value="offboarded" disabled aria-label="Status (offboarded — use Re-enable on the dashboard)"
+                   class="w-full px-gutter-md py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-high font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant">
+            <span class="font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Offboarded accounts keep their status here; use Re-enable on the dashboard.</span>
+            {% else %}
+            <select id="edit-status" name="status"
+                    class="w-full px-gutter-md py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest text-body-md font-body text-light-on-surface dark:text-dark-on-surface focus:border-light-primary dark:focus:border-dark-primary focus:outline-none">
+                <option value="active" {% if target.status == "active" %}selected{% endif %}>Active</option>
+                <option value="suspended" {% if target.status == "suspended" %}selected{% endif %}>Suspended</option>
+            </select>
+            {% endif %}
+        </div>
+        <div class="lg:col-span-3 flex flex-col gap-gutter-xs">
+            <label for="edit-quota" class="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">Quota (GiB)</label>
+            <input id="edit-quota" type="number" name="quota_gb" value="{{ target.quota_gib_input }}" min="1" placeholder="unlimited"
+                   class="w-full px-gutter-md py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest font-mono text-mono-sm tabular-nums text-light-on-surface dark:text-dark-on-surface placeholder:text-light-on-surface-variant dark:placeholder:text-dark-on-surface-variant focus:border-light-primary dark:focus:border-dark-primary focus:ring-1 focus:ring-light-primary dark:focus:ring-dark-primary focus:outline-none">
+            <span class="font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Leave blank for unlimited.</span>
+        </div>
+
+        <div class="lg:col-span-12 flex items-center justify-end gap-gutter-md">
+            <a href="/admin" class="inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-high transition-colors duration-[100ms] ease-state-change">
+                <span class="font-label text-label-md whitespace-nowrap">Cancel</span>
+            </a>
+            <button type="submit" class="inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-gutter-sm rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary hover:opacity-90 transition-colors duration-[100ms] ease-state-change">
+                <span class="material-symbols-outlined text-[18px]" aria-hidden="true">save</span>
+                <span class="font-label text-label-md whitespace-nowrap">Save changes</span>
+            </button>
+        </div>
+    </form>
+</section>
+{% endblock %}
+
+{% block scripts %}
+{% endblock %}

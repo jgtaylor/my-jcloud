@@ -20,7 +20,7 @@ async fn main() -> std::io::Result<()> {
     // the tracing subscriber so RUST_LOG covers everything uniformly.
     tracing_log::LogTracer::init().ok();
 
-    run().await.map_err(|err| std::io::Error::new(std::io::ErrorKind::Other, err))
+    run().await.map_err(std::io::Error::other)
 }
 
 async fn run() -> anyhow::Result<()> {
@@ -38,6 +38,11 @@ async fn run() -> anyhow::Result<()> {
 
     let pool = db::init_pool(&config.server.data_dir).await?;
 
+    // Session secret for the local-login fallback channel: use the configured
+    // value, or generate and persist one under <data_dir>/db/session_secret.
+    let mut config = config;
+    auth::sessions::ensure_secret(&mut config)?;
+
     // Embedded SSH server for rsync-over-SSH (port 2222 by default).
     if config.ssh_rsync.enabled {
         let ssh_pool = pool.clone();
@@ -53,7 +58,8 @@ async fn run() -> anyhow::Result<()> {
     tracing::info!(%bind, "starting my-jcloud");
 
     HttpServer::new(move || {
-        let app = App::new()
+        
+        App::new()
             .app_data(web::Data::new(pool.clone()))
             .app_data(web::Data::new(config.clone()))
             // Request/access logging (bridged into tracing by LogTracer in
@@ -117,6 +123,17 @@ async fn run() -> anyhow::Result<()> {
                 web::resource("/")
                     .route(web::get().to(|| async { web::Redirect::to("/files") })),
             )
+            // Local login (Authelia-less fallback channel)
+            .service(
+                web::resource("/login")
+                    .route(web::get().to(ui::login::show))
+                    .route(web::post().to(ui::login::submit)),
+            )
+            .service(
+                web::resource("/logout")
+                    .route(web::get().to(ui::login::logout))
+                    .route(web::post().to(ui::login::logout)),
+            )
             .service(
                 web::resource("/files")
                     .route(web::get().to(ui::files::list)),
@@ -171,8 +188,21 @@ async fn run() -> anyhow::Result<()> {
                     .route(web::post().to(ui::settings::delete_ssh_key)),
             )
             .service(
+                web::resource("/settings/password")
+                    .route(web::post().to(ui::settings::change_password)),
+            )
+            .service(
+                web::resource("/settings/profile")
+                    .route(web::post().to(ui::settings::save_profile)),
+            )
+            .service(
                 web::resource("/admin")
                     .route(web::get().to(ui::admin::dashboard)),
+            )
+            .service(
+                web::resource("/admin/edit")
+                    .route(web::get().to(ui::admin::edit_user_form))
+                    .route(web::post().to(ui::admin::edit_user_save)),
             )
             .service(
                 web::resource("/admin/user")
@@ -189,8 +219,11 @@ async fn run() -> anyhow::Result<()> {
             .service(
                 web::resource("/admin/reindex")
                     .route(web::post().to(ui::admin::reindex)),
-            );
-        app
+            )
+            .service(
+                web::resource("/admin/password")
+                    .route(web::post().to(ui::admin::set_password)),
+            )
     })
     .bind(&bind)?
     .run()

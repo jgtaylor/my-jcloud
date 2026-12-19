@@ -4,9 +4,17 @@ Podman Compose stack for a production-style deployment:
 
 - **my-jcloud** — storage server (built from `../Containerfile`), HTTP on
   8080 (internal) and rsync-over-SSH on 2222 (published).
-- **Authelia** — SSO portal; protects the web UI with 2FA.
+- **Authelia** — SSO portal; protects the web UI with 2FA. *(Optional — see
+  below.)*
 - **Caddy** — reverse proxy with automatic TLS for the app domain and the
   Authelia portal subdomain.
+
+> **Authelia is optional.** my-jcloud works with or without it. With the stack
+> below, the web UI is gated by Authelia SSO. Without Authelia (headers never
+> injected), my-jcloud falls back to its own built-in login page at `/login`:
+> usernames/passwords are stored as Argon2id hashes in its database, and a
+> successful login issues a session cookie. The first login on a fresh install
+> creates the admin account. See the root `README.md` ("Authentication").
 
 ## Files
 
@@ -54,11 +62,19 @@ rootful, or republish Caddy on 8080/8443 behind an existing proxy.
    `Remote-User` / `Remote-Groups` / `Remote-Email` / `Remote-Name`, which
    my-jcloud trusts (`auth.proxy_mode = true`). The `jcloud-admins` group
    gates `/admin` (2FA required).
+
+   **Without Authelia** (no headers injected): my-jcloud serves its own login
+   page at `/login` for every page. Local passwords live in my-jcloud's own
+   database (Argon2id hashes, `users.password_hash`); the first login creates
+   the admin account, after which admins can set/reset passwords for other
+   users in the Admin Console and users can change their own under Settings.
+   The `jcloud-admins` group rule only applies to header-authenticated
+   identities — local logins keep whatever role their account has.
 2. **Nextcloud Desktop/Mobile clients** (`/remote.php`, `/ocs`,
    `/status.php`, `/index.php/login/v2`): Caddy bypasses Authelia; clients
    authenticate with per-device app passwords obtained via Nextcloud Login
-   Flow v2 (the browser still goes through the SSO-protected portal to
-   approve the login).
+   Flow v2. The browser approval step works through the SSO-protected portal
+   *or* through my-jcloud's own login page when Authelia is not involved.
 3. **rsync over SSH** (port 2222, direct to my-jcloud): public-key auth
    against keys registered in the web UI; only `rsync --server` runs, jailed
    to the user's files root.

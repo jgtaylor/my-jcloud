@@ -14,16 +14,28 @@ opt-level = 2
 [dependencies]
 # Web & Async Runtime
 actix-web = "4.23.0"
-actix-files = "0.7.8"
 actix-multipart = "0.8.11"
 tokio = { version = "1.54.2", features = ["full"] }
 tokio-util = "0.7"
 futures-util = "0.3"
 
-# WebDAV & XML
-dav-server = "0.12.0"
-quick-xml = { version = "0.37", features = ["serialize"] }
+# WebDAV
 mime_guess = "2.0"
+
+# Media: server-side thumbnails. `image` only carries the decoders/encoders
+# we need (jpeg/png/gif/webp/bmp/tiff/avif/ico in, jpeg out). Metadata
+# extraction (EXIF, ID3, MP4, EBML, RIFF, FLAC/OGG comments) is hand-rolled
+# in `src/media.rs` to avoid pulling in a codec stack.
+image = { version = "0.25", default-features = false, features = [
+    "jpeg",
+    "png",
+    "gif",
+    "webp",
+    "bmp",
+    "tiff",
+    "avif",
+    "ico",
+] }
 
 # Database (SQLite)
 sqlx = { version = "0.9.1", features = ["runtime-tokio", "sqlite", "uuid", "chrono", "migrate"] }
@@ -33,6 +45,7 @@ russh = "0.65.4"
 
 # Security & Auth
 argon2 = "0.6.0"
+hmac = "0.12"
 rand = "0.10"
 base64 = "0.22"
 sha2 = "0.10"
@@ -44,9 +57,8 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 serde_urlencoded = "0.7"
 
-# Frontend Templating & Asset Embedding
+# Frontend Templating
 askama = "0.16.1"
-rust-embed = { version = "8.14.0", features = ["compression", "mime-guess"] }
 
 # Utilities & Observability
 uuid = { version = "1.16", features = ["v7", "serde"] }
@@ -56,7 +68,6 @@ anyhow = "1.0"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tracing-log = "0.2"
-walkdir = "2.5"
 zstd = "0.13"
 tar = "0.4"
 

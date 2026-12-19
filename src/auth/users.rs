@@ -130,16 +130,97 @@ pub async fn create_user(
     })
 }
 
+/// Fetch the stored local-login password hash (Argon2id PHC) for a user.
+///
+/// `None` means the user has never set a local password: they can only
+/// authenticate via reverse-proxy headers or app-password Basic auth.
+pub async fn get_password_hash(
+    pool: &SqlitePool,
+    user_id: &str,
+) -> Result<Option<String>, AppError> {
+    let row = sqlx::query_scalar::<_, Option<String>>(
+        "SELECT password_hash FROM users WHERE id = ?",
+    )
+    .bind(user_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.flatten())
+}
+
+/// Store (or replace) a user's local-login password hash.
+pub async fn set_password(pool: &SqlitePool, user_id: &str, hash: &str) -> Result<(), AppError> {
+    let now = now_utc();
+    sqlx::query(
+        "UPDATE users SET password_hash = ?, password_updated_at = ?, updated_at = ? WHERE id = ?",
+    )
+    .bind(hash)
+    .bind(&now)
+    .bind(&now)
+    .bind(user_id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Whether any user has a local-login password configured yet.
+///
+/// While this is false the login page runs in bootstrap mode: the first
+/// successful login creates/claims an admin account (see `web::login`).
+pub async fn any_password_configured(pool: &SqlitePool) -> Result<bool, AppError> {
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users WHERE password_hash IS NOT NULL")
+        .fetch_one(pool)
+        .await?;
+    Ok(count > 0)
+}
+
+/// Record a local-password (re)set in the lifecycle audit trail.
+pub async fn audit_password_set(
+    pool: &SqlitePool,
+    actor_username: &str,
+    target_username: &str,
+) -> Result<(), AppError> {
+    sqlx::query(
+        "INSERT INTO lifecycle_audit_log (actor_username, target_username, action, \
+         details_json, created_at) VALUES (?, ?, 'SET_PASSWORD', ?, ?)",
+    )
+    .bind(actor_username)
+    .bind(target_username)
+    .bind("{}")
+    .bind(now_utc())
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Record a profile/role/status/quota edit in the lifecycle audit trail.
+///
+/// `details_json` carries an old→new diff of only the fields that changed,
+/// so administrators can reconstruct what an edit did.
+pub async fn audit_user_edit(
+    pool: &SqlitePool,
+    actor_username: &str,
+    target_username: &str,
+    details_json: &str,
+) -> Result<(), AppError> {
+    sqlx::query(
+        "INSERT INTO lifecycle_audit_log (actor_username, target_username, action, \
+         details_json, created_at) VALUES (?, ?, 'USER_EDIT', ?, ?)",
+    )
+    .bind(actor_username)
+    .bind(target_username)
+    .bind(details_json)
+    .bind(now_utc())
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
 /// Resolve an authenticated browser identity from reverse-proxy headers.
 ///
 /// When `auth.proxy_mode` is enabled, trusts `Remote-User` /
 /// `Remote-Email` / `Remote-Groups` injected by Caddy + Authelia and
 /// auto-provisions the user on first login if `auth.auto_create_users`.
 /// Returns an error when the identity is missing or not permitted.
-///
-/// When no headers are present and `auth.dev_user` is configured, that
-/// username is used instead (with admin rights) so the web UI works on a
-/// bare localhost without a reverse proxy.
 pub async fn authenticate_from_headers(
     pool: &SqlitePool,
     config: &AppConfig,
@@ -147,13 +228,8 @@ pub async fn authenticate_from_headers(
     remote_email: Option<&str>,
     remote_groups: &[String],
 ) -> Result<UserRow, AppError> {
-    let dev_fallback = remote_user.is_none() && config.auth.dev_user.is_some();
-    let username = match (remote_user, config.auth.dev_user.as_deref()) {
-        (Some(u), _) => Some(u),
-        (None, Some(dev)) => Some(dev),
-        (None, None) => None,
-    }
-    .ok_or_else(|| AppError::Unauthorized("missing Remote-User header".to_string()))?;
+    let username = remote_user
+        .ok_or_else(|| AppError::Unauthorized("missing Remote-User header".to_string()))?;
 
     match get_user_by_username(pool, username).await? {
         Some(user) => {
@@ -170,12 +246,10 @@ pub async fn authenticate_from_headers(
                 .filter(|e| !e.is_empty())
                 .map(|e| e.to_string())
                 .unwrap_or_else(|| format!("{username}@users.local"));
-            // The dev fallback always gets admin rights (no proxy supplies
-            // groups); header auth follows the admin_group membership.
-            let role = if dev_fallback
-                || remote_groups
-                    .iter()
-                    .any(|g| g == &config.auth.admin_group)
+            // Admin rights follow the admin_group membership.
+            let role = if remote_groups
+                .iter()
+                .any(|g| g == &config.auth.admin_group)
             {
                 "admin"
             } else {

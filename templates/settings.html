@@ -26,6 +26,88 @@
     <p class="font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant text-pretty">Manage Nextcloud client app passwords and Rsync-over-SSH public keys for your self-hosted account.</p>
 </div>
 
+<!-- Card: Profile (self-edit) -->
+<section aria-labelledby="card-profile-title" class="rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest p-gutter-xl flex flex-col gap-gutter-xl">
+    <div class="flex flex-col gap-gutter-xs">
+        <div class="flex items-center gap-gutter-sm">
+            <span class="material-symbols-outlined text-[20px] text-light-primary dark:text-dark-primary" aria-hidden="true">badge</span>
+            <h2 id="card-profile-title" class="font-headline text-headline-md text-light-on-surface dark:text-dark-on-surface">Profile</h2>
+        </div>
+        <p class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant text-pretty">Update your display name and email address. Role and quota are managed by an administrator.</p>
+    </div>
+
+    {% if !profile_message.is_empty() %}
+    <div role="status" class="rounded border border-light-primary dark:border-dark-primary bg-light-secondary-container dark:bg-dark-secondary-container px-gutter-lg py-gutter-md flex items-center gap-gutter-sm">
+        <span class="material-symbols-outlined text-[18px] text-light-on-secondary-container dark:text-dark-on-secondary-container" aria-hidden="true">check_circle</span>
+        <span class="font-body text-body-sm text-light-on-secondary-container dark:text-dark-on-secondary-container">{{ profile_message }}</span>
+    </div>
+    {% endif %}
+
+    <form hx-target="body" hx-post="/settings/profile" class="grid grid-cols-1 sm:grid-cols-2 gap-gutter-md items-end">
+        <div class="flex flex-col gap-gutter-xs">
+            <label for="profile-display-name" class="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">Display name</label>
+            <input id="profile-display-name" type="text" name="display_name" value="{{ user_display }}" required maxlength="128"
+                   class="w-full px-gutter-md py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest text-body-md font-body text-light-on-surface dark:text-dark-on-surface focus:border-light-primary dark:focus:border-dark-primary focus:ring-1 focus:ring-light-primary dark:focus:ring-dark-primary focus:outline-none">
+        </div>
+        <div class="flex flex-col gap-gutter-xs">
+            <label for="profile-email" class="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">Email</label>
+            <input id="profile-email" type="email" name="email" value="{{ user_email }}" required maxlength="254"
+                   class="w-full px-gutter-md py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest text-body-md font-body text-light-on-surface dark:text-dark-on-surface focus:border-light-primary dark:focus:border-dark-primary focus:ring-1 focus:ring-light-primary dark:focus:ring-dark-primary focus:outline-none">
+        </div>
+        <div class="sm:col-span-2 flex justify-end">
+            <button type="submit" class="inline-flex items-center justify-center gap-gutter-sm px-gutter-lg py-gutter-sm rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary hover:opacity-90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-light-primary dark:focus-visible:outline-dark-primary transition-opacity duration-[100ms] ease-state-change">
+                <span class="material-symbols-outlined text-[18px]" aria-hidden="true">save</span>
+                <span class="font-label text-label-lg whitespace-nowrap">Save profile</span>
+            </button>
+        </div>
+    </form>
+</section>
+
+<!-- Card: Login & Password (local auth fallback) -->
+<section aria-labelledby="card-password-title" class="rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest p-gutter-xl flex flex-col gap-gutter-xl">
+    <div class="flex flex-col gap-gutter-xs">
+        <div class="flex items-center gap-gutter-sm">
+            <span class="material-symbols-outlined text-[20px] text-light-primary dark:text-dark-primary" aria-hidden="true">lock</span>
+            <h2 id="card-password-title" class="font-headline text-headline-md text-light-on-surface dark:text-dark-on-surface">Login &amp; Password</h2>
+        </div>
+        <p class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant text-pretty">
+            {% if has_password %}
+            Change the local password used when signing in directly (without the SSO portal).
+            {% else %}
+            No local password is set yet — signing in directly requires one. Set it here; it is stored as an Argon2id hash.
+            {% endif %}
+        </p>
+    </div>
+
+    {% if !password_message.is_empty() %}
+    <div role="status" class="rounded border border-light-primary dark:border-dark-primary bg-light-secondary-container dark:bg-dark-secondary-container px-gutter-lg py-gutter-md flex items-center gap-gutter-sm">
+        <span class="material-symbols-outlined text-[18px] text-light-on-secondary-container dark:text-dark-on-secondary-container" aria-hidden="true">check_circle</span>
+        <span class="font-body text-body-sm text-light-on-secondary-container dark:text-dark-on-secondary-container">{{ password_message }}</span>
+    </div>
+    {% endif %}
+
+    <form hx-target="body" hx-post="/settings/password" class="flex flex-col gap-gutter-md rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low p-gutter-lg">
+        {% if has_password %}
+        <div class="flex flex-col gap-gutter-xs">
+            <label for="current-password" class="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">Current password</label>
+            <input id="current-password" type="password" name="current" autocomplete="current-password" required
+                   class="w-full px-gutter-md py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest text-body-md font-body text-light-on-surface dark:text-dark-on-surface focus:border-light-primary dark:focus:border-dark-primary focus:ring-1 focus:ring-light-primary dark:focus:ring-dark-primary focus:outline-none">
+        </div>
+        {% endif %}
+        <div class="flex flex-col gap-gutter-xs">
+            <label for="new-password" class="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">New password</label>
+            <input id="new-password" type="password" name="password" autocomplete="{% if has_password %}new-password{% else %}current-password{% endif %}" required
+                   class="w-full px-gutter-md py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest text-body-md font-body text-light-on-surface dark:text-dark-on-surface focus:border-light-primary dark:focus:border-dark-primary focus:ring-1 focus:ring-light-primary dark:focus:ring-dark-primary focus:outline-none">
+        </div>
+        <div class="flex justify-end">
+            <button type="submit" class="inline-flex items-center justify-center gap-gutter-sm px-gutter-lg py-gutter-sm rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary hover:opacity-90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-light-primary dark:focus-visible:outline-dark-primary transition-opacity duration-[100ms] ease-state-change">
+                <span class="material-symbols-outlined text-[18px]" aria-hidden="true">password</span>
+                <span class="font-label text-label-lg whitespace-nowrap">{% if has_password %}Change password{% else %}Set password{% endif %}</span>
+            </button>
+        </div>
+    </form>
+</section>
+
 <!-- Card: Connected Devices & App Passwords -->
 <section aria-labelledby="card-devices-title" class="rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest p-gutter-xl flex flex-col gap-gutter-xl">
     <div class="flex flex-col gap-gutter-xs">

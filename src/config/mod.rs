@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 /// See `docs/CONFIG_AND_PODMAN.md`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
+#[derive(Default)]
 pub struct AppConfig {
     pub server: ServerConfig,
     pub auth: AuthConfig,
@@ -24,16 +25,6 @@ pub struct AppConfig {
     pub retention: RetentionConfig,
 }
 
-impl Default for AppConfig {
-    fn default() -> Self {
-        Self {
-            server: ServerConfig::default(),
-            auth: AuthConfig::default(),
-            ssh_rsync: SshRsyncConfig::default(),
-            retention: RetentionConfig::default(),
-        }
-    }
-}
 
 /// `[server]` section.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -75,11 +66,10 @@ pub struct AuthConfig {
     pub default_quota_gb: u64,
     /// Group (from `Remote-Groups`) whose members receive `role = 'admin'`.
     pub admin_group: String,
-    /// Dev convenience: identity to use when no reverse-proxy headers are
-    /// present, so the web UI works on a bare localhost without Caddy +
-    /// Authelia. The user is provisioned (if missing) with admin rights.
-    /// Left unset in production, where headers are always injected.
-    pub dev_user: Option<String>,
+    /// HMAC key for browser session cookies (local-login fallback auth).
+    /// When empty, a secret is generated on first startup and persisted to
+    /// `<data_dir>/db/session_secret` (see `auth::sessions::ensure_secret`).
+    pub session_secret: String,
 }
 
 impl Default for AuthConfig {
@@ -89,7 +79,7 @@ impl Default for AuthConfig {
             auto_create_users: true,
             default_quota_gb: 25,
             admin_group: "jcloud-admins".to_string(),
-            dev_user: None,
+            session_secret: String::new(),
         }
     }
 }

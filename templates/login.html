@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Sign in — my-jcloud</title>
+
+    <!-- Fonts: Wix Madefor Display (headlines), Instrument Sans (UI), Material Symbols (icons) -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600;700&amp;family=Wix+Madefor+Display:wght@600;700&amp;display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+
+    <!-- Tailwind CSS v4 browser build + my-jcloud design tokens (same theme as the app shell) -->
+    <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
+    <style type="text/tailwindcss">
+        @custom-variant dark (&:where(.dark, .dark *));
+        @theme {
+            --color-light-primary: #3525CD;
+            --color-light-on-primary: #FFFFFF;
+            --color-light-secondary-container: #E2DFFF;
+            --color-light-on-secondary-container: #1D00A5;
+            --color-light-error: #BA1A1A;
+            --color-light-error-container: #FFDAD6;
+            --color-light-on-error-container: #93000A;
+            --color-light-background: #FCF8FF;
+            --color-light-on-background: #1B1B24;
+            --color-light-surface: #FCF8FF;
+            --color-light-surface-container-lowest: #FFFFFF;
+            --color-light-surface-container-low: #F5F2FF;
+            --color-light-surface-container-high: #EAE6F4;
+            --color-light-on-surface: #1B1B24;
+            --color-light-on-surface-variant: #464555;
+            --color-light-outline-variant: #C7C4D8;
+
+            --color-dark-primary: #C3C0FF;
+            --color-dark-on-primary: #1D00A5;
+            --color-dark-secondary-container: #413F82;
+            --color-dark-on-secondary-container: #DAD7FF;
+            --color-dark-error: #FFB4AB;
+            --color-dark-error-container: #93000A;
+            --color-dark-on-error-container: #FFDAD6;
+            --color-dark-background: #13121B;
+            --color-dark-on-background: #E4E1EE;
+            --color-dark-surface: #13121B;
+            --color-dark-surface-container-lowest: #0E0D16;
+            --color-dark-surface-container-low: #1B1B24;
+            --color-dark-surface-container-high: #2A2933;
+            --color-dark-on-surface: #E4E1EE;
+            --color-dark-on-surface-variant: #464555;
+            --color-dark-outline-variant: #C7C4D8;
+
+            --radius-sm: 6px;
+            --radius: 8px;
+            --radius-md: 12px;
+
+            --spacing-gutter-xs: 4px;
+            --spacing-gutter-sm: 8px;
+            --spacing-gutter-md: 12px;
+            --spacing-gutter-lg: 16px;
+            --spacing-gutter-xl: 24px;
+
+            --font-headline: "Wix Madefor Display", sans-serif;
+            --font-body: "Instrument Sans", sans-serif;
+            --font-label: "Instrument Sans", sans-serif;
+
+            --text-headline-md: 20px;
+            --text-headline-md--line-height: 28px;
+            --text-body-md: 14px;
+            --text-body-md--line-height: 20px;
+            --text-body-sm: 13px;
+            --text-body-sm--line-height: 18px;
+            --text-label-lg: 14px;
+            --text-label-lg--line-height: 20px;
+        }
+    </style>
+    <style>
+        .material-symbols-outlined {
+            display: inline-block; width: 1em; height: 1em;
+            line-height: 1 !important; box-sizing: content-box;
+            overflow: hidden; white-space: nowrap; vertical-align: middle;
+        }
+    </style>
+    <script>
+        (function () {
+            try {
+                if (localStorage.getItem('my-jcloud-theme') === 'dark') {
+                    document.documentElement.classList.add('dark');
+                }
+            } catch (e) {}
+        })();
+    </script>
+</head>
+<body class="bg-light-background dark:bg-dark-background text-light-on-surface dark:text-dark-on-surface font-body antialiased">
+    <div class="min-h-screen flex items-center justify-center p-gutter-xl">
+        <main class="w-full max-w-[400px] flex flex-col gap-gutter-xl">
+
+            <!-- Brand -->
+            <div class="flex flex-col items-center gap-gutter-sm">
+                <span class="inline-flex items-center justify-center w-12 h-12 rounded-md bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary">
+                    <span class="material-symbols-outlined text-[26px]" aria-hidden="true">cloud_done</span>
+                </span>
+                <h1 class="font-headline text-headline-md text-light-on-surface dark:text-dark-on-surface">Sign in to my-jcloud</h1>
+                <p class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant text-center">
+                    Self-hosted Nextcloud-compatible cloud storage
+                </p>
+            </div>
+
+            <!-- Error banner -->
+            {% if !error.is_empty() %}
+            <div role="alert" class="rounded-md border border-light-error dark:border-dark-error bg-light-error-container dark:bg-dark-error-container px-gutter-lg py-gutter-md flex items-start gap-gutter-sm">
+                <span class="material-symbols-outlined text-[18px] text-light-on-error-container dark:text-dark-on-error-container mt-0.5" aria-hidden="true">error</span>
+                <span class="font-body text-body-sm text-light-on-error-container dark:text-dark-on-error-container">{{ error }}</span>
+            </div>
+            {% endif %}
+
+            <!-- Login card -->
+            <section class="rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest p-gutter-xl shadow-sm">
+                <form method="post" action="/login" class="flex flex-col gap-gutter-lg">
+                    {% if !redirect.is_empty() %}
+                    <input type="hidden" name="redirect" value="{{ redirect }}">
+                    {% endif %}
+
+                    <div class="flex flex-col gap-gutter-xs">
+                        <label for="login-username" class="font-label text-label-lg text-light-on-surface dark:text-dark-on-surface">Username</label>
+                        <input id="login-username" type="text" name="username" value="{{ username }}" autocomplete="username" autofocus required
+                               class="w-full px-gutter-md py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest text-body-md font-body text-light-on-surface dark:text-dark-on-surface focus:border-light-primary dark:focus:border-dark-primary focus:ring-1 focus:ring-light-primary dark:focus:ring-dark-primary focus:outline-none">
+                    </div>
+
+                    {% if bootstrap %}
+                    <!-- Bootstrap mode: no local password exists yet, so the
+                         first account created here becomes the administrator. -->
+                    <div class="rounded border border-light-primary dark:border-dark-primary bg-light-secondary-container dark:bg-dark-secondary-container px-gutter-lg py-gutter-md flex items-start gap-gutter-sm">
+                        <span class="material-symbols-outlined text-[18px] text-light-on-secondary-container dark:text-dark-on-secondary-container mt-0.5" aria-hidden="true">admin_panel_settings</span>
+                        <span class="font-body text-body-sm text-light-on-secondary-container dark:text-dark-on-secondary-container">First-run setup: no local password is configured yet. The account you create here becomes the administrator.</span>
+                    </div>
+                    <div class="flex flex-col gap-gutter-xs">
+                        <label for="login-email" class="font-label text-label-lg text-light-on-surface dark:text-dark-on-surface">Email <span class="text-light-on-surface-variant dark:text-dark-on-surface-variant">(optional)</span></label>
+                        <input id="login-email" type="email" name="email" autocomplete="email"
+                               class="w-full px-gutter-md py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest text-body-md font-body text-light-on-surface dark:text-dark-on-surface focus:border-light-primary dark:focus:border-dark-primary focus:ring-1 focus:ring-light-primary dark:focus:ring-dark-primary focus:outline-none">
+                    </div>
+                    {% endif %}
+
+                    <div class="flex flex-col gap-gutter-xs">
+                        <label for="login-password" class="font-label text-label-lg text-light-on-surface dark:text-dark-on-surface">Password</label>
+                        <input id="login-password" type="password" name="password" autocomplete="current-password" required
+                               class="w-full px-gutter-md py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest text-body-md font-body text-light-on-surface dark:text-dark-on-surface focus:border-light-primary dark:focus:border-dark-primary focus:ring-1 focus:ring-light-primary dark:focus:ring-dark-primary focus:outline-none">
+                    </div>
+
+                    <button type="submit" class="w-full inline-flex items-center justify-center gap-gutter-sm px-gutter-lg py-gutter-sm rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary hover:opacity-90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-light-primary dark:focus-visible:outline-dark-primary transition-opacity duration-[100ms] ease-state-change">
+                        <span class="material-symbols-outlined text-[18px]" aria-hidden="true">login</span>
+                        <span class="font-label text-label-lg whitespace-nowrap">{% if bootstrap %}Create admin account{% else %}Sign in{% endif %}</span>
+                    </button>
+                </form>
+            </section>
+
+            <p class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant text-center">
+                Behind Caddy + Authelia, sign in through the portal instead — this page only appears when no SSO identity is provided.
+            </p>
+        </main>
+    </div>
+</body>
+</html>
