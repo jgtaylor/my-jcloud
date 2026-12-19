@@ -269,7 +269,7 @@ A download (root file, child file, or folder zip) increments the share's
 | `POST /settings/app-password`, `/settings/ssh-key`, `/settings/ssh-key-delete` | Credential management. |
 | `POST /settings/share-delete` | Revoke one of the viewer's own shares by `token` (owner-scoped; re-renders settings with a confirmation). |
 | `GET /admin`, `GET/POST /admin/edit?id=<uuid>` | Admin console (user lifecycle + "Public Share Links" panel: every share across all users with owner, item, password state, expiry, downloads, link, revoke); per-user edit form. |
-| `POST /admin/user`, `/admin/offboard`, `/admin/onboard`, `/admin/reindex`, `/admin/password` | User lifecycle, re-index, password set/reset. |
+| `POST /admin/user`, `/admin/offboard`, `/admin/onboard`, `/admin/reindex`, `/admin/password` | User lifecycle, re-index (public shares survive — re-pointed at the rebuilt index rows), password set/reset. |
 | `POST /admin/share-delete` | Revoke any user's share by `token` (admin-only; re-renders the dashboard with a confirmation). |
 
 ## 6. Error shapes

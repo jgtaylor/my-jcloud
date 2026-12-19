@@ -432,7 +432,17 @@ pub async fn reindex(
         for (user_id, username) in users {
             let root = crate::webdav::storage::user_root(&config, &username);
             // Full re-index: drop stale rows (files deleted outside the DAV
-            // API) before rebuilding from what is on disk now.
+            // API) before rebuilding from what is on disk now. Snapshot the
+            // user's shares first — `public_shares.file_id` cascades on
+            // delete, so without this every share would die with the old
+            // rows even though the files survive.
+            let shares = crate::webdav::storage::snapshot_shares(
+                pool.get_ref(),
+                &user_id,
+                "",
+            )
+            .await
+            .unwrap_or_default();
             if crate::webdav::storage::remove_metadata(pool.get_ref(), &user_id, "")
                 .await
                 .is_ok()
@@ -440,6 +450,14 @@ pub async fn reindex(
                     .await
                     .is_ok()
             {
+                let _ = crate::webdav::storage::restore_shares(
+                    pool.get_ref(),
+                    &user_id,
+                    &shares,
+                    "",
+                    "",
+                )
+                .await;
                 let _ =
                     crate::webdav::storage::recompute_used_bytes(pool.get_ref(), &user_id).await;
                 count += 1;

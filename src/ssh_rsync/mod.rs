@@ -165,6 +165,12 @@ impl Drop for RsyncHandler {
             let config = self.shared.config.clone();
             handle.spawn(async move {
                 let root = crate::webdav::storage::user_root(&config, &username);
+                // Snapshot the shares first: the prune below cascade-deletes
+                // them with the old index rows even though rsync left the
+                // files themselves in place.
+                let shares = crate::webdav::storage::snapshot_shares(&pool, &user_id, "")
+                    .await
+                    .unwrap_or_default();
                 // Drop stale rows first: rsync may have deleted files on disk,
                 // and the re-index below only adds/updates what exists now.
                 if let Err(err) =
@@ -175,6 +181,10 @@ impl Drop for RsyncHandler {
                 }
                 match crate::webdav::storage::sync_tree(&pool, &user_id, &root).await {
                     Ok(()) => {
+                        let _ = crate::webdav::storage::restore_shares(
+                            &pool, &user_id, &shares, "", "",
+                        )
+                        .await;
                         if let Err(err) =
                             crate::webdav::storage::recompute_used_bytes(&pool, &user_id).await
                         {

@@ -403,6 +403,11 @@ pub async fn rename(
                 };
                 let old_rel = join(from);
                 let new_rel = join(to);
+                // Shares on the renamed item (and inside it, for a directory
+                // rename) would cascade-delete with the old index rows;
+                // re-insert them against the new paths after the re-sync.
+                let shares =
+                    storage::snapshot_shares(pool.get_ref(), &user.id, &old_rel).await?;
                 storage::remove_metadata(pool.get_ref(), &user.id, &old_rel).await?;
                 if dest.is_dir() {
                     // A directory rename moves every descendant's path;
@@ -412,6 +417,14 @@ pub async fn rename(
                 } else {
                     storage::sync_entry(pool.get_ref(), &user.id, &root, &dest).await?;
                 }
+                let _ = storage::restore_shares(
+                    pool.get_ref(),
+                    &user.id,
+                    &shares,
+                    &old_rel,
+                    &new_rel,
+                )
+                .await;
                 storage::propagate_etags(pool.get_ref(), &user.id, &root, &old_rel).await?;
                 Ok(new_rel)
             }

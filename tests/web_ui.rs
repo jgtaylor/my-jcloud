@@ -1175,6 +1175,175 @@ async fn share_directory_tree() {
     std::fs::remove_dir_all(&data_dir).ok();
 }
 
+/// Re-indexing (and renaming) must not destroy public shares: the files
+/// survive, so the shares must survive with them — pointing at the item's
+/// new index row after the rebuild.
+#[actix_web::test]
+async fn reindex_preserves_shares() {
+    let data_dir = temp_data_dir("reindex-shares");
+    let server = spawn_server(data_dir.clone()).await;
+    let pool = db::init_pool(&server.data_dir).await.expect("pool");
+
+    // Seed an admin (the first user bootstraps as one, but be explicit).
+    let mut cfg = config::AppConfig::default();
+    cfg.server.data_dir = data_dir.clone();
+    auth::users::create_user(&pool, &cfg, "reidxadmin", "reidxadmin@example.com", "admin")
+        .await
+        .expect("admin");
+    let admin_h = headers("reidxadmin", "reidxadmin@example.com");
+
+    // A shared file and a shared directory with a nested file.
+    let (ctype, body) =
+        multipart("", &[("file", Some("top.txt"), b"top payload".to_vec())]);
+    let upload_h = vec![
+        ("Remote-User".to_string(), "reidxadmin".to_string()),
+        ("Content-Type".to_string(), ctype),
+    ];
+    let (status, _) = http(server.addr, "POST", "/files/upload", &upload_h, &body).await;
+    assert_eq!(status, 200, "upload top.txt");
+
+    let (ctype, body) = multipart(
+        "Reports",
+        &[
+            ("file", Some("quarter.txt"), b"Q3 numbers".to_vec()),
+            ("file", Some("Sub/deep.txt"), b"deep payload".to_vec()),
+        ],
+    );
+    let upload_sub = vec![
+        ("Remote-User".to_string(), "reidxadmin".to_string()),
+        ("Content-Type".to_string(), ctype),
+    ];
+    let (status, _) = http(server.addr, "POST", "/files/upload", &upload_sub, &body).await;
+    assert_eq!(status, 200, "upload Reports tree");
+
+    /// Create a share and return its token.
+    async fn create_share(addr: SocketAddr, file: &str) -> String {
+        let mut h = headers("reidxadmin", "reidxadmin@example.com");
+        h.push(("Accept".to_string(), "application/json".to_string()));
+        let (status, body) = http(
+            addr,
+            "POST",
+            "/files/share",
+            &h,
+            &urlencoded_body(&[("file", file)]),
+        )
+        .await;
+        assert_eq!(status, 200, "share created");
+        let json: serde_json::Value = serde_json::from_slice(&body).expect("share json");
+        json["token"].as_str().unwrap_or_default().to_string()
+    }
+    let file_token = create_share(server.addr, "top.txt").await;
+    let dir_token = create_share(server.addr, "Reports").await;
+
+    // Baseline: both shares serve their content.
+    let (status, body) = http(
+        server.addr,
+        "GET",
+        &format!("/s/{file_token}/download"),
+        &[] as &[(&str, &str)],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200, "baseline file download");
+    assert_eq!(body, b"top payload");
+
+    // Re-index all users from the admin console.
+    let (status, _) = http(server.addr, "POST", "/admin/reindex", &admin_h, b"").await;
+    assert_eq!(status, 200, "reindex");
+
+    // The file share survived — same token, same content.
+    let (status, body) = http(
+        server.addr,
+        "GET",
+        &format!("/s/{file_token}/download"),
+        &[] as &[(&str, &str)],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200, "file share survives reindex");
+    assert_eq!(body, b"top payload");
+
+    // The directory share survived — landing lists the child, the child
+    // downloads, and the zip streams.
+    let (status, body) = http(
+        server.addr,
+        "GET",
+        &format!("/s/{dir_token}"),
+        &[] as &[(&str, &str)],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200, "dir share landing");
+    assert!(
+        String::from_utf8_lossy(&body).contains("quarter.txt"),
+        "dir share lists children"
+    );
+    let (status, body) = http(
+        server.addr,
+        "GET",
+        &format!("/s/{dir_token}/download?path=Sub%2Fdeep.txt"),
+        &[] as &[(&str, &str)],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200, "dir child download");
+    assert_eq!(body, b"deep payload");
+
+    // No duplicate share rows: exactly two shares exist.
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM public_shares")
+        .fetch_one(&pool)
+        .await
+        .expect("share count");
+    assert_eq!(count, 2, "no duplicate shares after reindex");
+
+    // Renaming the shared file keeps its share working (the share follows
+    // the item to its new path).
+    let (status, _) = http(
+        server.addr,
+        "POST",
+        "/files/rename",
+        &admin_h,
+        &form_body(&[("dir", ""), ("from", "top.txt"), ("to", "top2.txt")]),
+    )
+    .await;
+    assert_eq!(status, 200, "rename file");
+    let (status, body) = http(
+        server.addr,
+        "GET",
+        &format!("/s/{file_token}/download"),
+        &[] as &[(&str, &str)],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200, "file share survives rename");
+    assert_eq!(body, b"top payload");
+
+    // Renaming the shared directory keeps its share working at the same
+    // relative child paths.
+    let (status, _) = http(
+        server.addr,
+        "POST",
+        "/files/rename",
+        &admin_h,
+        &form_body(&[("dir", ""), ("from", "Reports"), ("to", "Reports2")]),
+    )
+    .await;
+    assert_eq!(status, 200, "rename dir");
+    let (status, body) = http(
+        server.addr,
+        "GET",
+        &format!("/s/{dir_token}/download?path=Sub%2Fdeep.txt"),
+        &[] as &[(&str, &str)],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200, "dir share survives directory rename");
+    assert_eq!(body, b"deep payload");
+
+    server._handle.abort();
+    std::fs::remove_dir_all(&data_dir).ok();
+}
+
 /// The admin console's "Public Share Links" panel shows every share across
 /// all users; the settings page shows only the viewer's own; revocation works
 /// from both sides (and is scoped correctly).

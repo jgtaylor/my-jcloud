@@ -341,6 +341,52 @@ async fn webdav_roundtrip() {
     .expect("count");
     assert_eq!(count, 0, "metadata removed");
 
+    // Share preservation across MOVE: a share row pointing at the moved
+    // file must survive another MOVE, re-pointed at the item's new index
+    // row (the old row cascade-deletes, so restore must re-insert it).
+    let moved_id: i64 = sqlx::query_scalar(
+        "SELECT file_id FROM files_metadata WHERE user_id = ? AND rel_path = ?",
+    )
+    .bind(&user_id)
+    .bind("Documents/notes2.md")
+    .fetch_one(&pool)
+    .await
+    .expect("moved row id");
+    sqlx::query(
+        "INSERT INTO public_shares (id, token, user_id, file_id, password_hash, \
+         expires_at, download_count, created_at) \
+         VALUES (?, ?, ?, ?, NULL, NULL, 0, ?)",
+    )
+    .bind("share-move-test")
+    .bind("movesurvive")
+    .bind(&user_id)
+    .bind(moved_id)
+    .bind(crate::auth::users::now_utc())
+    .execute(&pool)
+    .await
+    .expect("share row");
+    let (status, _) = http(
+        server.addr,
+        "MOVE",
+        "/remote.php/dav/files/walter/Documents/notes2.md",
+        &[(auth.0.as_str(), auth.1.as_str()), ("Destination", "/remote.php/dav/files/walter/Documents/notes4.md")],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 201, "MOVE for share test");
+    let share_row: Option<(i64, String)> = sqlx::query_as(
+        "SELECT ps.file_id, fm.rel_path FROM public_shares ps \
+         JOIN files_metadata fm ON fm.file_id = ps.file_id \
+         WHERE ps.token = ?",
+    )
+    .bind("movesurvive")
+    .fetch_optional(&pool)
+    .await
+    .expect("share lookup");
+    let (file_id, rel_path) = share_row.expect("share survived the MOVE");
+    assert_eq!(rel_path, "Documents/notes4.md", "share follows the move");
+    assert_ne!(file_id, moved_id, "share re-pointed at the new row");
+
     server._handle.abort();
     std::fs::remove_dir_all(&data_dir).ok();
 }

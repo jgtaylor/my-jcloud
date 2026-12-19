@@ -648,13 +648,29 @@ no stale-index divergence).
   cookie unlock via query + POST + wrong-password re-show, locked children
   message, expiry 410 on download and zip). Suite now 63/63.
 
-### 2.7 Branch/promotion state
+### 2.6r Shares survive index rebuilds: snapshot + restore (2026-12-19)
 
-- `dev` = working branch (44 commits; includes dev-only `d4f4ca4`; the
-  optimization sweep §2.6o added eight: `fa347ad` build, `14a6c19` db,
-  `bd17912` auth, `130a0ba` webdav, `0b05b2b` candidates doc, `f496474` web,
-  `f7a9c66` deploy, `fbd7040` docs; directory sharing §2.6p and the share
-  listing panels §2.6q add two more).
+Re-indexing a user from the admin console (and the post-rsync re-index,
+renames, and WebDAV MOVEs) used to delete every public share for that user:
+`public_shares.file_id` is `ON DELETE CASCADE`, and each rebuild path deletes
+the `files_metadata` rows before re-syncing — so the shares died with the old
+rows even though the files themselves survived, and the re-sync handed out
+brand-new autoincrement `file_id`s.
+
+- **Fix:** `storage::snapshot_shares` (identity + item path of every share
+  under a prefix) captures the shares before the destructive delete;
+  `storage::restore_shares` re-inserts them after the re-sync, re-pointed at
+  the item's new row — exact matches map `from → to`, descendants get their
+  prefix swapped. Shares whose item genuinely no longer exists are dropped;
+  `ON CONFLICT(token) DO NOTHING` guards against duplicates.
+- **Wired into all four rebuild paths:** admin `POST /admin/reindex`, the
+  post-rsync background re-index (`ssh_rsync`), the files-UI rename (file and
+  directory), and the WebDAV `MOVE` handler (file and directory; cross-user
+  moves drop the share, matching Nextcloud).
+- **Tests:** `reindex_preserves_shares` (web_ui: re-index + file/directory
+  renames keep shares serving, no duplicate rows) and a MOVE extension of
+  `webdav_roundtrip` (share row re-pointed at the moved file's new row).
+  Suite 65/65.
 
 ### 2.6q Share listing panels: admin console + settings (2026-12-19)
 
@@ -679,6 +695,15 @@ A view into public access of the data, for operators and owners alike.
 - **Tests:** new `share_listing_panels` (admin sees all owners/rows; settings
   shows only the viewer's; non-admin gets 403; both revoke paths work and are
   scoped correctly; empty states render). Suite now 64/64.
+
+### 2.7 Branch/promotion state
+
+- `dev` = working branch (45 commits; includes dev-only `d4f4ca4`; the
+  optimization sweep §2.6o added eight: `fa347ad` build, `14a6c19` db,
+  `bd17912` auth, `130a0ba` webdav, `0b05b2b` candidates doc, `f496474` web,
+  `f7a9c66` deploy, `fbd7040` docs; directory sharing §2.6p, the share
+  listing panels §2.6q, and the share-preserving rebuilds §2.6r add three
+  more).
 - `main` = 25 commits (tip `d819d77`, cherry-picked status docs),
   **22 ahead of `origin/main`** (`fac938c`), unpushed; `dev` is 15 ahead of
   `main` (cherry-picks mean content parity despite SHA divergence).
@@ -689,14 +714,15 @@ A view into public access of the data, for operators and owners alike.
 
 ## 3. Currently verified state
 
-- **Tests:** 64/64 green on `dev` — 21 lib unit (12 in the `jcloud-media`
+- **Tests:** 65/65 green on `dev` — 21 lib unit (12 in the `jcloud-media`
   crate + 9 in the app lib; see §2.6n), `auth_flow` 4, `discovery` 3,
-  `ssh_rsync` 3, `web_ui` 22, `webdav` 11. Includes the E1 tree-view JSON API
+  `ssh_rsync` 3, `web_ui` 23, `webdav` 11. Includes the E1 tree-view JSON API
   tests (§2.6d), the folder-tree upload test (§2.6e), the trashbin/rename
   tests (§2.6g), the thumbnail/media-metadata tests (§2.6l), the EXIF
   SHORT-panic regression (§2.6m), the directory-share and share-listing
-  tests (§2.6p/§2.6q), and the §2.6o sweep adaptations (partitioned thumb
-  cache, lazy `/files/details` fragment, streaming uploads).
+  tests (§2.6p/§2.6q), the share-preserving rebuild regression (§2.6r), and
+  the §2.6o sweep adaptations (partitioned thumb cache, lazy
+  `/files/details` fragment, streaming uploads).
 - **Clippy:** `--all-targets -D warnings` clean.
 - **Live server (:8081, `data-test-20261219` — user's real file tree):**
   iPhone-JPEG EXIF previews render all tags after the SHORT-panic fix;

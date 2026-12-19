@@ -1018,6 +1018,9 @@ async fn move_resource(
         std::fs::File::open(&dest_abs)?.set_times(FileTimes::new().set_modified(st))?;
     }
 
+    // Shares on the moved item would cascade-delete with the old index row;
+    // re-insert them against the destination path after the re-sync.
+    let shares = storage::snapshot_shares(pool, &user.id, rel).await?;
     storage::remove_metadata(pool, &user.id, rel).await?;
     // Propagate the source-side parents (their child sets changed); a rename
     // changes no bytes, so quota stays put.
@@ -1031,6 +1034,10 @@ async fn move_resource(
     } else {
         storage::sync_entry(pool, &user.id, &files_root, &dest_abs).await?;
     }
+    // Cross-user moves leave the item under the destination account, where
+    // the source user's share lookup finds no row — the share is dropped,
+    // matching Nextcloud's behavior for shares moved out of a user's tree.
+    let _ = storage::restore_shares(pool, &user.id, &shares, rel, &dest_rel).await;
     storage::propagate_etags(pool, &user.id, &files_root, &dest_rel).await?;
     Ok(moved_response(mtime))
 }

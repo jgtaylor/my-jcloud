@@ -461,6 +461,137 @@ pub async fn subtree_used_bytes(
     Ok(total)
 }
 
+/// A public share captured before an index rebuild that removes its
+/// `files_metadata` row (re-index, rename, move): the share's identity
+/// (token, password hash, expiry, counters) plus the item path it points
+/// at, so it can be re-inserted against the item's new row afterwards.
+///
+/// `public_shares.file_id` is `ON DELETE CASCADE`, and every rebuild path
+/// deletes rows before re-syncing — without a snapshot the shares die with
+/// the old rows even though the files themselves survive.
+pub struct ShareSnapshot {
+    pub id: String,
+    pub token: String,
+    pub rel_path: String,
+    pub password_hash: Option<String>,
+    pub expires_at: Option<String>,
+    pub download_count: i64,
+    pub created_at: String,
+}
+
+/// Snapshot the public shares pointing at one entry or inside `prefix`
+/// (empty prefix = every share the user owns), before a
+/// `remove_metadata` + re-sync cycle would cascade-delete them.
+pub async fn snapshot_shares(
+    pool: &SqlitePool,
+    user_id: &str,
+    prefix: &str,
+) -> Result<Vec<ShareSnapshot>, AppError> {
+    type Row = (String, String, String, Option<String>, Option<String>, i64, String);
+    let rows: Vec<Row> = if prefix.is_empty() {
+        sqlx::query_as::<_, Row>(
+            "SELECT ps.id, ps.token, fm.rel_path, ps.password_hash, ps.expires_at, \
+             ps.download_count, ps.created_at \
+             FROM public_shares ps \
+             JOIN files_metadata fm ON fm.file_id = ps.file_id \
+             WHERE ps.user_id = ?",
+        )
+        .bind(user_id)
+        .fetch_all(pool)
+        .await?
+    } else {
+        sqlx::query_as::<_, Row>(
+            "SELECT ps.id, ps.token, fm.rel_path, ps.password_hash, ps.expires_at, \
+             ps.download_count, ps.created_at \
+             FROM public_shares ps \
+             JOIN files_metadata fm ON fm.file_id = ps.file_id \
+             WHERE ps.user_id = ? AND (fm.rel_path = ? OR fm.rel_path LIKE ?)",
+        )
+        .bind(user_id)
+        .bind(prefix)
+        .bind(format!("{prefix}/%"))
+        .fetch_all(pool)
+        .await?
+    };
+    Ok(rows
+        .into_iter()
+        .map(
+            |(id, token, rel_path, password_hash, expires_at, download_count, created_at)| {
+                ShareSnapshot {
+                    id,
+                    token,
+                    rel_path,
+                    password_hash,
+                    expires_at,
+                    download_count,
+                    created_at,
+                }
+            },
+        )
+        .collect())
+}
+
+/// Re-insert snapshotted shares after an index rebuild has recreated the
+/// `files_metadata` rows, mapping each item's old path to its new path:
+/// an exact match (`rel_path == from`) becomes `to`, and descendants of
+/// `from` get their prefix swapped to `to`. Shares whose item no longer
+/// exists are dropped (the file is genuinely gone), and token collisions
+/// (a row already back under another file) are skipped.
+pub async fn restore_shares(
+    pool: &SqlitePool,
+    user_id: &str,
+    snapshots: &[ShareSnapshot],
+    from: &str,
+    to: &str,
+) -> Result<usize, AppError> {
+    let mut restored = 0usize;
+    for snap in snapshots {
+        let new_rel = if from.is_empty() {
+            // Full re-index: paths are unchanged.
+            snap.rel_path.clone()
+        } else if snap.rel_path == from {
+            to.to_string()
+        } else if let Some(rest) = snap.rel_path.strip_prefix(&format!("{from}/")) {
+            if to.is_empty() {
+                rest.to_string()
+            } else {
+                format!("{to}/{rest}")
+            }
+        } else {
+            continue;
+        };
+        let file_id: Option<i64> = sqlx::query_scalar(
+            "SELECT file_id FROM files_metadata WHERE user_id = ? AND rel_path = ?",
+        )
+        .bind(user_id)
+        .bind(&new_rel)
+        .fetch_optional(pool)
+        .await?;
+        let Some(file_id) = file_id else {
+            // The item did not survive the rebuild — its share is gone.
+            continue;
+        };
+        let inserted = sqlx::query(
+            "INSERT INTO public_shares (id, token, user_id, file_id, password_hash, \
+             expires_at, download_count, created_at) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?) \
+             ON CONFLICT(token) DO NOTHING",
+        )
+        .bind(&snap.id)
+        .bind(&snap.token)
+        .bind(user_id)
+        .bind(file_id)
+        .bind(&snap.password_hash)
+        .bind(&snap.expires_at)
+        .bind(snap.download_count)
+        .bind(&snap.created_at)
+        .execute(pool)
+        .await?;
+        restored += inserted.rows_affected() as usize;
+    }
+    Ok(restored)
+}
+
 /// Apply a signed quota delta to `users.used_bytes` in place (O(1); clamped
 /// at 0). Hot write paths use this instead of a full recompute.
 pub async fn adjust_used_bytes(
