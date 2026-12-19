@@ -168,9 +168,14 @@ async fn seed_user(server: &TestServer, username: &str) -> (String, String, Stri
     let user = auth::users::create_user(&pool, &cfg, username, &format!("{username}@example.com"), "user")
         .await
         .expect("create user");
-    let (_id, plain) = auth::app_passwords::create_app_password(&pool, &user.id, "Test Client")
-        .await
-        .expect("app password");
+    let (_id, plain) = auth::app_passwords::create_app_password(
+        &pool,
+        &user.id,
+        "Test Client",
+        &cfg.auth.session_secret,
+    )
+    .await
+    .expect("app password");
     (username.to_string(), plain, user.id)
 }
 

@@ -171,6 +171,20 @@ pub async fn download(
             }
             let content_type = storage::mime_for(&abs);
             let total = meta.len();
+            // ETag + Last-Modified so repeat downloads (and range resumes
+            // after an interrupt) can be validated instead of re-transferred.
+            let etag = storage::etag_of(&abs).await.unwrap_or_default();
+            if !etag.is_empty()
+                && let Some(inm) =
+                    req.headers().get("If-None-Match").and_then(|v| v.to_str().ok())
+                && crate::webdav::handlers::etag_list_matches(inm, &etag)
+            {
+                let mut response = HttpResponse::NotModified();
+                response
+                    .insert_header(("ETag", etag))
+                    .insert_header(("Last-Modified", storage::http_date(&meta)));
+                return response.finish();
+            }
             let disposition = if file.inline == "1" {
                 "inline"
             } else {
@@ -187,6 +201,8 @@ pub async fn download(
                         abs.file_name().unwrap_or_default().to_string_lossy()
                     ),
                 ))
+                .insert_header(("ETag", etag))
+                .insert_header(("Last-Modified", storage::http_date(&meta)))
                 .insert_header(("Accept-Ranges", "bytes"))
                 .insert_header(("Content-Length", total));
             // Byte-range support so interrupted browser downloads can resume.

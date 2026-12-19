@@ -169,6 +169,19 @@ pub async fn download(
 
     let file_name = abs.file_name().unwrap_or_default().to_string_lossy().to_string();
     let total = meta.len();
+    // ETag + Last-Modified so repeat downloads can be validated instead of
+    // re-transferred (matches the authenticated download endpoint).
+    let etag = storage::etag_of(&abs).await.unwrap_or_default();
+    if !etag.is_empty()
+        && let Some(inm) = req.headers().get("If-None-Match").and_then(|v| v.to_str().ok())
+        && crate::webdav::handlers::etag_list_matches(inm, &etag)
+    {
+        let mut not_modified = HttpResponse::NotModified();
+        not_modified
+            .insert_header(("ETag", etag))
+            .insert_header(("Last-Modified", storage::http_date(&meta)));
+        return not_modified.finish();
+    }
     let mut response = HttpResponse::Ok();
     response
         .content_type(storage::mime_for(&abs))
@@ -176,6 +189,8 @@ pub async fn download(
             "Content-Disposition",
             format!("attachment; filename=\"{file_name}\""),
         ))
+        .insert_header(("ETag", etag))
+        .insert_header(("Last-Modified", storage::http_date(&meta)))
         .insert_header(("Accept-Ranges", "bytes"))
         .insert_header(("Content-Length", total));
 

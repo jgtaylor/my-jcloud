@@ -144,54 +144,66 @@ fn ocs_reply(
 /// to sync: chunked uploads (`dav.chunking`), WebDAV root, no locking, and
 /// honest trashbin state. Responses are ETagged; a cached `If-None-Match`
 /// that still matches answers 304.
-pub async fn capabilities(req: HttpRequest, config: web::Data<AppConfig>) -> HttpResponse {
-    let unlimited = config.auth.default_quota_gb == 0;
-    let url = config.server.external_url.clone();
-    let version = config.server.version.clone();
-    let data_xml = format!(
-        "<capabilities>\n \
-         <core>\n  \
-          <pollinterval>60</pollinterval>\n  \
-          <webdav-root>remote.php/dav</webdav-root>\n  \
-          <server><version>{version}</version><product name=\"my-jcloud\" version=\"{version}\" url=\"{url}\" /></server>\n \
-         </core>\n \
-         <files>\n  \
-          <bigfilechunking>true</bigfilechunking>\n  \
-          <unlimited_quota>{unlimited}</unlimited_quota>\n  \
-          <undelete>true</undelete>\n \
-         </files>\n \
-         <dav>\n  \
-          <chunking>1.0</chunking>\n \
-         </dav>\n \
-         <passwords>\n  \
-          <recovery_methods>email</recovery_methods>\n \
-         </passwords>\n\
-        </capabilities>",
-    );
-    let data_json = json!({
-        "capabilities": {
-            "core": {
-                "pollinterval": 60,
-                "webdav-root": "remote.php/dav",
-                "server": {
-                    "version": version,
-                    "product": {
-                        "name": "my-jcloud",
+///
+/// The payload depends only on immutable configuration, so it is rendered
+/// once and memoized (the desktop client re-fetches capabilities on every
+/// sync start and poll cycle).
+fn capabilities_payload(config: &AppConfig) -> &'static (String, Value) {
+    static PAYLOAD: std::sync::OnceLock<(String, Value)> = std::sync::OnceLock::new();
+    PAYLOAD.get_or_init(|| {
+        let unlimited = config.auth.default_quota_gb == 0;
+        let url = config.server.external_url.clone();
+        let version = config.server.version.clone();
+        let data_xml = format!(
+            "<capabilities>\n \
+             <core>\n  \
+              <pollinterval>60</pollinterval>\n  \
+              <webdav-root>remote.php/dav</webdav-root>\n  \
+              <server><version>{version}</version><product name=\"my-jcloud\" version=\"{version}\" url=\"{url}\" /></server>\n \
+             </core>\n \
+             <files>\n  \
+              <bigfilechunking>true</bigfilechunking>\n  \
+              <unlimited_quota>{unlimited}</unlimited_quota>\n  \
+              <undelete>true</undelete>\n \
+             </files>\n \
+             <dav>\n  \
+              <chunking>1.0</chunking>\n \
+             </dav>\n \
+             <passwords>\n  \
+              <recovery_methods>email</recovery_methods>\n \
+             </passwords>\n\
+            </capabilities>",
+        );
+        let data_json = json!({
+            "capabilities": {
+                "core": {
+                    "pollinterval": 60,
+                    "webdav-root": "remote.php/dav",
+                    "server": {
                         "version": version,
-                        "url": url,
+                        "product": {
+                            "name": "my-jcloud",
+                            "version": version,
+                            "url": url,
+                        },
                     },
                 },
-            },
-            "files": {
-                "bigfilechunking": true,
-                "unlimited_quota": unlimited,
-                "undelete": true,
-            },
-            "dav": { "chunking": "1.0" },
-            "passwords": { "recovery_methods": ["email"] },
-        }
-    });
-    ocs_response(&req, &data_xml, &data_json, true)
+                "files": {
+                    "bigfilechunking": true,
+                    "unlimited_quota": unlimited,
+                    "undelete": true,
+                },
+                "dav": { "chunking": "1.0" },
+                "passwords": { "recovery_methods": ["email"] },
+            }
+        });
+        (data_xml, data_json)
+    })
+}
+
+pub async fn capabilities(req: HttpRequest, config: web::Data<AppConfig>) -> HttpResponse {
+    let (data_xml, data_json) = capabilities_payload(&config);
+    ocs_response(&req, data_xml, data_json, true)
 }
 
 /// `GET /ocs/v1.php/cloud/user` and `/ocs/v2.php/cloud/user`
@@ -240,7 +252,7 @@ pub async fn ocs_user(
         },
         "email": user.email,
     });
-    Ok(ocs_response(&req, &data_xml, &data_json, false))
+    Ok(ocs_response(&req, &data_xml, &data_json, true))
 }
 
 fn xml_escape(s: &str) -> String {

@@ -50,6 +50,20 @@ fn render_trashbin(user: &UserRow, config: &AppConfig) -> HttpResponse {
     })
 }
 
+/// Render the trashbin page with freshly-read quota numbers. The
+/// restore/purge/empty handlers mutate quota and the trashbin, and the
+/// pre-mutation `user` row captured at auth time would otherwise render
+/// stale usage (files.rs handlers re-read after mutations; this page did
+/// not). Falls back to the stale row if the re-read fails.
+async fn render_trashbin_fresh(
+    user: &UserRow,
+    pool: &sqlx::SqlitePool,
+    config: &AppConfig,
+) -> HttpResponse {
+    let fresh = crate::auth::users::get_user_by_id(pool, &user.id).await.ok().flatten();
+    render_trashbin(fresh.as_ref().unwrap_or(user), config)
+}
+
 /// One trashbin entry as sent to the tree UI.
 struct TrashEntry {
     id: i64,
@@ -182,7 +196,7 @@ pub async fn restore(
                             "id": form.id,
                         }))
                     } else {
-                        render_trashbin(&user, &config)
+                        render_trashbin_fresh(&user, pool.get_ref(), &config).await
                     }
                 }
                 Err(err) => err.error_response(),
@@ -211,7 +225,7 @@ pub async fn purge(
                             "id": form.id,
                         }))
                     } else {
-                        render_trashbin(&user, &config)
+                        render_trashbin_fresh(&user, pool.get_ref(), &config).await
                     }
                 }
                 Err(err) => err.error_response(),
@@ -235,7 +249,7 @@ pub async fn empty(
                     if wants_json(&req) {
                         HttpResponse::Ok().json(serde_json::json!({ "ok": true }))
                     } else {
-                        render_trashbin(&user, &config)
+                        render_trashbin_fresh(&user, pool.get_ref(), &config).await
                     }
                 }
                 Err(err) => err.error_response(),

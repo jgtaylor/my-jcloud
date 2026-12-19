@@ -75,6 +75,43 @@ fn expires_at(retention_days: u32) -> String {
 /// rather than on a background timer, matching the zero-daemon design.
 /// Purged bytes are freed from the quota.
 pub async fn purge_expired(pool: &sqlx::SqlitePool, user_id: &str) -> Result<(), AppError> {
+    purge_scan(pool, user_id).await
+}
+
+/// Throttled variant for the opportunistic purge inside `move_to_trash`:
+/// at most one scan per hour per user. Files-tree deletes run this on every
+/// delete, and rescanning the trashbin that often was wasted work — entries
+/// expire to the day, so an hour of granularity changes nothing observable.
+/// Explicit trashbin accesses always use [`purge_expired`] (unthrottled),
+/// matching Nextcloud's purge-on-access semantics.
+const PURGE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(3600);
+
+static LAST_PURGE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, std::time::SystemTime>>> =
+    std::sync::OnceLock::new();
+
+fn last_purge_cache() -> &'static std::sync::Mutex<std::collections::HashMap<String, std::time::SystemTime>> {
+    LAST_PURGE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+pub(crate) async fn purge_expired_throttled(
+    pool: &sqlx::SqlitePool,
+    user_id: &str,
+) -> Result<(), AppError> {
+    let now = std::time::SystemTime::now();
+    if let Ok(guard) = last_purge_cache().lock()
+        && let Some(last) = guard.get(user_id)
+        && now.duration_since(*last).is_ok_and(|d| d < PURGE_INTERVAL)
+    {
+        return Ok(());
+    }
+    purge_scan(pool, user_id).await?;
+    if let Ok(mut guard) = last_purge_cache().lock() {
+        guard.insert(user_id.to_string(), now);
+    }
+    Ok(())
+}
+
+async fn purge_scan(pool: &sqlx::SqlitePool, user_id: &str) -> Result<(), AppError> {
     let expired: Vec<(i64, i64, String)> = sqlx::query_as(
         "SELECT id, size_bytes, storage_path FROM trashbin WHERE user_id = ? AND expires_at <= ?",
     )
@@ -82,30 +119,43 @@ pub async fn purge_expired(pool: &sqlx::SqlitePool, user_id: &str) -> Result<(),
     .bind(now_utc())
     .fetch_all(pool)
     .await?;
-    for (id, size, storage_path) in expired {
-        let path = PathBuf::from(&storage_path);
-        match std::fs::metadata(&path) {
-            Ok(m) if m.is_dir() => {
-                let _ = std::fs::remove_dir_all(&path);
-            }
-            _ => {
-                let _ = std::fs::remove_file(&path);
+    if expired.is_empty() {
+        return Ok(());
+    }
+    // Batch the filesystem removals into one worker-thread task, then free
+    // all purged bytes with a single quota delta (the old per-row delete +
+    // per-row UPDATE of `users` scaled with the number of expired entries).
+    let paths: Vec<String> = expired.iter().map(|(_, _, p)| p.clone()).collect();
+    tokio::task::spawn_blocking(move || {
+        for p in &paths {
+            let path = PathBuf::from(p);
+            match std::fs::metadata(&path) {
+                Ok(m) if m.is_dir() => {
+                    let _ = std::fs::remove_dir_all(&path);
+                }
+                _ => {
+                    let _ = std::fs::remove_file(&path);
+                }
             }
         }
-        sqlx::query("DELETE FROM trashbin WHERE id = ?")
-            .bind(id)
-            .execute(pool)
-            .await?;
-        storage::adjust_used_bytes(pool, user_id, -size).await?;
-    }
+    })
+    .await
+    .map_err(|e| AppError::Internal(format!("purge task join error: {e}")))?;
+    let freed: i64 = expired.iter().map(|(_, s, _)| *s).sum();
+    sqlx::query("DELETE FROM trashbin WHERE user_id = ? AND expires_at <= ?")
+        .bind(user_id)
+        .bind(now_utc())
+        .execute(pool)
+        .await?;
+    storage::adjust_used_bytes(pool, user_id, -freed).await?;
     Ok(())
 }
 
 /// Move one files-tree entry into the trashbin (D1). The entry is relocated
-/// to `<trashbin>/<id>`, indexed out of `files_metadata` (ancestors' ETags
-/// propagate), and its bytes keep counting toward `used_bytes` — exactly
-/// Nextcloud's semantics: quota is only freed by restore-then-overwrite,
-/// permanent delete, or retention purge.
+/// under `<trashbin>/.trash-<nanos>` (the row stores that exact path), indexed
+/// out of `files_metadata` (ancestors' ETags propagate), and its bytes keep
+/// counting toward `used_bytes` — exactly Nextcloud's semantics: quota is
+/// only freed by restore-then-overwrite, permanent delete, or retention purge.
 pub async fn move_to_trash(
     pool: &sqlx::SqlitePool,
     user: &UserRow,
@@ -116,34 +166,49 @@ pub async fn move_to_trash(
 ) -> Result<(), AppError> {
     let trash_root = user_trashbin_root(config, &user.username);
     std::fs::create_dir_all(&trash_root)?;
-    purge_expired(pool, &user.id).await?;
+    purge_expired_throttled(pool, &user.id).await?;
 
     let size = storage::subtree_used_bytes(pool, &user.id, rel).await?;
     let is_dir = abs.is_dir();
 
+    // Rename first, insert second: the entry lands under a unique staging
+    // name before any row exists, so a failed insert can only orphan the
+    // on-disk entry (cleaned up below), never a row counted against quota
+    // forever — the old insert-then-rename-then-update sequence could orphan
+    // rows on either failure.
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|_| AppError::Internal("clock is before the unix epoch".into()))?
+        .as_nanos();
+    let storage_path = trash_root.join(format!(".trash-{nanos}"));
+    std::fs::rename(abs, &storage_path)?;
+
     let now = now_utc();
     let expires = expires_at(config.retention.trashbin_retention_days);
-    let id: i64 = sqlx::query_scalar(
+    let inserted: Result<i64, sqlx::Error> = sqlx::query_scalar(
         "INSERT INTO trashbin (user_id, original_path, storage_path, is_dir, size_bytes, \
          deleted_at, expires_at) \
-         VALUES (?, ?, '', ?, ?, ?, ?) RETURNING id",
+         VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id",
     )
     .bind(&user.id)
     .bind(rel)
+    .bind(storage_path.to_string_lossy().to_string())
     .bind(is_dir as i8)
     .bind(size)
     .bind(&now)
     .bind(&expires)
     .fetch_one(pool)
-    .await?;
-
-    let storage_path = trash_root.join(id.to_string());
-    std::fs::rename(abs, &storage_path)?;
-    sqlx::query("UPDATE trashbin SET storage_path = ? WHERE id = ?")
-        .bind(storage_path.to_string_lossy().to_string())
-        .bind(id)
-        .execute(pool)
-        .await?;
+    .await;
+    if inserted.is_err() {
+        // The rename succeeded but the row did not: drop the orphaned entry
+        // so its bytes do not linger unreferenced.
+        if is_dir {
+            let _ = std::fs::remove_dir_all(&storage_path);
+        } else {
+            let _ = std::fs::remove_file(&storage_path);
+        }
+    }
+    let _id = inserted?;
 
     storage::remove_metadata(pool, &user.id, rel).await?;
     storage::propagate_etags(pool, &user.id, files_root, rel).await?;
@@ -184,22 +249,30 @@ pub async fn empty_trash(pool: &sqlx::SqlitePool, user_id: &str) -> Result<(), A
             .bind(user_id)
             .fetch_all(pool)
             .await?;
-    for (id, size, storage_path) in rows {
-        let path = PathBuf::from(&storage_path);
-        match std::fs::metadata(&path) {
-            Ok(m) if m.is_dir() => {
-                let _ = std::fs::remove_dir_all(&path);
-            }
-            _ => {
-                let _ = std::fs::remove_file(&path);
+    // Batch the filesystem removals into one worker-thread task and free all
+    // bytes with a single quota delta instead of one UPDATE per entry.
+    let paths: Vec<String> = rows.iter().map(|(_, _, p)| p.clone()).collect();
+    tokio::task::spawn_blocking(move || {
+        for p in &paths {
+            let path = PathBuf::from(p);
+            match std::fs::metadata(&path) {
+                Ok(m) if m.is_dir() => {
+                    let _ = std::fs::remove_dir_all(&path);
+                }
+                _ => {
+                    let _ = std::fs::remove_file(&path);
+                }
             }
         }
-        sqlx::query("DELETE FROM trashbin WHERE id = ?")
-            .bind(id)
-            .execute(pool)
-            .await?;
-        storage::adjust_used_bytes(pool, user_id, -size).await?;
-    }
+    })
+    .await
+    .map_err(|e| AppError::Internal(format!("empty-trash task join error: {e}")))?;
+    let freed: i64 = rows.iter().map(|(_, s, _)| *s).sum();
+    sqlx::query("DELETE FROM trashbin WHERE user_id = ?")
+        .bind(user_id)
+        .execute(pool)
+        .await?;
+    storage::adjust_used_bytes(pool, user_id, -freed).await?;
     Ok(())
 }
 
@@ -240,7 +313,10 @@ pub async fn restore(
     let _ = std::fs::remove_dir(&entry_dir);
 
     if is_dir == 1 {
-        storage::sync_tree(pool, &user.id, &files_root).await?;
+        // Re-index only the restored subtree, then update the parents above
+        // it; a full-tree re-index per restore was needless work.
+        storage::sync_subtree(pool, &user.id, &files_root, &dest).await?;
+        storage::propagate_etags(pool, &user.id, &files_root, &original_path).await?;
     } else {
         storage::sync_entry(pool, &user.id, &files_root, &dest).await?;
     }
@@ -379,19 +455,11 @@ pub async fn trashbin_entry(
                 .await?
                 .ok_or_else(|| AppError::NotFound("trashbin entry not found".into()))?;
                 let path = std::path::Path::new(&storage_path);
-                if std::fs::metadata(path).map(|m| m.is_dir()).unwrap_or(true) {
-                    return Err(AppError::NotFound(format!(
-                        "{storage_path} is a directory (use PROPFIND)"
-                    )));
-                }
-                let meta = std::fs::metadata(path)?;
-                Ok(HttpResponse::Ok()
-                    .content_type(storage::mime_for(path))
-                    .insert_header(("Accept-Ranges", "bytes"))
-                    .insert_header(("Content-Length", meta.len()))
-                    .streaming(tokio_util::io::ReaderStream::new(
-                        tokio::fs::File::open(path).await?,
-                    )))
+                // Route through the shared file server so the download
+                // carries ETag/Last-Modified and honors `Range` (the old
+                // hand-rolled response advertised Accept-Ranges but ignored
+                // Range, so resume-after-interrupt restarted from scratch).
+                crate::webdav::handlers::serve(req.headers(), path, false).await
             }
             "PUT" => {
                 restore(pool.get_ref(), &user, &config, entry).await?;

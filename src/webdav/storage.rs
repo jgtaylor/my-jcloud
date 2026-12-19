@@ -41,6 +41,27 @@ pub fn percent_decode(s: &str) -> String {
     String::from_utf8(out).unwrap_or_else(|_| s.to_string())
 }
 
+/// Process-wide cache of canonicalized tree roots. `resolve_within` used to
+/// canonicalize the (constant) user root on every request in addition to the
+/// candidate path; the canonical form of a root never changes for a running
+/// process, so one canonicalization per root is enough.
+fn canonical_root(root: &Path) -> PathBuf {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, PathBuf>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock()
+        && let Some(cached) = guard.get(root)
+    {
+        return cached.clone();
+    }
+    let canonical = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    if let Ok(mut guard) = cache.lock() {
+        guard.insert(root.to_path_buf(), canonical.clone());
+    }
+    canonical
+}
+
 /// Resolve a user-relative path to an absolute path inside the given tree
 /// root, rejecting traversal outside the jail.
 pub fn resolve_within(root: &Path, rel_path: &str) -> Result<PathBuf, AppError> {
@@ -53,7 +74,7 @@ pub fn resolve_within(root: &Path, rel_path: &str) -> Result<PathBuf, AppError> 
     let canonical = candidate
         .canonicalize()
         .unwrap_or_else(|_| candidate.clone());
-    let root_canonical = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let root_canonical = canonical_root(root);
     if !canonical.starts_with(&root_canonical) {
         return Err(AppError::NotFound(format!(
             "path '{}' escapes the user jail",
@@ -293,18 +314,25 @@ pub async fn sync_entry(
     Ok(())
 }
 
-/// Recursively index an entire directory tree beneath `root`.
+/// Recursively index the subtree beneath `sub`, computing user-relative
+/// paths against `root` (`sub` is normally `root` itself or a descendant).
 ///
-/// Every entry under `root` is upserted into `files_metadata`; the root
-/// itself has no row (`sync_entry` skips the empty relative path). Directory
-/// ETags are recomputed bottom-up afterwards — one indexed query per
-/// directory — so a full re-index costs O(entries) rather than the old
-/// O(entries × depth × subtree) of per-entry propagation.
-pub async fn sync_tree(pool: &SqlitePool, user_id: &str, root: &Path) -> Result<(), AppError> {
-    if !root.exists() {
+/// Every entry under `sub` is upserted into `files_metadata`; directory ETags
+/// are recomputed bottom-up afterwards — one indexed query per directory — so
+/// a re-index costs O(subtree entries) rather than the old
+/// O(entries × depth × subtree) of per-entry propagation. Ancestors of `sub`
+/// are *not* touched; callers propagate them separately when the subtree's
+/// membership changed (MOVE/COPY/restore).
+pub async fn sync_subtree(
+    pool: &SqlitePool,
+    user_id: &str,
+    root: &Path,
+    sub: &Path,
+) -> Result<(), AppError> {
+    if !sub.exists() {
         return Ok(());
     }
-    let mut stack = vec![root.to_path_buf()];
+    let mut stack = vec![sub.to_path_buf()];
     let mut dir_rels: Vec<String> = Vec::new();
     while let Some(dir) = stack.pop() {
         let mut entries: Vec<PathBuf> = std::fs::read_dir(&dir)?
@@ -375,6 +403,17 @@ pub async fn sync_tree(pool: &SqlitePool, user_id: &str, root: &Path) -> Result<
             .await?;
     }
     Ok(())
+}
+
+/// Recursively index an entire directory tree beneath `root`.
+///
+/// Every entry under `root` is upserted into `files_metadata`; the root
+/// itself has no row (`sync_entry` skips the empty relative path). Directory
+/// ETags are recomputed bottom-up afterwards — one indexed query per
+/// directory — so a full re-index costs O(entries) rather than the old
+/// O(entries × depth × subtree) of per-entry propagation.
+pub async fn sync_tree(pool: &SqlitePool, user_id: &str, root: &Path) -> Result<(), AppError> {
+    sync_subtree(pool, user_id, root, root).await
 }
 
 /// Remove the `files_metadata` rows for one entry (recursive for dirs).
