@@ -1,0 +1,415 @@
+//! EXIF/TIFF walking and the image-container entry points (JPEG APP1,
+//! PNG eXIf, WebP RIFF-EXIF, raw TIFF, HEIF fallback). Dimensions come
+//! from the `image` crate's header-only reader.
+
+use crate::MetaEntry;
+use crate::util::*;
+
+
+fn exif_type_size(t: u16) -> usize {
+    match t {
+        1 | 6 => 1,       // BYTE / UNSIGNED64
+        2 => 1,           // ASCII
+        3 | 8 => 2,       // SHORT / SSHORT
+        4 | 9 | 11 => 4,  // LONG / SLONG / FLOAT
+        5 | 10 => 8,      // RATIONAL / SRATIONAL
+        12 => 8,          // DOUBLE
+        _ => 0,
+    }
+}
+
+fn rational_to_f64(b: &[u8], off: usize) -> f64 {
+    if b.len() < off + 8 {
+        return f64::NAN;
+    }
+    let num = be_u32(b, off) as f64;
+    let den = be_u32(b, off + 4) as f64;
+    if den == 0.0 {
+        f64::NAN
+    } else {
+        num / den
+    }
+}
+
+/// Render one IFD entry value as a display string, or `None` when the tag is
+/// not one we surface.
+fn ifd_value(le: bool, tag: u16, dtype: u16, raw: &[u8]) -> Option<String> {
+    if dtype == 2 {
+        return Some(ascii(raw));
+    }
+    match tag {
+        0x0112 => {
+            // Orientation (SHORT)
+            let o = if le { le_u16(raw, 0) } else { be_u16(raw, 0) };
+            Some(match o {
+                1 => "Normal".into(),
+                2 => "Mirror horizontal".into(),
+                3 => "Mirror vertical".into(),
+                4 => "Mirror horizontal and vertical".into(),
+                5 | 6 => "Rotate 90° CW".into(),
+                7 | 8 => "Rotate 270° CW".into(),
+                _ => return None,
+            })
+        }
+        0x0132 | 0x9003 | 0x9004 => {
+            // Date/time tags — EXIF writes "YYYY:MM:DD HH:MM:SS"
+            Some(ascii(raw).replace(':', "").trim().to_string())
+        }
+        0x829A | 0x829D | 0x8822 | 0x8826 | 0x9205 | 0x920A | 0xA40C => {
+            // FNumber / ExposureTime / Aperture / ExposureBias /
+            // FocalLength / FocalLength35 / MaxAperture — RATIONAL
+            let f = rational_to_f64(raw, 0);
+            if !f.is_finite() || f == 0.0 {
+                return None;
+            }
+            Some(match tag {
+                0x829A => format!("f/{:.1}", f),
+                0x829D if f < 1.0 => format!("1/{:.0} s", (1.0 / f).round()),
+                0x829D => format!("{:.3} s", f),
+                0x8822 => format!("{:.2} stops", f),
+                0x8826 => format!("{:+.2} EV", f),
+                0x9205 | 0x920A | 0xA40C => format!("{:.0} mm", f),
+                _ => format!("{f:.2}"),
+            })
+        }
+        0x8827 => {
+            // ISO (SHORT)
+            let v = if le { le_u16(raw, 0) } else { be_u16(raw, 0) };
+            Some(v.to_string())
+        }
+        0x8769 | 0x8825 => None, // sub-IFD pointers
+        _ if dtype == 3 || dtype == 4 => {
+            // LONG/SLONG/FLOAT vs SHORT/SSHORT: read at the type's own
+            // width — a SHORT entry only carries 2 bytes, and indexing it
+            // as u32 ran off the end of the slice.
+            let wide = dtype == 4;
+            let needed = if wide { 4 } else { 2 };
+            if raw.len() < needed {
+                return None;
+            }
+            let v = if wide {
+                if le { le_u32(raw, 0) } else { be_u32(raw, 0) }
+            } else {
+                (if le { le_u16(raw, 0) } else { be_u16(raw, 0) }) as u32
+            };
+            Some(v.to_string())
+        }
+        _ => None,
+    }
+}
+
+/// Walk one IFD; returns labelled `(tag, value)` pairs for curated tags.
+fn read_ifd(tiff: &[u8], ifd_off: usize, out: &mut Vec<(u16, String)>) {
+    if ifd_off + 2 > tiff.len() {
+        return;
+    }
+    let le = &tiff[0..2] == b"II";
+    let count = if le { le_u16(tiff, ifd_off) } else { be_u16(tiff, ifd_off) } as usize;
+    let mut pos = ifd_off + 2;
+    for _ in 0..count.min(512) {
+        if pos + 12 > tiff.len() {
+            break;
+        }
+        let tag = if le { le_u16(tiff, pos) } else { be_u16(tiff, pos) };
+        let dtype = if le { le_u16(tiff, pos + 2) } else { be_u16(tiff, pos + 2) };
+        let n = if le { le_u32(tiff, pos + 4) } else { be_u32(tiff, pos + 4) } as usize;
+        let tsize = exif_type_size(dtype);
+        pos += 12;
+        if tsize == 0 || n == 0 || n > 1024 {
+            continue;
+        }
+        let total = tsize.saturating_mul(n);
+        let ptr = if total <= 4 {
+            pos - 4 // value stored inline in the entry
+        } else {
+            (if le { le_u32(tiff, pos - 4) } else { be_u32(tiff, pos - 4) }) as usize
+        };
+        if ptr + total > tiff.len() {
+            continue;
+        }
+        if let Some(value) = ifd_value(le, tag, dtype, &tiff[ptr..ptr + total])
+            && !value.trim().is_empty()
+        {
+            out.push((tag, value));
+        }
+    }
+}
+
+fn subifd_pointers(tiff: &[u8], ifd_off: usize) -> Vec<usize> {
+    let mut out = Vec::new();
+    if ifd_off + 2 > tiff.len() {
+        return out;
+    }
+    let le = &tiff[0..2] == b"II";
+    let count = if le { le_u16(tiff, ifd_off) } else { be_u16(tiff, ifd_off) } as usize;
+    let mut pos = ifd_off + 2;
+    for _ in 0..count.min(512) {
+        if pos + 12 > tiff.len() {
+            break;
+        }
+        let tag = if le { le_u16(tiff, pos) } else { be_u16(tiff, pos) };
+        if tag == 0x8769 || tag == 0x8825 {
+            let rel = if le { le_u32(tiff, pos + 8) } else { be_u32(tiff, pos + 8) } as usize;
+            out.push(rel);
+        }
+        pos += 12;
+    }
+    out
+}
+
+fn exif_label(tag: u16) -> Option<&'static str> {
+    Some(match tag {
+        0x010E => "Description",
+        0x010F => "Make",
+        0x0110 => "Model",
+        0x0112 => "Orientation",
+        0x0131 => "Software",
+        0x0132 => "Date/time",
+        0x013B => "Artist",
+        0x8298 => "Copyright",
+        0x829A => "F-number",
+        0x829D => "Exposure time",
+        0x8822 => "Aperture value",
+        0x8826 => "Exposure bias",
+        0x8827 => "ISO",
+        0x9003 => "Date/time original",
+        0x9004 => "Date/time digitized",
+        0x9205 | 0x920A => "Focal length",
+        0xA40C => "Max aperture",
+        _ => return None,
+    })
+}
+
+/// Walk a TIFF block (bytes after an "Exif\0\0" header or a raw TIFF image).
+fn tiff_walk(tiff: &[u8]) -> Vec<(u16, String)> {
+    let mut out = Vec::new();
+    if tiff.len() < 8 {
+        return out;
+    }
+    let le = &tiff[0..2] == b"II";
+    let magic = if le { le_u16(tiff, 2) } else { be_u16(tiff, 2) };
+    if magic != 42 {
+        return out;
+    }
+    let ifd_off = if le { le_u32(tiff, 4) } else { be_u32(tiff, 4) } as usize;
+    read_ifd(tiff, ifd_off, &mut out);
+    for ptr in subifd_pointers(tiff, ifd_off) {
+        read_ifd(tiff, ptr, &mut out);
+    }
+    out
+}
+
+pub(crate) fn tiff_meta(data: &[u8]) -> Vec<MetaEntry> {
+    let mut out = Vec::new();
+    for (tag, value) in tiff_walk(data) {
+        if let Some(label) = exif_label(tag) {
+            out.push(entry(label, value));
+        }
+    }
+    out
+}
+
+pub(crate) fn jpeg_meta(data: &[u8]) -> Vec<MetaEntry> {
+    let mut out = Vec::new();
+    if let Some(tiff) = find_exif_app1(data) {
+        out.extend(tiff_meta(&tiff));
+    }
+    if let Some((w, h)) = dimensions(data) {
+        out.push(entry("Dimensions", format!("{w} × {h}")));
+    }
+    out
+}
+
+fn find_exif_app1(data: &[u8]) -> Option<Vec<u8>> {
+    if data.len() < 4 || data[..2] != [0xFF, 0xD8] {
+        return None;
+    }
+    let mut i = 2;
+    while i + 4 <= data.len() {
+        if data[i] != 0xFF {
+            return None;
+        }
+        let marker = data[i + 1];
+        let len = be_u16(data, i + 2) as usize;
+        if len < 2 {
+            return None;
+        }
+        if marker == 0xE1 && len >= 8 && data[i + 4..i + 10] == *b"Exif\0\0" {
+            return Some(data[i + 10..i + 2 + len].to_vec());
+        }
+        i += 2 + len;
+    }
+    None
+}
+
+pub(crate) fn png_meta(data: &[u8]) -> Vec<MetaEntry> {
+    let mut out = Vec::new();
+    let mut i = 8; // past signature
+    while i + 12 <= data.len() {
+        let len = be_u32(data, i) as usize;
+        let ctype = &data[i + 4..i + 8];
+        if i + 8 + 4 + len > data.len() {
+            break;
+        }
+        let payload = &data[i + 8..i + 8 + len];
+        match ctype {
+            b"eXIf" => out.extend(tiff_meta(payload)),
+            b"pHYs" if len >= 9 => {
+                let px = be_u32(payload, 0);
+                let py = be_u32(payload, 4);
+                let unit = payload[8];
+                if unit == 1 && px > 0 && py > 0 {
+                    out.push(entry("Density", format!("{px} × {py} px/m")));
+                }
+            }
+            _ => {}
+        }
+        i += 12 + len;
+    }
+    if let Some((w, h)) = dimensions(data) {
+        out.push(entry("Dimensions", format!("{w} × {h}")));
+    }
+    out
+}
+
+pub(crate) fn webp_meta(data: &[u8]) -> Vec<MetaEntry> {
+    let mut out = Vec::new();
+    if data.len() > 12 && &data[0..4] == b"RIFF" {
+        let mut i = 12;
+        while i + 8 <= data.len() {
+            let id = &data[i..i + 4];
+            let len = le_u32(data, i + 4) as usize;
+            if i + 8 + len > data.len() {
+                break;
+            }
+            if id == b"EXIF" {
+                out.extend(tiff_meta(&data[i + 8..i + 8 + len]));
+            }
+            i += 8 + len + (len % 2);
+        }
+    }
+    if let Some((w, h)) = dimensions(data) {
+        out.push(entry("Dimensions", format!("{w} × {h}")));
+    }
+    out
+}
+
+pub(crate) fn heif_meta(data: &[u8]) -> Vec<MetaEntry> {
+    let mut out = Vec::new();
+    // HEIF/AVIF store EXIF in a `meta`/Exif item; the TIFF block keeps its
+    // "II*\0"/"MM\0*" magic intact, so a raw scan finds it.
+    if let Some(pos) = find_tiff(data) {
+        out.extend(tiff_meta(&data[pos..]));
+    }
+    if let Some((w, h)) = dimensions(data) {
+        out.push(entry("Dimensions", format!("{w} × {h}")));
+    }
+    out
+}
+
+fn find_tiff(data: &[u8]) -> Option<usize> {
+    let mut i = 0;
+    while i + 4 <= data.len() {
+        let magic = &data[i..i + 4];
+        if magic == b"II\x2a\x00" || magic == b"MM\x00\x2a" {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Header-only dimensions via the `image` crate (no full decode).
+fn dimensions(data: &[u8]) -> Option<(u32, u32)> {
+    image::ImageReader::new(std::io::Cursor::new(data.to_vec()))
+        .with_guessed_format()
+        .ok()?
+        .into_dimensions()
+        .ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    fn map_of(entries: Vec<MetaEntry>) -> HashMap<String, String> {
+        entries.into_iter().map(|e| (e.label, e.value)).collect()
+    }
+    #[test]
+    fn tiff_short_entries_do_not_panic() {
+        // Regression: a SHORT (dtype 3) IFD entry for an uncurated tag used
+        // to be read as u32, running off the 2-byte value and panicking the
+        // whole request (real-world: EXIF PixelXDimension on some JPEGs).
+        // Little-endian TIFF: II, 42, IFD at offset 8, two entries:
+        //   0xA002 PixelXDimension, SHORT, count 1, inline value 1920
+        //   0x9003 DateTime, ASCII "2026:01:02 03:04:05" (out-of-line)
+        let mut tiff = Vec::new();
+        tiff.extend_from_slice(b"II");
+        tiff.extend_from_slice(&42u16.to_le_bytes());
+        tiff.extend_from_slice(&8u32.to_le_bytes()); // IFD offset
+        tiff.extend_from_slice(&2u16.to_le_bytes()); // entry count
+        // entry 1: SHORT inline
+        tiff.extend_from_slice(&0xA002u16.to_le_bytes());
+        tiff.extend_from_slice(&3u16.to_le_bytes()); // dtype SHORT
+        tiff.extend_from_slice(&1u32.to_le_bytes()); // count
+        tiff.extend_from_slice(&1920u16.to_le_bytes()); // inline value
+        tiff.extend_from_slice(&[0u8; 2]); // padding to 12 bytes
+        // entry 2: ASCII out-of-line (ptr points past the IFD)
+        tiff.extend_from_slice(&0x9003u16.to_le_bytes());
+        tiff.extend_from_slice(&2u16.to_le_bytes()); // dtype ASCII
+        tiff.extend_from_slice(&20u32.to_le_bytes()); // count (20 bytes)
+        let ptr = 8 + 2 + 24; // after IFD header + 2 entries
+        tiff.extend_from_slice(&(ptr as u32).to_le_bytes());
+        // value area at ptr: "2026:01:02 03:04:05\0\0\0\0"
+        while tiff.len() < ptr {
+            tiff.push(0);
+        }
+        tiff.extend_from_slice(b"2026:01:02 03:04:05");
+        tiff.extend_from_slice(&[0u8; 4]);
+
+        let out = tiff_walk(&tiff);
+        let map: std::collections::HashMap<u16, String> = out.into_iter().collect();
+        assert_eq!(map[&0xA002], "1920", "SHORT value rendered, no panic");
+        assert_eq!(map[&0x9003], "2026:01:02 03:04:05", "date tags render as written");
+    }
+
+    #[test]
+    fn exif_jpeg_make_model() {
+        // JPEG SOI + APP1 with a minimal TIFF: one IFD entry (Make="ACME").
+        // TIFF: "II" 42, ifd offset 8; IFD: 1 entry + next-ifd 0.
+        let mut tiff = Vec::new();
+        tiff.extend_from_slice(b"II");
+        tiff.extend_from_slice(&42u16.to_le_bytes());
+        tiff.extend_from_slice(&8u32.to_le_bytes());
+        // IFD at offset 8: count=1
+        tiff.extend_from_slice(&1u16.to_le_bytes());
+        // entry: Make (0x010F), ASCII, count 5, value offset 8+2+12+4=26
+        tiff.extend_from_slice(&0x010Fu16.to_le_bytes());
+        tiff.extend_from_slice(&2u16.to_le_bytes());
+        tiff.extend_from_slice(&5u32.to_le_bytes());
+        tiff.extend_from_slice(&26u32.to_le_bytes());
+        // next IFD = 0
+        tiff.extend_from_slice(&0u32.to_le_bytes());
+        // padding to offset 26 (currently at 8+2+12+4+4=30?) — compute:
+        // header 8 bytes, IFD 2 + 12 + 4 = 18 → value offset should be 26.
+        while tiff.len() < 26 {
+            tiff.push(0);
+        }
+        tiff.extend_from_slice(b"ACME\0");
+
+        // Wrap in APP1: marker E1, length, "Exif\0\0", tiff.
+        let mut app1 = Vec::new();
+        app1.extend_from_slice(b"Exif\0\0");
+        app1.extend_from_slice(&tiff);
+        let mut jpeg = Vec::new();
+        jpeg.extend_from_slice(&[0xFF, 0xD8]);
+        jpeg.extend_from_slice(&[0xFF, 0xE1]);
+        jpeg.extend_from_slice(&((app1.len() + 2) as u16).to_be_bytes());
+        jpeg.extend_from_slice(&app1);
+
+        let map = map_of(jpeg_meta(&jpeg));
+        assert_eq!(map["Make"], "ACME");
+    }
+
+}

@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use actix_web::{HttpRequest, HttpResponse, ResponseError, web};
 use askama::Template;
 use futures_util::StreamExt;
+use jcloud_media::{cover_art, gather, media_kind, MetaEntry};
 
 use crate::auth::extractor::authenticate_ui;
 use crate::auth::users::UserRow;
@@ -988,39 +989,6 @@ fn is_textual(name: &str, mime: &str) -> bool {
     )
 }
 
-/// Media kind of a file for the browser viewer: `"image"`, `"video"`, or
-/// `"audio"`; `None` for everything else. Trusts `mime_for` (extension-based
-/// `mime_guess`) first, then falls back to a curated extension list for
-/// containers/codecs `mime_guess` may miss. HTML5 playback coverage is
-/// intentionally broad: every format a major browser can play natively.
-fn media_kind(name: &str, mime: &str) -> Option<&'static str> {
-    let kind = match mime {
-        m if m.starts_with("image/") => Some("image"),
-        m if m.starts_with("video/") => Some("video"),
-        m if m.starts_with("audio/") => Some("audio"),
-        "application/ogg" => Some("audio"),
-        _ => None,
-    };
-    if kind.is_some() {
-        return kind;
-    }
-    match name
-        .rsplit_once('.')
-        .map(|(_, ext)| ext.to_lowercase())
-        .as_deref()
-    {
-        Some(
-            "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "svg" | "avif" | "tiff" | "tif"
-            | "ico" | "heic" | "heif",
-        ) => Some("image"),
-        Some("mkv" | "webm" | "ogv" | "mp4v" | "m4v" | "3gp" | "mts" | "m2ts") => Some("video"),
-        Some("mka" | "oga" | "oggva" | "opus" | "m4a" | "aac" | "wav" | "wma" | "flac" | "alac") => {
-            Some("audio")
-        }
-        _ => None,
-    }
-}
-
 /// Server-side thumbnails (D26). Images are decoded and downscaled; audio
 /// files with embedded cover art run through the same path. Results are
 /// cached as JPEG under `<data_dir>/thumbs/` keyed by
@@ -1083,7 +1051,7 @@ pub async fn thumb(
         // for audio that carries cover art.
         let source: Vec<u8> = match media_kind(&name, &mime) {
             Some("image") => std::fs::read(&abs).map_err(AppError::Io)?,
-            Some("audio") => crate::media::cover_art(&abs)
+            Some("audio") => cover_art(&abs)
                 .map(|(_, bytes)| bytes)
                 .ok_or_else(|| AppError::NotFound("no cover art".to_string()))?,
             _ => {
@@ -1313,7 +1281,7 @@ struct MediaTemplate {
     mime: String,
     /// Text metadata extracted from the file (EXIF, tags, codec info); empty
     /// when the format carries nothing parseable.
-    meta_entries: Vec<crate::media::MetaEntry>,
+    meta_entries: Vec<MetaEntry>,
     /// Server-side thumbnail URL (`/files/thumb?…`) when one can be generated
     /// — images always, audio when it carries cover art. Videos wait for the
     /// ffmpeg frame-grab follow-up.
@@ -1327,7 +1295,7 @@ fn media_page(
     size: i64,
     mime: String,
     download_href: String,
-    meta_entries: Vec<crate::media::MetaEntry>,
+    meta_entries: Vec<MetaEntry>,
 ) -> HttpResponse {
     let chrome = edit_chrome(user);
     let name = rel.rsplit('/').next().unwrap_or("file").to_string();
@@ -1534,7 +1502,7 @@ pub async fn edit_form(
                     // Metadata (EXIF / tags / codec info) is gathered alongside
                     // the player; the thumbnail is generated on demand by
                     // /files/thumb.
-                    let meta_entries = crate::media::gather(&abs);
+                    let meta_entries = gather(&abs);
                     return media_page(
                         &user,
                         rel,

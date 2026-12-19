@@ -1,3 +1,24 @@
+[workspace]
+members = [".", "crates/jcloud-media"]
+resolver = "3"
+
+[workspace.dependencies]
+# Media: server-side thumbnails and metadata extraction. `image` only
+# carries the decoders/encoders we need (jpeg/png/gif/webp/bmp/tiff/avif/ico
+# in, jpeg out). It is shared by my-jcloud (thumb endpoint) and the
+# jcloud-media crate (header-only `dimensions()` reads); metadata extraction
+# itself is hand-rolled in crates/jcloud-media to avoid a codec stack.
+image = { version = "0.25", default-features = false, features = [
+    "jpeg",
+    "png",
+    "gif",
+    "webp",
+    "bmp",
+    "tiff",
+    "avif",
+    "ico",
+] }
+
 [package]
 name = "my-jcloud"
 version = "0.1.0"
@@ -22,20 +43,11 @@ futures-util = "0.3"
 # WebDAV
 mime_guess = "2.0"
 
-# Media: server-side thumbnails. `image` only carries the decoders/encoders
-# we need (jpeg/png/gif/webp/bmp/tiff/avif/ico in, jpeg out). Metadata
-# extraction (EXIF, ID3, MP4, EBML, RIFF, FLAC/OGG comments) is hand-rolled
-# in `src/media.rs` to avoid pulling in a codec stack.
-image = { version = "0.25", default-features = false, features = [
-    "jpeg",
-    "png",
-    "gif",
-    "webp",
-    "bmp",
-    "tiff",
-    "avif",
-    "ico",
-] }
+# Media: server-side thumbnails. The metadata-extraction half moved to the
+# `jcloud-media` crate (crates/jcloud-media); `image` is shared via
+# [workspace.dependencies] (see above).
+image = { workspace = true }
+jcloud-media = { path = "crates/jcloud-media" }
 
 # Database (SQLite)
 sqlx = { version = "0.9.1", features = ["runtime-tokio", "sqlite", "uuid", "chrono", "migrate"] }
