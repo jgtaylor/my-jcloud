@@ -6,11 +6,12 @@ FROM docker.io/library/rust:1.99-slim-bookworm AS builder
 WORKDIR /app
 
 # Install build dependencies for the C parts of the dependency tree
-# (ring/sqlite/zstd via cc, OpenSSL for TLS-free native builds).
+# (ring/sqlite/zstd via cc). No OpenSSL: the build is TLS-free — russh uses
+# ring, sqlite3 links its bundled amalgamation, and `ldd` on the finished
+# binary shows no libssl/libcrypto (verified 2026-12-19).
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential \
     pkg-config \
-    libssl-dev \
     && rm -rf /var/lib/apt/lists/*
 
 # Cache dependency compilation (stub sources; real sources land below).

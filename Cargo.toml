@@ -8,6 +8,12 @@ resolver = "3"
 # in, jpeg out). It is shared by my-jcloud (thumb endpoint) and the
 # jcloud-media crate (header-only `dimensions()` reads); metadata extraction
 # itself is hand-rolled in crates/jcloud-media to avoid a codec stack.
+# NOTE: `avif` was dropped 2026-12-19 — in image 0.25 it is encode-ONLY
+# (ravif/rav1e tree; the decoder is a separate `avif-native` feature that we
+# never enabled), so AVIF thumbnails/dimension reads never worked and the
+# ~70-package encoder tree was dead weight. AVIF files still list, download,
+# and render in-browser; they get no server thumbnail. Re-add `avif-native`
+# (plus libdav1d-dev at build, libdav1d7 at runtime) if that changes.
 image = { version = "0.25", default-features = false, features = [
     "jpeg",
     "png",
@@ -15,7 +21,6 @@ image = { version = "0.25", default-features = false, features = [
     "webp",
     "bmp",
     "tiff",
-    "avif",
     "ico",
 ] }
 

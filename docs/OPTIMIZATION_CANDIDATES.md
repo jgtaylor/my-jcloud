@@ -62,9 +62,13 @@ Status legend: `[ ]` pending · `[x]` done · `[~]` partial/decided differently.
 17. [x] **Dependency hygiene**: `tokio` `"full"` → used features only; dedupe
    `base64`/`sha2`/`hmac` with their transitive versions; `.gitignore` `target/*`
    → `target/`.
-18. [ ] **Deploy**: Caddyfile has no `encode` (add zstd/gzip for text types);
+18. [x] **Deploy**: Caddyfile has no `encode` (add zstd/gzip for text types);
    compose.yml has no healthcheck (use `/status.php`); `run-test-env.sh` should
-   SIGKILL-escalate and use `$USER`.
+   SIGKILL-escalate and use `$USER`. *(DONE: decision was actix-gzip-only, so
+   Caddy `encode` stays out — documented in the Caddyfile header; compose
+   healthcheck added (bash /dev/tcp, no curl in slim); run-test-env.sh now
+   SIGKILL-escalates and prints `$USER`. Authelia config typo deferred to
+   Tier 4.)*
 
 ## 2. Medium effort, high value
 
@@ -95,12 +99,19 @@ Status legend: `[ ]` pending · `[x]` done · `[~]` partial/decided differently.
    index-backed.
 9. [x] **Thumb cache hygiene** — partition by user (fixes C1), send ETag for cheap
    revalidation inside the 24 h browser cache, prune/LRU-cap orphaned entries.
-10. [ ] **Containerfile**: `libssl-dev` appears unnecessary (TLS-free build per
+10. [x] **Containerfile**: `libssl-dev` appears unnecessary (TLS-free build per
    its own comment) — test dropping it; runtime `sqlite3`+`zstd` CLIs cost tens
-   of MB.
-11. [ ] **Drop image `"avif"`** if dimension reads still resolve — thumbnails
+   of MB. *(DONE: `libssl-dev` dropped from the builder — `ldd` shows no
+   libssl/libcrypto and a full podman build exits 0 without it.)*
+11. [x] **Drop image `"avif"`** if dimension reads still resolve — thumbnails
    encode JPEG-only, so `rav1e` (AV1 encoder, one of the largest dep trees) may be
-   dead weight. Test with a generated AVIF first.
+   dead weight. Test with a generated AVIF first. *(DONE: probe with a
+   ffmpeg-generated 64×64 AVIF showed image 0.25's `avif` feature is
+   encode-ONLY (ravif/rav1e); the decoder is a separate `avif-native` feature
+   that was never enabled, so AVIF thumbnails/dimension reads never worked.
+   Dropped `avif`: −47 lockfile packages (rav1e, rayon, rand trees). AVIF files
+   still list/download/render in-browser; they get no server thumbnail.
+   Re-add `avif-native` + libdav1d if that changes.)*
 12. [x] **Compression strategy** — actix-web's compress features are compiled but
    `Compress` is never mounted; either mount it or rely on Caddy (then drop the
    unused features). Dedupe `zstd` 0.13→0.14 either way.

@@ -129,7 +129,9 @@ regression fixture.
 
 **`image` only for header reads.** `image` 0.25 with `default-features = false`
 and exactly the decoders/encoders the product needs (jpeg/png/gif/webp/bmp/
-tiff/avif/ico in, jpeg out). The crate uses its `ImageReader` for header-only
+tiff/ico in, jpeg out — `avif` was dropped 2026-12-19: in image 0.25 that
+feature is encode-only, so AVIF thumbnails never worked and the rav1e tree was
+dead weight; see Cargo.toml). The crate uses its `ImageReader` for header-only
 dimension probes (`dimensions()`); the app uses it for thumbnail decode +
 resize + encode. The dep is declared once in `[workspace.dependencies]` and
 referenced by both packages.
