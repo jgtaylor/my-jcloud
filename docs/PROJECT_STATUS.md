@@ -502,12 +502,44 @@ Two live-usage fixes found while exercising the user's real file tree
 - **Tests**: media parser tests 11 → 12 (+1 regression); **62/62 green**,
   clippy clean, release build clean.
 
+### 2.6n Media-crate split: `src/media.rs` → `crates/jcloud-media` (2026-12-19)
+
+Mechanical, behavior-preserving extraction of the 2,343-line media module
+into a workspace-member library (`82475a8`, code; docs commit follows):
+
+- **Motivation:** separate format knowledge from the server crate, make the
+  parsers an independently testable unit, and create a seam for D26
+  (seek-based parsing of the 1.1 GB mkv RAM spike, structured metadata
+  results) that lands crate-internally without touching call sites.
+- **Layout:** `crates/jcloud-media` with format-scoped modules — `util`,
+  `exif`, `id3`, `audio`, `mp4`, `ebml` — plus a `lib.rs` holding the entire
+  public API: `MetaEntry`, `media_kind`, `gather`, `cover_art` (four items,
+  nothing more). Code moved verbatim; the only external dep is `image`
+  (header-only dimension reads), now shared via `[workspace.dependencies]`.
+- **`media_kind` moved in** from `src/web/files.rs`: the crate owns all
+  file-format knowledge; `files.rs` keeps UI concerns only. Its five
+  `crate::media::` references became `jcloud_media::` imports; the local
+  extension/mime table was deleted.
+- **Tests:** the 12 white-box parser tests moved into the crate and are
+  colocated per module; distribution is now **12 crate + 50 app = 62**
+  (count unchanged, all green). `cargo test -p jcloud-media` is a
+  sub-second offline loop.
+- **Container:** the dependency-cache layer stubs the member crate's
+  `lib.rs` alongside the app's; the source layer copies `crates/`; the
+  rebuild touches `src crates`. Single-binary output unchanged.
+- **Docs:** new `docs/MEDIA_CRATE.md` (layout, API contract, engineering
+  rationale, D26 seam), `ARCHITECTURE.md` §6 (workspace layout), AGENTS.md
+  workspace-exception rule.
+- **Verification:** `cargo check/clippy/test --workspace` green, release
+  build single ELF, live :8081 spot-check of mp3 tags + cover thumbnail,
+  iPhone-JPEG EXIF, and mkv metadata — byte-identical to before the split.
+
 ### 2.7 Branch/promotion state
 
-- `dev` = working branch (31 commits; includes dev-only `d4f4ca4`).
+- `dev` = working branch (34 commits; includes dev-only `d4f4ca4`).
 - `main` = 25 commits (tip `d819d77`, cherry-picked status docs),
-  **22 ahead of `origin/main`** (`fac938c`), unpushed; `dev` is 23 ahead of
-  `main`.
+  **22 ahead of `origin/main`** (`fac938c`), unpushed; `dev` is 25 ahead of
+  `main` (cherry-picks mean content parity despite SHA divergence).
 - Promotion flow used: `git checkout main && git cherry-pick <sha>` — D6, D2,
   D7, D1 all cherry-picked cleanly (`696a07a`, `dfd05f0`, `7739726`, `e391fcb`).
 
@@ -515,12 +547,12 @@ Two live-usage fixes found while exercising the user's real file tree
 
 ## 3. Currently verified state
 
-- **Tests:** 62/62 green on `dev` — 21 lib unit (incl. 12 `media.rs` parser
-  tests), `auth_flow` 4, `discovery` 3, `ssh_rsync` 3, `web_ui` 20,
-  `webdav` 11. Includes the E1 tree-view JSON API tests (§2.6d), the
-  folder-tree upload test (§2.6e), the trashbin/rename tests (§2.6g), the
-  thumbnail/media-metadata tests (§2.6l), and the EXIF SHORT-panic regression
-  (§2.6m).
+- **Tests:** 62/62 green on `dev` — 21 lib unit (12 in the `jcloud-media`
+  crate + 9 in the app lib; see §2.6n), `auth_flow` 4, `discovery` 3,
+  `ssh_rsync` 3, `web_ui` 20, `webdav` 11. Includes the E1 tree-view JSON API
+  tests (§2.6d), the folder-tree upload test (§2.6e), the trashbin/rename
+  tests (§2.6g), the thumbnail/media-metadata tests (§2.6l), and the EXIF
+  SHORT-panic regression (§2.6m).
 - **Clippy:** `--all-targets -D warnings` clean.
 - **Live server (:8081, `data-test-20261219` — user's real file tree):**
   iPhone-JPEG EXIF previews render all tags after the SHORT-panic fix;

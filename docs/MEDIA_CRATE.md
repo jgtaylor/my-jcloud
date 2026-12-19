@@ -1,0 +1,196 @@
+# `jcloud-media` — the media metadata crate
+
+`crates/jcloud-media/` is a workspace member of the my-jcloud repo. It owns
+**all file-format knowledge** for the web viewer's media features: metadata
+extraction (EXIF, ID3, FLAC/Ogg/RIFF comments, ISO BMFF tags, EBML tags) and
+media-kind classification. It is the sole source of the Details-box metadata
+shown on `/files/edit` previews and the source of embedded cover art behind
+audio thumbnails.
+
+- **Pure Rust, no ffmpeg, no codec stack.** The only external
+  dependency is `image` 0.25, used strictly for header-only dimension reads
+  (the server's thumbnail endpoint does the actual decode/resize/encode).
+- **Best-effort contract:** unparseable files simply yield no entries; the
+  viewer always renders what it got. Nothing in the request path can panic on
+  hostile or truncated metadata.
+- **Single-binary delivery is unaffected:** the crate links statically into
+  `target/release/my-jcloud` like any other dependency of the app.
+
+## 1. Why this crate exists
+
+`src/media.rs` grew to 2,343 lines inside the server crate, mixing format
+parsing with nothing else — but it *was* the only module with zero
+actix/sqlx dependencies, which made it an obvious extraction candidate:
+
+1. **Separation of concerns.** The server crate (`src/`) keeps HTTP, auth,
+   storage, and UI wiring; format knowledge lives behind a small API.
+   `files.rs` no longer contains a curated extension table or tag-label maps.
+2. **Testability.** The parsers are pure functions over `&[u8]`; the 12 unit
+   tests run in-process with hand-built fixtures and no server, database, or
+   network. `cargo test -p jcloud-media` is a sub-second feedback loop.
+3. **A seam for the D26 roadmap.** Seek-based/tail-read parsing (the 1.1 GB
+   mkv RAM spike), structured metadata results, and a future WASM player all
+   land *inside* this crate without touching the app's call sites — the four
+   public items are deliberately signature-stable (§3).
+
+The split (commit `82475a8`) was mechanical: code moved verbatim into
+format-scoped modules, behavior and test counts unchanged (62 total: 12 in the
+crate, 50 in the app).
+
+## 2. Layout & module responsibilities
+
+```text
+crates/jcloud-media/
+├── Cargo.toml          # edition 2024, rust-version 1.89; image (workspace dep)
+└── src/
+    ├── lib.rs          # public API + extension dispatch (~106 lines)
+    ├── util.rs         # shared binary/number helpers (~73)
+    ├── exif.rs         # EXIF/TIFF + image containers (~415)
+    ├── id3.rs          # ID3v2/v1 + MP3 (~590)
+    ├── audio.rs        # FLAC / Ogg / RIFF-WAVE comments (~452)
+    ├── mp4.rs          # ISO BMFF boxes + iTunes tags (~413)
+    └── ebml.rs         # Matroska/WebM elements (~393)
+```
+
+| Module  | Formats | Key functions | Unit tests |
+|---------|---------|---------------|------------|
+| `util`  | — | `entry`, `be_u16/u32/u64`, `le_u16/u32/u64`, `ascii`, `fmt_duration` | — |
+| `exif`  | JPEG APP1, PNG eXIf, WebP RIFF-EXIF, raw TIFF, HEIF/AVIF fallback | `tiff_walk`, `ifd_value`, `exif_label`, `jpeg_meta`, `png_meta`, `webp_meta`, `tiff_meta`, `heif_meta`, `dimensions` | `tiff_short_entries_do_not_panic`, `exif_jpeg_make_model` |
+| `id3`   | MP3 (ID3v2.2/3/4, ID3v1) | `id3v2_parse`, `mp3_meta`, `id3v1_parse`, `decode_id3_text`, `desync` | `id3v2_text_frames`, `id3v2_utf16_frames`, `id3v1_fallback`, `id3v2_cover_art`, `id3v2_cover_art_utf16_description` |
+| `audio` | FLAC, Ogg (Vorbis/Opus), RIFF/WAVE | `flac_meta`, `flac_picture`, `ogg_meta`, `riff_meta`, `vorbis_comment` | `flac_streaminfo_and_comments`, `wav_info_chunks` |
+| `mp4`   | MP4/M4A/MOV (ISO BMFF) | `mp4_meta`, `mp4_cover`, `trak_info`, `meta_ilst`, `mvhd_timescale_duration` | `mp4_duration_and_tags` |
+| `ebml`  | Matroska/WebM | `ebml_meta`, `read_vint`, `read_vint_size`, `track_entry`, `ebml_children` (+ `mkv` element-ID constants) | `ebml_vint_encoding`, `ebml_metadata` |
+
+Internal visibility is `pub(crate)` at most: only the format entry points
+called from `lib.rs`'s dispatch are crate-visible; everything else is private
+to its module. Tests are white-box (they call module internals directly), so
+they live inside the crate, colocated per module.
+
+## 3. Public API
+
+Exactly four items — this surface is the contract with the server:
+
+```rust
+/// One metadata item: display label + value, order preserved as returned.
+pub struct MetaEntry { pub label: String, pub value: String }
+
+/// "image" | "audio" | "video"; mime-type prefix first, curated extension
+/// list second. None for everything else.
+pub fn media_kind(name: &str, mime: &str) -> Option<&'static str>;
+
+/// All text metadata for a file; empty when the format is unknown or
+/// carries nothing parseable.
+pub fn gather(path: &Path) -> Vec<MetaEntry>;
+
+/// First embedded cover picture as (mime, bytes); None when absent.
+pub fn cover_art(path: &Path) -> Option<(String, Vec<u8>)>;
+```
+
+How `src/web/files.rs` consumes them (the only consumer):
+
+- `gather(&abs)` → `meta_entries` for the Details box of the media preview
+  page (`/files/edit?dir=…&file=…`), rendered as label/value rows.
+- `cover_art(&abs)` → the pixel source for audio thumbnails in the
+  `/files/thumb` handler (decoded + Lanczos-resized + JPEG-encoded server-side,
+  cached under `<data_dir>/thumbs/`).
+- `media_kind(&name, &mime)` → UI branching: which player element the preview
+  page mounts, whether a thumbnail is attempted, and the `media_kind` field
+  in the `/files/tree` JSON.
+
+**Stability note:** the `&Path` signatures are intentional. Future evolution
+(seek-based parsing, a structured result with typed duration/dimension/codec
+fields, reader-based variants) should land as *new* items or crate-internal
+changes first, so the app's five call sites never need to move.
+
+## 4. Engineering choices & trade-offs
+
+**Hand-rolled parsers instead of a crate.** The alternatives were considered
+and rejected for this project's constraints (zero-bloat, MSRV 1.89,
+single-binary, hostile-input robustness):
+
+- *ffmpeg / bindings* — a C toolchain dependency and ~tens of MB of library
+  for features the viewer does not use (decoding, transcoding). Revisit only
+  for video frame grabs (D26).
+- *symphonia* — a full codec stack (decode-to-samples) far beyond tag reading;
+  its probed-file handling also fights the best-effort contract.
+- *kamino / similar tag libs* — reasonable for ID3 alone, but they would not
+  cover EBML/BMFF/EXIF uniformly, and each adds a transitive tree.
+- *quick-xml* — unused: every container in scope (EBML, BMFF, RIFF, FLAC
+  blocks, TIFF) is binary; the only XML-adjacent need is EXIF-in-XMP, which is
+  not parsed at all.
+
+Hand-rolling buys exact control over partial/corrupt files — the real-world
+bugs fixed in-place prove the point: ID3 APIC descriptions encoded as UTF-16
+with an *empty* string (naive single-NUL scans misalign), mkvmerge placing the
+`Tags` element at the end of a 1 GB file with NUL padding, and EXIF SHORT
+(2-byte) IFD entries read as u32 and panicking the request (§2.6m of
+PROJECT_STATUS). Each was a one-line-class fix inside the crate, with a
+regression fixture.
+
+**`image` only for header reads.** `image` 0.25 with `default-features = false`
+and exactly the decoders/encoders the product needs (jpeg/png/gif/webp/bmp/
+tiff/avif/ico in, jpeg out). The crate uses its `ImageReader` for header-only
+dimension probes (`dimensions()`); the app uses it for thumbnail decode +
+resize + encode. The dep is declared once in `[workspace.dependencies]` and
+referenced by both packages.
+
+**Extension-first dispatch, mime-first classification.** `gather`/`cover_art`
+switch on file extension (cheap, total, and every format in scope has an
+unambiguous extension); `media_kind` trusts the mime type first because the
+caller already computed it, then falls back to a curated extension list for
+containers `mime_guess` misses. Coverage is intentionally broad: every format
+a major browser can play natively.
+
+**Pre-rendered strings, not structured metadata.** `MetaEntry` carries
+display-ready label/value strings because the only consumer renders a
+`<dl>`. A typed result (duration in seconds, dimensions as `(u32, u32)`,
+codecs as enums) is deferred — no consumer needs it yet, and adding it later
+is additive (§3 stability note).
+
+**White-box fixture tests, no corpus in the repo.** The 12 unit tests build
+synthetic containers byte-by-byte (hand-rolled ID3v2.3/4 frames, a little-
+endian TIFF, a FLAC block sequence, a BMFF box tree, an EBML segment), which
+makes them deterministic and offline. Real-file regressions (iPhone EXIF,
+mkvmerge tags, tagged mp3s) are exercised against the live test instance
+instead — see PROJECT_STATUS §2.6l/§2.6m.
+
+## 5. Known limitations & roadmap
+
+- **Whole-file reads.** `gather`/`cover_art` read the entire file into RAM.
+  A 1.1 GB mkv therefore spikes memory during metadata extraction (documented
+  D26 follow-up). The module split means the fix — seek-based parsing, or
+  tail-reading ID3v1/EBML `Tags` — happens inside `ebml.rs`/`id3.rs` with no
+  API change.
+- **No video frame grabs.** Thumbnails for videos come from cover art only;
+  an ffmpeg-based grabber is a D26 roadmap item.
+- **Browser playback codecs are out of scope.** EAC3/HEVC in mkv plays
+  degraded in Firefox (no native decoders); the user accepted this — the WASM
+  player (D26) is the long-term answer. The crate only reports what is in the
+  file.
+
+## 6. Development
+
+```sh
+cargo test -p jcloud-media                              # 12 crate tests
+cargo test --workspace                                 # 62 total (12 + 50)
+cargo clippy --workspace --all-targets -- -D warnings   # zero-warning bar
+```
+
+Adding a new format: create a module under `src/`, move its parsing there,
+add one dispatch arm to `gather` (and `cover_art` if it can carry pictures),
+and add a fixture test. Keeping the public surface at four items is a feature
+— resist adding format-specific getters to `lib.rs`.
+
+MSRV 1.89 / edition 2024, matching the app. The crate has no runtime assets
+and no build script; it ships inside the single binary (the Containerfile's
+dependency-cache layer stubs its `lib.rs` alongside the app's, and the source
+layer copies `crates/`).
+
+## 7. Cross-references
+
+- `docs/ARCHITECTURE.md` §6 — repo/workspace layout.
+- `docs/PROJECT_STATUS.md` — §2.6l (thumbnails + metadata + keyboard nav),
+  §2.6m (EXIF SHORT panic hotfix), §2.6n (this split), D26 roadmap items.
+- `docs/API_SPEC.md` — the `/files/thumb` and preview contracts are
+  unchanged by the split; the wire format of every endpoint it touches is
+  identical before and after.

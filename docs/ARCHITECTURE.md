@@ -61,3 +61,28 @@ To support official Nextcloud desktop/mobile clients without full Nextcloud bloa
     └── <username>_<ts>.tar.zst # Off-boarded user archives
 ```
 
+## 6. Repository Layout (Workspace)
+
+The repo is a Cargo workspace rooted at the `my-jcloud` package (the binary),
+plus one library member:
+
+```text
+my-jcloud/
+├── Cargo.toml                  # workspace manifest + [workspace.dependencies]
+├── src/                        # the my-jcloud binary crate (api/, webdav/,
+│                               #   admin/, auth/, db/, ssh_rsync/, config/, web/)
+├── crates/
+│   └── jcloud-media/           # media metadata extraction (EXIF/ID3/MP4/
+│                               #   EBML/RIFF/FLAC), no ffmpeg — see
+│                               #   docs/MEDIA_CRATE.md
+├── templates/ migrations/      # askama templates + SQLite migrations (embedded)
+└── deploy/ Containerfile       # Caddy/Authelia config + multi-stage build
+```
+
+`jcloud-media` is the sole module that owns file-format knowledge: metadata
+extraction (`gather`), cover-art lookup (`cover_art`), and media-kind
+classification (`media_kind`). The app crate consumes it through those three
+functions plus `MetaEntry`; it holds no HTTP, database, or auth concerns.
+Everything still links into the single `target/release/my-jcloud` binary —
+the workspace split is a source-organization boundary, not a deployment one.
+
