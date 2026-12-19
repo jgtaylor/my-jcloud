@@ -65,6 +65,11 @@ async fn run() -> anyhow::Result<()> {
             // Request/access logging (bridged into tracing by LogTracer in
             // main), so every WebDAV/OCS/UI request shows up in the log.
             .wrap(actix_web::middleware::Logger::default())
+            // Gzip for text-like responses (HTML/JSON/XML/PROPFIND). The
+            // built-in predicate skips video and raster images, so media
+            // streams pass through untouched; `Vary: Accept-Encoding` and
+            // `Content-Encoding` are managed by the middleware.
+            .wrap(actix_web::middleware::Compress::default())
             .service(api::status::healthz)
             .service(api::status::status_php)
             .service(auth::login_flow::login_v2_start)
