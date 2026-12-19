@@ -1,0 +1,161 @@
+{% extends "base.html" %}
+{% block title %}Edit {{ name }} — my-jcloud{% endblock %}
+
+{% block breadcrumb %}
+<nav aria-label="Breadcrumb">
+    <ol class="flex flex-wrap items-center gap-gutter-xs">
+        <li class="inline-flex items-center gap-gutter-xs">
+            <a href="/files" class="inline-flex items-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low hover:text-light-on-surface dark:hover:text-dark-on-surface transition-colors duration-[100ms] ease-state-change">
+                <span class="material-symbols-outlined text-[18px]" aria-hidden="true">folder</span>
+                <span class="font-body text-body-sm whitespace-nowrap">All Files</span>
+            </a>
+            <span class="material-symbols-outlined text-[16px] text-light-on-surface-variant dark:text-dark-on-surface-variant" aria-hidden="true">chevron_right</span>
+        </li>
+        <li class="inline-flex items-center gap-gutter-xs">
+            {% for crumb in breadcrumbs %}
+            {% if !crumb.href.is_empty() %}
+            <a href="{{ crumb.href }}" title="{{ crumb.label }}" class="inline-flex items-center px-gutter-sm py-gutter-xs rounded text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low hover:text-light-on-surface dark:hover:text-dark-on-surface transition-colors duration-[100ms] ease-state-change">
+                <span class="font-body text-body-sm whitespace-nowrap">{{ crumb.label }}</span>
+            </a>
+            <span class="material-symbols-outlined text-[16px] text-light-on-surface-variant dark:text-dark-on-surface-variant" aria-hidden="true">chevron_right</span>
+            {% endif %}
+            {% endfor %}
+            <span aria-current="page" class="inline-flex items-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded bg-light-surface-container-low dark:bg-dark-surface-container-low">
+                <span class="material-symbols-outlined text-[18px] text-light-primary dark:text-dark-primary" aria-hidden="true">edit_note</span>
+                <span class="font-label text-label-lg text-light-on-surface dark:text-dark-on-surface whitespace-nowrap">{{ name }}</span>
+            </span>
+        </li>
+    </ol>
+</nav>
+{% endblock %}
+
+{% block content %}
+<input type="hidden" id="editor-rel" value="{{ rel }}">
+<section class="flex flex-col gap-gutter-lg" aria-label="Editor">
+    <!-- Toolbar -->
+    <div class="flex flex-col md:flex-row md:items-center md:justify-between gap-gutter-lg">
+        <div class="flex flex-col gap-gutter-xs">
+            <h1 class="font-headline text-headline-lg text-light-on-surface dark:text-dark-on-surface text-balance">Edit {{ name }}</h1>
+            <p class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                <span class="font-mono text-mono-sm">{{ rel }}</span>
+                {% if !size_display.is_empty() %}<span> · {{ size_display }}</span>{% endif %}
+            </p>
+        </div>
+        <div class="flex flex-wrap items-center gap-gutter-md">
+            <span id="editor-status" role="status" aria-live="polite" class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">{% if saved %}Saved{% else %}Loaded{% endif %}</span>
+            {% if error.is_empty() %}
+            <button id="editor-save-btn" type="button" class="inline-flex items-center justify-center gap-gutter-sm px-gutter-lg py-gutter-sm rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary hover:opacity-90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-light-primary dark:focus-visible:outline-dark-primary transition-opacity duration-[100ms] ease-state-change">
+                <span class="material-symbols-outlined text-[18px]" aria-hidden="true">save</span>
+                <span class="font-label text-label-lg whitespace-nowrap">Save</span>
+            </button>
+            {% endif %}
+            <a href="/files" class="inline-flex items-center justify-center gap-gutter-sm px-gutter-lg py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-light-primary dark:focus-visible:outline-dark-primary transition-colors duration-[100ms] ease-state-change">
+                <span class="material-symbols-outlined text-[18px]" aria-hidden="true">arrow_back</span>
+                <span class="font-label text-label-lg whitespace-nowrap">Back to files</span>
+            </a>
+        </div>
+    </div>
+
+    {% if !error.is_empty() %}
+    <div class="rounded-md border border-light-error dark:border-light-error bg-light-error-container dark:bg-dark-error-container p-gutter-lg flex items-start gap-gutter-sm" role="alert">
+        <span class="material-symbols-outlined text-[20px] text-light-error dark:text-dark-error mt-0.5" aria-hidden="true">error</span>
+        <div class="flex flex-col gap-gutter-xs">
+            <span class="font-label text-label-lg text-light-on-error-container dark:text-dark-on-error-container">Cannot edit this file</span>
+            <span class="font-body text-body-sm text-light-on-error-container dark:text-dark-on-error-container">{{ error }}</span>
+            <a href="/files/download?file={{ download_href }}" class="font-label text-label-md text-light-on-error-container dark:text-dark-on-error-container underline w-fit">Download instead</a>
+        </div>
+    </div>
+    {% endif %}
+
+    {% if saved %}
+    <div class="rounded-md border border-light-primary dark:border-dark-primary bg-light-secondary-container dark:bg-dark-secondary-container p-gutter-lg flex items-center gap-gutter-sm" role="status">
+        <span class="material-symbols-outlined text-[20px] text-light-on-secondary-container dark:text-dark-on-secondary-container" aria-hidden="true">check_circle</span>
+        <span class="font-label text-label-lg text-light-on-secondary-container dark:text-dark-on-secondary-container">All changes saved.</span>
+    </div>
+    {% endif %}
+
+    {% if error.is_empty() %}
+    <div class="rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest overflow-hidden">
+        <label for="editor-content" class="sr-only">File content</label>
+        <textarea id="editor-content" spellcheck="false" autocomplete="off"
+                  class="w-full min-h-[60vh] resize-y px-gutter-lg py-gutter-lg bg-transparent font-mono text-mono-sm leading-relaxed text-light-on-surface dark:text-dark-on-surface focus:outline-none">{{ content }}</textarea>
+    </div>
+    <p class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+        Press <kbd class="px-1 py-0.5 rounded border border-light-outline-variant dark:border-dark-outline-variant font-mono text-mono-sm">Ctrl</kbd>+<kbd class="px-1 py-0.5 rounded border border-light-outline-variant dark:border-dark-outline-variant font-mono text-mono-sm">S</kbd> to save. Saving refreshes the file's ETag so sync clients pick the change up.
+    </p>
+    {% endif %}
+</section>
+{% endblock %}
+
+{% block scripts %}
+{% if error.is_empty() %}
+<script>
+    (function () {
+        var rel = document.getElementById('editor-rel').value;
+        var contentEl = document.getElementById('editor-content');
+        var statusEl = document.getElementById('editor-status');
+        var saveBtn = document.getElementById('editor-save-btn');
+        if (!rel || !contentEl) return;
+        var original = contentEl.value;
+
+        function markDirty() {
+            if (!statusEl) return;
+            statusEl.textContent = contentEl.value !== original ? 'Unsaved changes' : 'Saved';
+        }
+        contentEl.addEventListener('input', markDirty);
+
+        function save() {
+            if (!saveBtn || saveBtn.disabled) return;
+            saveBtn.disabled = true;
+            if (statusEl) statusEl.textContent = 'Saving…';
+            fetch('/files/edit', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/x-www-form-urlencoded',
+                    'Accept': 'application/json',
+                },
+                body: 'file=' + encodeURIComponent(rel) +
+                      '&content=' + encodeURIComponent(contentEl.value),
+            })
+                .then(function (res) {
+                    return res.json().catch(function () { return null; }).then(function (data) {
+                        return { ok: res.ok, data: data };
+                    });
+                })
+                .then(function (out) {
+                    if (!out.ok) {
+                        throw new Error((out.data && (out.data.message || out.data.error)) || ('HTTP ' + out.data));
+                    }
+                    original = contentEl.value;
+                    if (statusEl) {
+                        statusEl.textContent = out.data && out.data.size
+                            ? 'Saved (' + out.data.size + ' bytes)'
+                            : 'Saved';
+                    }
+                })
+                .catch(function (err) {
+                    if (statusEl) statusEl.textContent = 'Save failed: ' + err.message;
+                })
+                .finally(function () {
+                    if (saveBtn) saveBtn.disabled = false;
+                });
+        }
+
+        if (saveBtn) saveBtn.addEventListener('click', save);
+        document.addEventListener('keydown', function (event) {
+            if ((event.ctrlKey || event.metaKey) && event.key === 's') {
+                event.preventDefault();
+                save();
+            }
+        });
+        // Warn on closing the tab with unsaved edits.
+        window.addEventListener('beforeunload', function (event) {
+            if (contentEl.value !== original) {
+                event.preventDefault();
+                event.returnValue = '';
+            }
+        });
+    })();
+</script>
+{% endif %}
+{% endblock %}

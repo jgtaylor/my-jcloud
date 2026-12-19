@@ -3,6 +3,7 @@ pub mod files;
 pub mod login;
 pub mod settings;
 pub mod share;
+pub mod trashbin;
 
 use actix_web::{HttpResponse, ResponseError};
 use actix_web::HttpRequest;

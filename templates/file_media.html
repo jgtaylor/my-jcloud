@@ -1,0 +1,100 @@
+{% extends "base.html" %}
+{% block title %}{{ name }} — my-jcloud{% endblock %}
+
+{% block breadcrumb %}
+<nav aria-label="Breadcrumb">
+    <ol class="flex flex-wrap items-center gap-gutter-xs">
+        <li class="inline-flex items-center gap-gutter-xs">
+            <a href="/files" class="inline-flex items-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low hover:text-light-on-surface dark:hover:text-dark-on-surface transition-colors duration-[100ms] ease-state-change">
+                <span class="material-symbols-outlined text-[18px]" aria-hidden="true">folder</span>
+                <span class="font-body text-body-sm whitespace-nowrap">All Files</span>
+            </a>
+            <span class="material-symbols-outlined text-[16px] text-light-on-surface-variant dark:text-dark-on-surface-variant" aria-hidden="true">chevron_right</span>
+        </li>
+        <li class="inline-flex items-center gap-gutter-xs">
+            {% for crumb in breadcrumbs %}
+            {% if !crumb.href.is_empty() %}
+            <a href="{{ crumb.href }}" title="{{ crumb.label }}" class="inline-flex items-center px-gutter-sm py-gutter-xs rounded text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low hover:text-light-on-surface dark:hover:text-dark-on-surface transition-colors duration-[100ms] ease-state-change">
+                <span class="font-body text-body-sm whitespace-nowrap">{{ crumb.label }}</span>
+            </a>
+            <span class="material-symbols-outlined text-[16px] text-light-on-surface-variant dark:text-dark-on-surface-variant" aria-hidden="true">chevron_right</span>
+            {% endif %}
+            {% endfor %}
+            <span aria-current="page" class="inline-flex items-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded bg-light-surface-container-low dark:bg-dark-surface-container-low">
+                <span class="material-symbols-outlined text-[18px] text-light-primary dark:text-dark-primary" aria-hidden="true">{% if media_kind == "image" %}image{% else %}play_circle{% endif %}</span>
+                <span class="font-label text-label-lg text-light-on-surface dark:text-dark-on-surface whitespace-nowrap">{{ name }}</span>
+            </span>
+        </li>
+    </ol>
+</nav>
+{% endblock %}
+
+{% block content %}
+<section class="flex flex-col gap-gutter-lg" aria-label="Media preview">
+    <!-- Toolbar -->
+    <div class="flex flex-col md:flex-row md:items-center md:justify-between gap-gutter-lg">
+        <div class="flex flex-col gap-gutter-xs">
+            <h1 class="font-headline text-headline-lg text-light-on-surface dark:text-dark-on-surface text-balance">{{ name }}</h1>
+            <p class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                <span class="font-mono text-mono-sm">{{ rel }}</span>
+                <span> · {{ size_display }} · {{ mime }}</span>
+            </p>
+        </div>
+        <div class="flex flex-wrap items-center gap-gutter-md">
+            <a href="/files/download?file={{ download_href }}" class="inline-flex items-center justify-center gap-gutter-sm px-gutter-lg py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-light-primary dark:focus-visible:outline-dark-primary transition-colors duration-[100ms] ease-state-change">
+                <span class="material-symbols-outlined text-[18px]" aria-hidden="true">download</span>
+                <span class="font-label text-label-lg whitespace-nowrap">Download</span>
+            </a>
+            <a href="/files" class="inline-flex items-center justify-center gap-gutter-sm px-gutter-lg py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-light-primary dark:focus-visible:outline-dark-primary transition-colors duration-[100ms] ease-state-change">
+                <span class="material-symbols-outlined text-[18px]" aria-hidden="true">arrow_back</span>
+                <span class="font-label text-label-lg whitespace-nowrap">Back to files</span>
+            </a>
+        </div>
+    </div>
+
+    <!-- Player -->
+    <div class="rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest p-gutter-lg flex items-center justify-center overflow-hidden">
+        {% if media_kind == "image" %}
+        <img src="{{ src }}" alt="{{ name }}" class="max-w-full max-h-[70vh] rounded-md object-contain">
+        {% elif media_kind == "video" %}
+        <video controls preload="metadata" class="w-full max-h-[70vh] rounded-md bg-black" title="{{ name }}">
+            <source src="{{ src }}" type="{{ mime }}">
+            Your browser cannot play this video in HTML5 — download it instead.
+        </video>
+        {% else %}
+        <div class="w-full flex flex-col items-center gap-gutter-md py-gutter-xl">
+            <span class="material-symbols-outlined text-[48px] text-light-primary dark:text-dark-primary" aria-hidden="true">music_note</span>
+            <audio controls preload="metadata" class="w-full max-w-2xl" title="{{ name }}">
+                <source src="{{ src }}" type="{{ mime }}">
+                Your browser cannot play this audio in HTML5 — download it instead.
+            </audio>
+        </div>
+        {% endif %}
+    </div>
+
+    <!-- Details: thumbnail + extracted metadata (EXIF / tags / codec info) -->
+    {% if thumbnail_href.is_some() || !meta_entries.is_empty() %}
+    <div class="rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest p-gutter-lg flex flex-col gap-gutter-lg" aria-label="File details">
+        <div class="flex items-center gap-gutter-sm">
+            <span class="material-symbols-outlined text-[20px] text-light-primary dark:text-dark-primary" aria-hidden="true">info</span>
+            <h2 class="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">Details</h2>
+        </div>
+        {% if let Some(thumb) = thumbnail_href %}
+        <div class="flex justify-center">
+            <img src="{{ thumb }}" alt="Preview thumbnail of {{ name }}" class="max-h-[240px] max-w-full rounded-md object-contain">
+        </div>
+        {% endif %}
+        {% if !meta_entries.is_empty() %}
+        <dl class="grid grid-cols-1 sm:grid-cols-2 gap-gutter-md">
+            {% for m in meta_entries %}
+            <div class="flex flex-col gap-gutter-xs min-w-0">
+                <dt class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">{{ m.label }}</dt>
+                <dd class="font-body text-body-sm text-light-on-surface dark:text-dark-on-surface break-words">{{ m.value }}</dd>
+            </div>
+            {% endfor %}
+        </dl>
+        {% endif %}
+    </div>
+    {% endif %}
+</section>
+{% endblock %}

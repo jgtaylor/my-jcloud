@@ -247,6 +247,17 @@
                         <span class="font-label text-label-lg whitespace-nowrap">All Files</span>
                     </a>
                     {% endif %}
+                    {% if active_nav == "trash" %}
+                    <a href="/files/trash" aria-current="page" class="flex items-center gap-gutter-md px-gutter-md py-gutter-sm rounded bg-light-secondary-container dark:bg-dark-secondary-container text-light-on-secondary-container dark:text-dark-on-secondary-container transition-colors duration-[100ms] ease-state-change">
+                        <span class="material-symbols-outlined text-[20px]" style="font-variation-settings: 'FILL' 1;" aria-hidden="true">delete</span>
+                        <span class="font-label text-label-lg whitespace-nowrap">Trashbin</span>
+                    </a>
+                    {% else %}
+                    <a href="/files/trash" class="flex items-center gap-gutter-md px-gutter-md py-gutter-sm rounded text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high hover:text-light-on-surface dark:hover:text-dark-on-surface transition-colors duration-[100ms] ease-state-change">
+                        <span class="material-symbols-outlined text-[20px]" aria-hidden="true">delete</span>
+                        <span class="font-label text-label-lg whitespace-nowrap">Trashbin</span>
+                    </a>
+                    {% endif %}
                     {% if active_nav == "settings" %}
                     <a href="/settings" aria-current="page" class="flex items-center gap-gutter-md px-gutter-md py-gutter-sm rounded bg-light-secondary-container dark:bg-dark-secondary-container text-light-on-secondary-container dark:text-dark-on-secondary-container transition-colors duration-[100ms] ease-state-change">
                         <span class="material-symbols-outlined text-[20px]" style="font-variation-settings: 'FILL' 1;" aria-hidden="true">settings</span>
@@ -284,20 +295,32 @@
                         </div>
                         {% if quota_percent < 0 %}
                         <span class="font-mono text-mono-sm text-light-primary dark:text-dark-primary">Unlimited</span>
+                        {% elif over_quota %}
+                        <span class="font-mono text-mono-sm tabular-nums text-light-error dark:text-dark-error">over quota</span>
                         {% else %}
                         <span class="font-mono text-mono-sm tabular-nums text-light-primary dark:text-dark-primary">{{ quota_percent }}%</span>
                         {% endif %}
                     </div>
 
                     {% if quota_percent >= 0 %}
-                    <div class="w-full h-2 rounded-full bg-light-surface-container-highest dark:bg-dark-surface-container-highest overflow-hidden" role="progressbar" aria-valuenow="{{ quota_percent }}" aria-valuemin="0" aria-valuemax="100" aria-label="Storage quota used">
+                    <div class="w-full h-2 rounded-full bg-light-surface-container-highest dark:bg-dark-surface-container-highest overflow-hidden" role="progressbar" {% if over_quota %}aria-valuenow="100" title="Over quota: {{ used_display }} of {{ quota_display }} — uploads are rejected until usage drops below {{ quota_display }}"{% else %}aria-valuenow="{{ quota_percent }}" title="{{ used_display }} of {{ quota_display }} used ({{ quota_percent }}%)"{% endif %} aria-valuemin="0" aria-valuemax="100" aria-label="Storage quota used">
+                        {% if over_quota %}
+                        <div class="h-full rounded-full bg-light-error dark:bg-dark-error" style="width: 100%;"></div>
+                        {% else %}
                         <div class="h-full rounded-full bg-light-primary dark:bg-dark-primary" style="width: {{ quota_percent }}%;"></div>
+                        {% endif %}
                     </div>
                     {% endif %}
 
                     <div class="flex flex-col gap-gutter-xs">
+                        {% if over_quota %}
+                        <span class="font-body text-body-sm tabular-nums text-light-error dark:text-dark-error">{{ used_display }} of {{ quota_display }} used — over quota</span>
+                        {% else %}
                         <span class="font-body text-body-sm tabular-nums text-light-on-surface dark:text-dark-on-surface">{{ used_display }} of {{ quota_display }} used</span>
-                        {% if quota_percent >= 0 %}
+                        {% endif %}
+                        {% if over_quota %}
+                        <span class="font-label text-label-md tabular-nums text-light-error dark:text-dark-error">over the limit</span>
+                        {% elif quota_percent >= 0 %}
                         <span class="font-label text-label-md tabular-nums text-light-on-surface-variant dark:text-dark-on-surface-variant">{{ quota_available_display }} available</span>
                         {% else %}
                         <span class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">No quota configured</span>
@@ -338,6 +361,10 @@
                     <button id="theme-toggle-btn" type="button" aria-label="Toggle dark mode" title="Toggle dark mode" class="inline-flex items-center justify-center w-9 h-9 rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low hover:text-light-on-surface dark:hover:text-dark-on-surface transition-colors duration-[100ms] ease-state-change">
                         <span id="theme-icon" class="material-symbols-outlined text-[18px]" aria-hidden="true">dark_mode</span>
                     </button>
+                    <!-- Log out (ends the local login session) -->
+                    <a href="/logout" aria-label="Log out" title="Log out" class="inline-flex items-center justify-center w-9 h-9 rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low hover:text-light-on-surface dark:hover:text-dark-on-surface transition-colors duration-[100ms] ease-state-change">
+                        <span class="material-symbols-outlined text-[18px]" aria-hidden="true">logout</span>
+                    </a>
                 </div>
             </header>
 

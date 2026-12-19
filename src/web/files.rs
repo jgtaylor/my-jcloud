@@ -1,23 +1,18 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use actix_web::{HttpRequest, HttpResponse, ResponseError, web};
 use askama::Template;
 use futures_util::StreamExt;
 
-use crate::auth::extractor::authenticate_dav;
+use crate::auth::extractor::authenticate_ui;
 use crate::auth::users::UserRow;
 use crate::config::AppConfig;
 use crate::error::AppError;
-use crate::web::{quota_available_display, quota_percent, render, size_display, url_encode_path};
+use crate::web::{
+    quota_available_display, quota_over, quota_percent, render, size_display, ui_auth_error,
+};
 use crate::webdav::storage;
-
-/// One row in the file browser.
-struct Entry {
-    name: String,
-    is_dir: bool,
-    size_display: String,
-    href: String,
-}
 
 #[derive(Template)]
 #[template(path = "files.html")]
@@ -26,120 +21,84 @@ struct FilesTemplate {
     user_display: String,
     is_admin: bool,
     active_nav: String,
-    dir: String,
-    dir_name: String,
-    crumbs: Vec<Crumb>,
-    entries: Vec<Entry>,
+    /// Directory the client-side tree auto-expands to on load (`?dir=`).
+    initial_dir: String,
     used_display: String,
     quota_display: String,
     quota_percent: i64,
+    /// Usage exceeds a finite quota — the sidebar bar renders red.
+    over_quota: bool,
     quota_available_display: String,
-    share_token: String,
-    base_url: String,
-}
-
-struct Crumb {
-    name: String,
-    path: String,
 }
 
 /// Authenticated web context shared by every web handler.
-async fn web_context(
+///
+/// Resolves the identity via the UI gate (Authelia headers, Basic app
+/// passwords, or the local-login session cookie); `None` from the gate is
+/// surfaced as `Unauthorized` so the caller redirects to `/login`.
+pub(crate) async fn web_context(
     req: &HttpRequest,
     pool: &sqlx::SqlitePool,
     config: &AppConfig,
 ) -> Result<(UserRow, PathBuf), AppError> {
-    let user = authenticate_dav(req.headers(), pool, config).await?;
-    let root = storage::user_root(config, &user.username);
-    if !root.exists() {
-        std::fs::create_dir_all(&root)?;
+    match authenticate_ui(req.headers(), pool, config).await? {
+        Some(user) => {
+            let root = storage::user_root(config, &user.username);
+            if !root.exists() {
+                std::fs::create_dir_all(&root)?;
+            }
+            Ok((user, root))
+        }
+        None => Err(AppError::Unauthorized("login required".to_string())),
     }
-    Ok((user, root))
 }
 
-fn render_files(
-    user: &UserRow,
-    root: &Path,
-    dir: &str,
-    share_token: Option<String>,
-    base_url: &str,
-) -> HttpResponse {
-    let dir_path = if dir.is_empty() {
-        root.to_path_buf()
-    } else {
-        root.join(dir)
-    };
-    let mut entries: Vec<Entry> = Vec::new();
-    if let Ok(read_dir) = std::fs::read_dir(&dir_path) {
-        for entry in read_dir.filter_map(|e| e.ok()) {
-            let path = entry.path();
-            let meta = std::fs::metadata(&path).ok();
-            let name = path.file_name().unwrap_or_default().to_string_lossy().to_string();
-            let is_dir = meta.as_ref().map(|m| m.is_dir()).unwrap_or(false);
-            let size = meta
-                .as_ref()
-                .map(|m| if m.is_dir() { 0 } else { m.len() as i64 })
-                .unwrap_or(0);
-            let rel = if dir.is_empty() {
-                name.clone()
-            } else {
-                format!("{dir}/{name}")
-            };
-            entries.push(Entry {
-                name,
-                is_dir,
-                size_display: if is_dir {
-                    String::new()
-                } else {
-                    size_display(size)
-                },
-                href: url_encode_path(&rel),
-            });
-        }
-    }
-    entries.sort_by(|a, b| {
-        b.is_dir
-            .cmp(&a.is_dir)
-            .then(a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-    });
+/// Re-resolve the identity after a successful mutation (used to render a
+/// fresh page from up-to-date quota/usage numbers).
+async fn reauthenticate(
+    req: HttpRequest,
+    pool: &sqlx::SqlitePool,
+    config: &AppConfig,
+) -> Result<UserRow, AppError> {
+    authenticate_ui(req.headers(), pool, config)
+        .await?
+        .ok_or_else(|| AppError::Unauthorized("login required".to_string()))
+}
 
-    // Breadcrumbs: every parent directory of `dir`.
-    let mut crumbs: Vec<Crumb> = Vec::new();
-    let mut prefix = String::new();
-    for segment in dir.split('/').filter(|s| !s.is_empty()) {
-        prefix = if prefix.is_empty() {
-            segment.to_string()
-        } else {
-            format!("{prefix}/{segment}")
-        };
-        crumbs.push(Crumb {
-            name: segment.to_string(),
-            path: url_encode_path(&prefix),
-        });
-    }
-
-    let dir_name = dir
-        .rsplit('/')
-        .next()
-        .unwrap_or("root")
-        .to_string();
-
+fn render_files(user: &UserRow, initial_dir: &str) -> HttpResponse {
     render(FilesTemplate {
         user_name: user.username.clone(),
         user_display: user.display_name.clone(),
         is_admin: user.role == "admin",
         active_nav: "files".to_string(),
-        dir: dir.to_string(),
-        dir_name,
-        crumbs,
-        entries,
+        initial_dir: initial_dir.to_string(),
         used_display: size_display(user.used_bytes),
         quota_display: size_display(user.quota_bytes),
         quota_percent: quota_percent(user.used_bytes, user.quota_bytes),
+        over_quota: quota_over(user.used_bytes, user.quota_bytes),
         quota_available_display: quota_available_display(user.used_bytes, user.quota_bytes),
-        share_token: share_token.unwrap_or_default(),
-        base_url: base_url.to_string(),
     })
+}
+
+/// Mutations answer with JSON when the client asks for it (`Accept:
+/// application/json`); the tree UI uses this for its fetch calls, while the
+/// classic form posts (and the test suite) keep the HTML rendering.
+pub(crate) fn wants_json(req: &HttpRequest) -> bool {
+    req.headers()
+        .get("Accept")
+        .and_then(|v| v.to_str().ok())
+        .map(|accept| accept.contains("application/json"))
+        .unwrap_or(false)
+}
+
+/// Auth failure for JSON-capable endpoints: the plain 401 that `AppError`
+/// already renders as JSON, instead of the 302-to-login the HTML pages use.
+pub(crate) fn auth_error(err: AppError, req: &HttpRequest) -> HttpResponse {
+    if wants_json(req) {
+        err.error_response()
+    } else {
+        ui_auth_error(err, req)
+    }
 }
 
 fn resolve_dir(root: &Path, dir: &str) -> Result<PathBuf, AppError> {
@@ -157,7 +116,19 @@ fn resolve_dir(root: &Path, dir: &str) -> Result<PathBuf, AppError> {
     Ok(candidate)
 }
 
-/// `GET /files?dir=<rel>`
+/// Sanitize a client-supplied relative path into safe `/`-separated
+/// segments: empty segments, `.` and `..` are dropped (so a hostile
+/// `../secret` cannot escape the jail, and Windows-style `\` separators are
+/// normalized). Returns `""` when nothing survives.
+fn sanitize_rel_path(raw: &str) -> String {
+    raw.split(['/', '\\'])
+        .filter(|seg| !seg.is_empty() && *seg != "." && *seg != "..")
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// `GET /files?dir=<rel>` — renders the tree-view shell; the tree itself is
+/// populated client-side from `/files/tree`.
 pub async fn list(
     req: HttpRequest,
     pool: web::Data<sqlx::SqlitePool>,
@@ -170,12 +141,12 @@ pub async fn list(
             match resolve_dir(&root, &dir) {
                 Ok(_dir_path) => {
                     let rel = storage::percent_decode(&dir).trim_matches('/').to_string();
-                    render_files(&user, &root, &rel, None, &config.server.external_url)
+                    render_files(&user, &rel)
                 }
                 Err(err) => err.error_response(),
             }
         }
-        Err(err) => err.error_response(),
+        Err(err) => ui_auth_error(err, &req),
     }
 }
 
@@ -199,13 +170,19 @@ pub async fn download(
             }
             let content_type = storage::mime_for(&abs);
             let total = meta.len();
+            let disposition = if file.inline == "1" {
+                "inline"
+            } else {
+                "attachment"
+            };
             let mut response = HttpResponse::Ok();
             response
                 .content_type(content_type)
                 .insert_header((
                     "Content-Disposition",
                     format!(
-                        "attachment; filename=\"{}\"",
+                        "{}; filename=\"{}\"",
+                        disposition,
                         abs.file_name().unwrap_or_default().to_string_lossy()
                     ),
                 ))
@@ -214,8 +191,7 @@ pub async fn download(
             // Byte-range support so interrupted browser downloads can resume.
             if let Some(range_value) =
                 req.headers().get("Range").and_then(|v| v.to_str().ok())
-            {
-                if let Some(plan) = storage::parse_range(range_value, total) {
+                && let Some(plan) = storage::parse_range(range_value, total) {
                     match plan {
                         storage::RangePlan::Unsatisfiable => {
                             response.insert_header(("Content-Range", format!("bytes */{total}")));
@@ -248,7 +224,6 @@ pub async fn download(
                         }
                     }
                 }
-            }
             match tokio::fs::File::open(&abs).await {
                 Ok(tokio_file) => Ok(response.streaming(tokio_util::io::ReaderStream::new(
                     tokio_file,
@@ -257,7 +232,7 @@ pub async fn download(
             }
             .error_response_fallback()
         }
-        Err(err) => err.error_response(),
+        Err(err) => ui_auth_error(err, &req),
     }
 }
 
@@ -284,6 +259,11 @@ pub struct DirQuery {
 pub struct FileQuery {
     #[serde(default)]
     file: String,
+    /// `inline=1` — serve with `Content-Disposition: inline` so media
+    /// elements (and images) render in place instead of triggering a
+    /// download. Range requests still apply, which video seeking needs.
+    #[serde(default)]
+    inline: String,
 }
 
 #[derive(serde::Deserialize)]
@@ -324,16 +304,120 @@ pub async fn mkdir(
                 }
                 std::fs::create_dir(&target)?;
                 crate::webdav::storage::sync_entry(pool.get_ref(), &user.id, &root, &target)
-                    .await?;
+                .await?;
                 Ok(())
             }
             .await;
             match result {
-                Ok(()) => render_files(&user, &root, &dir, None, &config.server.external_url),
+                Ok(()) => {
+                    if wants_json(&req) {
+                        return HttpResponse::Ok()
+                            .json(serde_json::json!({"ok": true, "name": name, "dir": dir}));
+                    }
+                    render_files(&user, &dir)
+                }
                 Err(err) => err.error_response(),
             }
         }
-        Err(err) => err.error_response(),
+        Err(err) => auth_error(err, &req),
+    }
+}
+
+/// `POST /files/rename` — rename an entry within its parent directory.
+///
+/// Renames on disk, then re-points the index: the old `files_metadata` row
+/// is removed, the new path is synced, and both sides' ancestor ETags
+/// propagate. Quota is untouched (same bytes). JSON mode:
+/// `{"ok":true,"from":…,"to":…,"rel":…}`; HTML mode: the files page.
+#[derive(serde::Deserialize)]
+pub struct RenameForm {
+    #[serde(default)]
+    dir: String,
+    from: String,
+    to: String,
+}
+
+pub async fn rename(
+    req: HttpRequest,
+    pool: web::Data<sqlx::SqlitePool>,
+    config: web::Data<AppConfig>,
+    form: web::Form<RenameForm>,
+) -> HttpResponse {
+    let from = form.from.trim();
+    let to = form.to.trim();
+    if from.is_empty() || to.is_empty() {
+        return AppError::BadRequest("'from' and 'to' must not be empty".to_string())
+            .error_response();
+    }
+    // Single-level renames only (the UI prompts for a name); a path or a
+    // dot-segment would make the old/new relative paths ambiguous.
+    for value in [from, to] {
+        if value.contains('/') || value == "." || value == ".." {
+            return AppError::BadRequest(format!(
+                "'{value}' must be a single name (no '/' or '.' segments)"
+            ))
+            .error_response();
+        }
+    }
+    match web_context(&req, pool.get_ref(), &config).await {
+        Ok((user, root)) => {
+            let result: Result<String, AppError> = async {
+                let dir = form.dir.trim_matches('/');
+                let base = if dir.is_empty() {
+                    root.to_path_buf()
+                } else {
+                    resolve_dir(&root, dir)?
+                };
+                let source = base.join(from);
+                if !source.exists() {
+                    return Err(AppError::NotFound(format!("'{from}' not found")));
+                }
+                let dest = base.join(to);
+                if dest.exists() {
+                    return Err(AppError::Conflict(format!("'{to}' already exists")));
+                }
+                std::fs::rename(&source, &dest)?;
+                let join = |name: &str| {
+                    if dir.is_empty() {
+                        name.to_string()
+                    } else {
+                        format!("{dir}/{name}")
+                    }
+                };
+                let old_rel = join(from);
+                let new_rel = join(to);
+                storage::remove_metadata(pool.get_ref(), &user.id, &old_rel).await?;
+                if dest.is_dir() {
+                    // A directory rename moves every descendant's path;
+                    // re-index the whole tree so their rows follow (the old
+                    // rows were just removed, so nothing stale survives).
+                    storage::sync_tree(pool.get_ref(), &user.id, &root).await?;
+                } else {
+                    storage::sync_entry(pool.get_ref(), &user.id, &root, &dest).await?;
+                }
+                storage::propagate_etags(pool.get_ref(), &user.id, &root, &old_rel).await?;
+                Ok(new_rel)
+            }
+            .await;
+            match result {
+                Ok(new_rel) => {
+                    if wants_json(&req) {
+                        return HttpResponse::Ok().json(serde_json::json!({
+                            "ok": true,
+                            "from": from,
+                            "to": to,
+                            "rel": new_rel,
+                        }));
+                    }
+                    match reauthenticate(req, pool.get_ref(), &config).await {
+                        Ok(user) => render_files(&user, &form.dir),
+                        Err(err) => err.error_response(),
+                    }
+                }
+                Err(err) => err.error_response(),
+            }
+        }
+        Err(err) => auth_error(err, &req),
     }
 }
 
@@ -373,18 +457,22 @@ pub async fn delete(
             .await;
             match result {
                 Ok(()) => {
-                    let fresh = authenticate_dav(req.headers(), pool.get_ref(), &config).await;
-                    match fresh {
-                        Ok(user) => {
-                            render_files(&user, &root, &dir, None, &config.server.external_url)
-                        }
+                    if wants_json(&req) {
+                        return HttpResponse::Ok().json(serde_json::json!({
+                            "ok": true,
+                            "name": form.name,
+                            "trashed": true,
+                        }));
+                    }
+                    match reauthenticate(req, pool.get_ref(), &config).await {
+                        Ok(user) => render_files(&user, &dir),
                         Err(err) => err.error_response(),
                     }
                 }
                 Err(err) => err.error_response(),
             }
         }
-        Err(err) => err.error_response(),
+        Err(err) => auth_error(err, &req),
     }
 }
 
@@ -399,7 +487,7 @@ pub async fn create_share(
     form: web::Form<ShareForm>,
 ) -> HttpResponse {
     match web_context(&req, pool.get_ref(), &config).await {
-        Ok((user, root)) => {
+        Ok((user, _root)) => {
             let rel = storage::percent_decode(&form.file).trim_matches('/').to_string();
             let result: Result<String, AppError> = async {
                 let file_id: Option<i64> = sqlx::query_scalar(
@@ -438,16 +526,23 @@ pub async fn create_share(
             .await;
             match result {
                 Ok(token) => {
-                    let dir = rel
+                    if wants_json(&req) {
+                        return HttpResponse::Ok().json(serde_json::json!({
+                            "ok": true,
+                            "token": token,
+                            "url": format!("{}/s/{token}", config.server.external_url),
+                        }));
+                    }
+                    let parent = rel
                         .rsplit_once('/')
-                        .map(|(parent, _)| parent.to_string())
+                        .map(|(p, _)| p.to_string())
                         .unwrap_or_default();
-                    render_files(&user, &root, &dir, Some(token), &config.server.external_url)
+                    render_files(&user, &parent)
                 }
                 Err(err) => err.error_response(),
             }
         }
-        Err(err) => err.error_response(),
+        Err(err) => auth_error(err, &req),
     }
 }
 
@@ -459,11 +554,11 @@ pub async fn dismiss_share(
     form: web::Form<DirOnlyForm>,
 ) -> HttpResponse {
     match web_context(&req, pool.get_ref(), &config).await {
-        Ok((user, root)) => {
+        Ok((user, _root)) => {
             let dir = form.dir.trim_matches('/').to_string();
-            render_files(&user, &root, &dir, None, &config.server.external_url)
+            render_files(&user, &dir)
         }
-        Err(err) => err.error_response(),
+        Err(err) => ui_auth_error(err, &req),
     }
 }
 
@@ -508,10 +603,23 @@ pub struct DirOnlyForm {
     dir: String,
 }
 
-/// `POST /files/upload` — multipart upload into the current directory.
+/// `POST /files/upload` — multipart upload into a directory.
 ///
-/// The `dir` field travels inside the multipart body (HTMX encodes the
-/// whole form), so it is consumed from the stream before the file fields.
+/// The `dir` field travels inside the multipart body (the tree UI's XHR and
+/// the classic upload form both encode it first), so it is consumed from the
+/// stream before the file fields. Each `file` field is paired positionally
+/// with an `mtime` field (epoch seconds, `File.lastModified`), which the
+/// server restores on disk before indexing. JSON clients (`Accept:
+/// application/json`, used by the tree UI's drag-and-drop) get
+/// `{"ok":true,"dir":…,"saved":[…]}`; HTML clients get the rendered page.
+///
+/// **Directory trees:** a `file` field's *filename* may carry a relative path
+/// (`filename="Photos/2024/beach.jpg"`, as the tree UI sends when a whole
+/// folder is dropped). Intermediate directories are created on demand and
+/// indexed; the response's `saved` entries then contain those relative paths.
+/// Empty folders (which carry no file bytes) travel as `dname` fields with a
+/// relative path; each is created and indexed too. A plain filename
+/// (`filename="note.md"`) behaves exactly as before.
 pub async fn upload(
     req: HttpRequest,
     pool: web::Data<sqlx::SqlitePool>,
@@ -520,18 +628,23 @@ pub async fn upload(
 ) -> HttpResponse {
     let ctx = match web_context(&req, pool.get_ref(), &config).await {
         Ok(ctx) => ctx,
-        Err(err) => return err.error_response(),
+        Err(err) => return auth_error(err, &req),
     };
     let (user, root) = ctx;
 
     let result: Result<(Vec<String>, String), AppError> = async {
         let mut dir = String::new();
-        let mut saved: Vec<String> = Vec::new();
-        let mut saved_paths: Vec<PathBuf> = Vec::new();
         // Browsers cannot put per-file metadata in a multipart body except as
         // extra fields, so the template sends one `mtime` (epoch seconds,
         // `File.lastModified`) per file; pair them with written files by order.
         let mut mtimes: Vec<String> = Vec::new();
+        // File parts are buffered in memory (each already is, until written)
+        // and committed only after the quota pre-check, so an over-quota
+        // upload leaves no partial state on disk.
+        let mut files: Vec<(String, PathBuf, Vec<u8>)> = Vec::new();
+        // Empty-folder markers (`dname` fields), created + indexed after the
+        // file writes so directory etags reflect any files inside them.
+        let mut dnames: Vec<PathBuf> = Vec::new();
         let mut target_dir: Option<PathBuf> = None;
         while let Some(field) = multipart.next().await {
             let mut field = field.map_err(|e| AppError::BadRequest(e.to_string()))?;
@@ -554,30 +667,75 @@ pub async fn upload(
                 Some("mtime") => {
                     mtimes.push(String::from_utf8_lossy(&buf).trim().to_string());
                 }
+                Some("dname") => {
+                    let target_dir = target_dir
+                        .as_ref()
+                        .ok_or_else(|| AppError::BadRequest("'dir' field missing".to_string()))?;
+                    let rel = sanitize_rel_path(&String::from_utf8_lossy(&buf));
+                    if rel.is_empty() {
+                        continue;
+                    }
+                    let path = target_dir.join(&rel);
+                    if !dnames.contains(&path) {
+                        dnames.push(path);
+                    }
+                }
                 Some("file") => {
                     let target_dir = target_dir
                         .as_ref()
                         .ok_or_else(|| AppError::BadRequest("'dir' field missing".to_string()))?;
-                    let file_name = disposition_filename
-                        .unwrap_or_else(|| "upload.bin".to_string());
-                    let file_name = Path::new(&file_name)
-                        .file_name()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .to_string();
+                    let raw_name = disposition_filename.unwrap_or_else(|| "upload.bin".to_string());
+                    // Accept relative paths so a dropped folder tree lands
+                    // with its structure intact; plain names behave as before.
+                    let file_name = sanitize_rel_path(&raw_name);
                     if file_name.is_empty() {
                         continue;
                     }
                     let path = target_dir.join(&file_name);
-                    std::fs::write(&path, &buf)?;
-                    saved.push(file_name);
-                    saved_paths.push(path);
+                    files.push((file_name, path, buf));
                 }
                 _ => {}
             }
         }
-        if saved.is_empty() {
+        if files.is_empty() && dnames.is_empty() {
             return Err(AppError::BadRequest("no file received".to_string()));
+        }
+
+        // Quota pre-check (D3): reject with 507 before touching disk when the
+        // incoming bytes cannot fit — accounting for the sizes of files being
+        // overwritten, exactly like the DAV PUT path. Overwrites that shrink a
+        // file may pass even when the user is already over quota.
+        let incoming: i64 = files.iter().map(|(_, _, b)| b.len() as i64).sum();
+        let mut overwritten: i64 = 0;
+        for (_, path, _) in &files {
+            if let Ok(meta) = std::fs::metadata(path) {
+                overwritten += meta.len() as i64;
+            }
+        }
+        if user.quota_bytes >= 0
+            && user.used_bytes + incoming - overwritten > user.quota_bytes
+        {
+            return Err(AppError::InsufficientStorage(format!(
+                "upload of {incoming} bytes exceeds quota (limit {} bytes, {} used)",
+                user.quota_bytes, user.used_bytes
+            )));
+        }
+
+        // Commit the buffered files now that quota is guaranteed.
+        let mut saved: Vec<String> = Vec::new();
+        let mut saved_paths: Vec<PathBuf> = Vec::new();
+        for (file_name, path, buf) in &files {
+            if let Some(parent) = path.parent()
+                && !parent.exists()
+            {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(path, buf)?;
+            saved.push(file_name.clone());
+            saved_paths.push(path.clone());
+        }
+        for path in &dnames {
+            std::fs::create_dir_all(path)?;
         }
         // Restore the client-supplied modification times before indexing, so
         // stored etags and `ls -l`/PROPFIND reflect the source file, not the
@@ -591,37 +749,935 @@ pub async fn upload(
                     std::time::SystemTime::UNIX_EPOCH
                         .checked_sub(std::time::Duration::from_secs((-secs) as u64))
                 };
-                if let Some(st) = st {
-                    let _ = std::fs::set_times(
-                        path,
-                        std::fs::FileTimes::new().set_modified(st),
-                    );
+                if let Some(st) = st
+                    && let Ok(file) = std::fs::File::open(path)
+                {
+                    let _ = file.set_times(std::fs::FileTimes::new().set_modified(st));
                 }
             }
         }
-        let mut added: i64 = 0;
         for name in &saved {
             let abs = root.join(&dir).join(name);
             crate::webdav::storage::sync_entry(pool.get_ref(), &user.id, &root, &abs).await?;
-            if let Ok(meta) = std::fs::metadata(&abs) {
-                added += meta.len() as i64;
-            }
         }
-        crate::webdav::storage::adjust_used_bytes(pool.get_ref(), &user.id, added).await?;
+        // Index empty folders (their etag is the digest of no children). File
+        // propagation above already created/updated rows for intermediate
+        // directories that hold files.
+        for dir_path in &dnames {
+            crate::webdav::storage::sync_entry(pool.get_ref(), &user.id, &root, dir_path)
+                .await?;
+        }
+        // Net delta: replaced bytes of overwritten files come off the books,
+        // so an overwrite can neither inflate nor deflate `used_bytes`.
+        crate::webdav::storage::adjust_used_bytes(
+            pool.get_ref(),
+            &user.id,
+            incoming - overwritten,
+        )
+        .await?;
         Ok((saved, dir))
     }
     .await;
 
     match result {
-        Ok((_saved, dir)) => {
-            let fresh = authenticate_dav(req.headers(), pool.get_ref(), &config).await;
-            match fresh {
-                Ok(user) => {
-                    render_files(&user, &root, &dir, None, &config.server.external_url)
-                }
+        Ok((saved, dir)) => {
+            if wants_json(&req) {
+                return HttpResponse::Ok().json(serde_json::json!({
+                    "ok": true,
+                    "dir": dir,
+                    "saved": saved,
+                }));
+            }
+            match reauthenticate(req, pool.get_ref(), &config).await {
+                Ok(user) => render_files(&user, &dir),
                 Err(err) => err.error_response(),
             }
         }
         Err(err) => err.error_response(),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// JSON endpoints backing the client-side file tree (E1)
+// ---------------------------------------------------------------------------
+
+/// Largest text file the in-browser editor accepts (2 MiB).
+const EDIT_MAX_BYTES: i64 = 2 * 1024 * 1024;
+
+/// Last-modified time of a path as Unix epoch seconds (0 when unknown).
+fn mtime_epoch(meta: &std::fs::Metadata) -> i64 {
+    meta.modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+#[derive(serde::Serialize)]
+struct TreeEntryJson {
+    name: String,
+    rel: String,
+    is_dir: bool,
+    size: i64,
+    size_display: String,
+    mtime: i64,
+    share_count: i64,
+    /// `"image"`, `"video"`, `"audio"`, or empty — the tree renders a
+    /// thumbnail for images and a Preview menu entry for all media.
+    media_kind: String,
+}
+
+/// `GET /files/tree?dir=<rel>` — one directory level as JSON for the
+/// client-side tree view. Folders first, then case-insensitive name order
+/// (the order the server-rendered browser used). `share_count` counts the
+/// public link shares pointing at each file; directories always report 0.
+pub async fn tree_json(
+    req: HttpRequest,
+    pool: web::Data<sqlx::SqlitePool>,
+    config: web::Data<AppConfig>,
+    dir: web::Query<DirQuery>,
+) -> HttpResponse {
+    let dir = dir.dir.clone();
+    let result: Result<Vec<TreeEntryJson>, AppError> = async {
+        let (user, root) = web_context(&req, pool.get_ref(), &config).await?;
+        let rel = storage::percent_decode(&dir).trim_matches('/').to_string();
+        let dir_path = resolve_dir(&root, &rel)?;
+        if !dir_path.is_dir() {
+            return Err(AppError::NotFound(format!(
+                "'{rel}' is not a directory"
+            )));
+        }
+
+        // file_id per rel_path + public-share counts, two indexed queries.
+        let rows: Vec<(i64, String)> =
+            sqlx::query_as("SELECT file_id, rel_path FROM files_metadata WHERE user_id = ?")
+                .bind(&user.id)
+                .fetch_all(pool.get_ref())
+                .await?;
+        let mut file_id_of: HashMap<String, i64> = HashMap::with_capacity(rows.len());
+        for (file_id, rel_path) in rows {
+            file_id_of.insert(rel_path, file_id);
+        }
+        let share_rows: Vec<(i64, i64)> =
+            sqlx::query_as("SELECT file_id, COUNT(*) FROM public_shares WHERE user_id = ? GROUP BY file_id")
+                .bind(&user.id)
+                .fetch_all(pool.get_ref())
+                .await?;
+        let share_counts: HashMap<i64, i64> = share_rows.into_iter().collect();
+
+        let mut entries: Vec<TreeEntryJson> = Vec::new();
+        if let Ok(read_dir) = std::fs::read_dir(&dir_path) {
+            for entry in read_dir.filter_map(|e| e.ok()) {
+                let path = entry.path();
+                let meta = std::fs::metadata(&path).ok();
+                let name = path.file_name().unwrap_or_default().to_string_lossy().to_string();
+                let is_dir = meta.as_ref().map(|m| m.is_dir()).unwrap_or(false);
+                let size = meta
+                    .as_ref()
+                    .map(|m| if m.is_dir() { 0 } else { m.len() as i64 })
+                    .unwrap_or(0);
+                let child_rel = if rel.is_empty() {
+                    name.clone()
+                } else {
+                    format!("{rel}/{name}")
+                };
+                let share_count = if is_dir {
+                    0
+                } else {
+                    file_id_of
+                        .get(&child_rel)
+                        .and_then(|fid| share_counts.get(fid))
+                        .copied()
+                        .unwrap_or(0)
+                };
+                let media_kind = if is_dir {
+                    String::new()
+                } else {
+                    media_kind(&name, &storage::mime_for(&path))
+                        .unwrap_or("")
+                        .to_string()
+                };
+                entries.push(TreeEntryJson {
+                    name,
+                    rel: child_rel,
+                    is_dir,
+                    size,
+                    size_display: if is_dir {
+                        String::new()
+                    } else {
+                        size_display(size)
+                    },
+                    mtime: meta.as_ref().map(mtime_epoch).unwrap_or(0),
+                    share_count,
+                    media_kind,
+                });
+            }
+        }
+        entries.sort_by(|a, b| {
+            b.is_dir
+                .cmp(&a.is_dir)
+                .then(a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        });
+        Ok(entries)
+    }
+    .await;
+
+    match result {
+        Ok(entries) => HttpResponse::Ok().json(serde_json::json!({"entries": entries})),
+        Err(err) => err.error_response(),
+    }
+}
+
+/// One `public_shares` row as fetched for the detail pane:
+/// `(token, password_hash, expires_at, created_at, download_count)`.
+type ShareRow = (String, Option<String>, Option<String>, String, i64);
+
+#[derive(serde::Serialize)]
+struct ShareJson {
+    token: String,
+    url: String,
+    password_protected: bool,
+    expires_at: Option<String>,
+    created_at: String,
+    download_count: i64,
+}
+
+#[derive(serde::Serialize)]
+struct MetaJson {
+    name: String,
+    rel: String,
+    parent_dir: String,
+    is_dir: bool,
+    mime: String,
+    size: i64,
+    size_display: String,
+    mtime: i64,
+    mtime_iso: String,
+    etag: Option<String>,
+    indexed: bool,
+    editable: bool,
+    too_large: bool,
+    /// `"image"`, `"video"`, `"audio"`, or empty — drives the Preview button.
+    media_kind: String,
+    mode: String,
+    shares: Vec<ShareJson>,
+}
+
+/// Whether a file is a reasonable candidate for the in-browser text editor.
+fn is_textual(name: &str, mime: &str) -> bool {
+    if mime.starts_with("text/") {
+        return true;
+    }
+    matches!(
+        mime,
+        "application/json"
+            | "application/xml"
+            | "application/javascript"
+            | "application/x-sh"
+            | "application/yaml"
+    ) || matches!(
+        name.rsplit_once('.')
+            .map(|(_, ext)| ext.to_lowercase())
+            .as_deref(),
+        Some(
+            "txt" | "md" | "markdown" | "json" | "xml" | "yml" | "yaml" | "toml" | "ini"
+                | "cfg" | "conf" | "log" | "csv" | "tsv" | "rst" | "html" | "css" | "js"
+                | "ts" | "py" | "rs" | "go" | "java" | "c" | "cpp" | "h" | "hpp" | "sh"
+                | "sql" | "php" | "rb"
+        )
+    )
+}
+
+/// Media kind of a file for the browser viewer: `"image"`, `"video"`, or
+/// `"audio"`; `None` for everything else. Trusts `mime_for` (extension-based
+/// `mime_guess`) first, then falls back to a curated extension list for
+/// containers/codecs `mime_guess` may miss. HTML5 playback coverage is
+/// intentionally broad: every format a major browser can play natively.
+fn media_kind(name: &str, mime: &str) -> Option<&'static str> {
+    let kind = match mime {
+        m if m.starts_with("image/") => Some("image"),
+        m if m.starts_with("video/") => Some("video"),
+        m if m.starts_with("audio/") => Some("audio"),
+        "application/ogg" => Some("audio"),
+        _ => None,
+    };
+    if kind.is_some() {
+        return kind;
+    }
+    match name
+        .rsplit_once('.')
+        .map(|(_, ext)| ext.to_lowercase())
+        .as_deref()
+    {
+        Some(
+            "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "svg" | "avif" | "tiff" | "tif"
+            | "ico" | "heic" | "heif",
+        ) => Some("image"),
+        Some("mkv" | "webm" | "ogv" | "mp4v" | "m4v" | "3gp" | "mts" | "m2ts") => Some("video"),
+        Some("mka" | "oga" | "oggva" | "opus" | "m4a" | "aac" | "wav" | "wma" | "flac" | "alac") => {
+            Some("audio")
+        }
+        _ => None,
+    }
+}
+
+/// Server-side thumbnails (D26). Images are decoded and downscaled; audio
+/// files with embedded cover art run through the same path. Results are
+/// cached as JPEG under `<data_dir>/thumbs/` keyed by
+/// (rel-path hash, mtime, size, width), so edits invalidate the entry
+/// naturally. Video frame grabs arrive with the ffmpeg follow-up.
+const THUMB_MIN: u32 = 32;
+const THUMB_MAX: u32 = 2048;
+const THUMB_DEFAULT: i64 = 240;
+
+#[derive(serde::Deserialize)]
+pub struct ThumbQuery {
+    #[serde(default)]
+    file: String,
+    /// Requested width in pixels; clamped to 32..=2048 (default 240).
+    #[serde(default)]
+    w: Option<i64>,
+}
+
+/// Deterministic FNV-1a hash of the relative path — a cache-key fragment that
+/// stays stable across restarts (unlike a per-process-seeded hash).
+fn thumb_key(rel: &str, mtime: i64, size: i64, w: u32) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in rel.as_bytes() {
+        hash ^= *b as u64;
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{hash:016x}-{mtime}-{size}-{w}")
+}
+
+/// `GET /files/thumb?file=<rel>&w=<px>` — cached JPEG thumbnail for the
+/// details box and the media page. 404s for missing files, directories,
+/// non-media types, and audio without cover art; the caller hides the image.
+pub async fn thumb(
+    req: HttpRequest,
+    pool: web::Data<sqlx::SqlitePool>,
+    config: web::Data<AppConfig>,
+    file: web::Query<ThumbQuery>,
+) -> HttpResponse {
+    let width = (file.w.unwrap_or(THUMB_DEFAULT) as u32).clamp(THUMB_MIN, THUMB_MAX);
+    let rel = storage::percent_decode(&file.file).trim_matches('/').to_string();
+
+    let result: Result<Vec<u8>, AppError> = async {
+        let (_user, root) = web_context(&req, pool.get_ref(), &config).await?;
+        if rel.is_empty() {
+            return Err(AppError::BadRequest("'file' is required".to_string()));
+        }
+        let abs = resolve_dir(&root, &rel)?;
+        let meta = std::fs::metadata(&abs).map_err(|_| AppError::NotFound(rel.clone()))?;
+        if meta.is_dir() {
+            return Err(AppError::NotFound("thumb expects a file".to_string()));
+        }
+        let name = abs
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_string();
+        let mime = storage::mime_for(&abs);
+
+        // Source bytes: the file itself for images, the first embedded picture
+        // for audio that carries cover art.
+        let source: Vec<u8> = match media_kind(&name, &mime) {
+            Some("image") => std::fs::read(&abs).map_err(AppError::Io)?,
+            Some("audio") => crate::media::cover_art(&abs)
+                .map(|(_, bytes)| bytes)
+                .ok_or_else(|| AppError::NotFound("no cover art".to_string()))?,
+            _ => {
+                return Err(
+                    AppError::NotFound("no thumbnail for this file type".to_string())
+                )
+            }
+        };
+
+        // Serve the cached copy when the key (rel, mtime, size, width) matches.
+        let mtime = mtime_epoch(&meta);
+        let key = thumb_key(&rel, mtime, meta.len() as i64, width);
+        let cache_dir = config.server.data_dir.join("thumbs");
+        let cache_path = cache_dir.join(format!("{key}.jpg"));
+        if let Ok(cached) = std::fs::read(&cache_path) {
+            return Ok(cached);
+        }
+
+        // Decode, downscale (never upscale), JPEG-encode.
+        let img = image::ImageReader::new(std::io::Cursor::new(&source))
+            .with_guessed_format()
+            .map_err(|err| AppError::BadRequest(format!("could not decode: {err}")))?
+            .decode()
+            .map_err(|err| AppError::BadRequest(format!("could not decode: {err}")))?;
+        let img = if img.width() > width {
+            let height =
+                ((img.height() as f64) * (width as f64) / (img.width() as f64)).max(1.0) as u32;
+            img.resize(width, height, image::imageops::FilterType::Lanczos3)
+        } else {
+            img
+        };
+        let mut jpeg: Vec<u8> = Vec::new();
+        img.write_to(&mut std::io::Cursor::new(&mut jpeg), image::ImageFormat::Jpeg)
+            .map_err(|err| AppError::Internal(format!("jpeg encode failed: {err}")))?;
+
+        // Best-effort atomic cache publish: temp name + rename over the final.
+        if std::fs::create_dir_all(&cache_dir).is_ok() {
+            let tmp = cache_dir.join(format!(".{key}.jpg.tmp"));
+            if std::fs::write(&tmp, &jpeg).is_ok() {
+                let _ = std::fs::rename(&tmp, &cache_path);
+            }
+        }
+        Ok(jpeg)
+    }
+    .await;
+
+    match result {
+        Ok(bytes) => HttpResponse::Ok()
+            .content_type("image/jpeg")
+            .insert_header(("Cache-Control", "private, max-age=86400"))
+            .body(bytes),
+        Err(err) => err.error_response(),
+    }
+}
+
+/// `GET /files/meta?file=<rel>` — everything the detail pane shows for one
+/// entry: metadata, human-readable size, ETag, permissions mode, and the
+/// public shares attached to it.
+pub async fn meta_json(
+    req: HttpRequest,
+    pool: web::Data<sqlx::SqlitePool>,
+    config: web::Data<AppConfig>,
+    file: web::Query<FileQuery>,
+) -> HttpResponse {
+    let file = file.file.clone();
+    let result: Result<MetaJson, AppError> = async {
+        let (user, root) = web_context(&req, pool.get_ref(), &config).await?;
+        let rel = storage::percent_decode(&file).trim_matches('/').to_string();
+        if rel.is_empty() {
+            return Err(AppError::BadRequest("'file' is required".to_string()));
+        }
+        let abs = resolve_dir(&root, &rel)?;
+        let meta = std::fs::metadata(&abs).map_err(|_| AppError::NotFound(rel.clone()))?;
+        let name = abs
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_string();
+        let is_dir = meta.is_dir();
+        let mime = storage::mime_for(&abs);
+        let size = if is_dir { 0 } else { meta.len() as i64 };
+        let mtime = mtime_epoch(&meta);
+        let mtime_iso = chrono::DateTime::<chrono::Utc>::from_timestamp(mtime, 0)
+            .map(|dt| dt.format("%Y-%m-%dT%H:%M:%SZ").to_string())
+            .unwrap_or_default();
+        let mode = {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                format!("{:o}", meta.mode() & 0o7777)
+            }
+            #[cfg(not(unix))]
+            format!("{}", if meta.readonly() { "444" } else { "666" })
+        };
+
+        let indexed_row: Option<(i64, String)> = sqlx::query_as(
+            "SELECT file_id, etag FROM files_metadata WHERE user_id = ? AND rel_path = ?",
+        )
+        .bind(&user.id)
+        .bind(&rel)
+        .fetch_optional(pool.get_ref())
+        .await?;
+
+        let etag = indexed_row.as_ref().map(|(_, e)| e.clone());
+        let indexed = indexed_row.is_some();
+
+        let shares: Vec<ShareJson> = match indexed_row {
+            Some((file_id, _)) => {
+                let rows: Vec<ShareRow> = sqlx::query_as(
+                    "SELECT token, password_hash, expires_at, created_at, download_count \
+                     FROM public_shares WHERE file_id = ?",
+                )
+                .bind(file_id)
+                .fetch_all(pool.get_ref())
+                .await?;
+                rows.into_iter()
+                    .map(
+                        |(token, password_hash, expires_at, created_at, download_count)| {
+                            ShareJson {
+                                url: format!("{}/s/{}", config.server.external_url, token),
+                                token,
+                                password_protected: password_hash.is_some(),
+                                expires_at,
+                                created_at,
+                                download_count,
+                            }
+                        },
+                    )
+                    .collect()
+            }
+            None => Vec::new(),
+        };
+
+        let editable = !is_dir && is_textual(&name, &mime);
+        let too_large = !is_dir && size > EDIT_MAX_BYTES;
+        let media_kind = if is_dir {
+            String::new()
+        } else {
+            media_kind(&name, &mime).unwrap_or("").to_string()
+        };
+
+        Ok(MetaJson {
+            name,
+            rel: rel.clone(),
+            parent_dir: rel
+                .rsplit_once('/')
+                .map(|(parent, _)| parent.to_string())
+                .unwrap_or_default(),
+            is_dir,
+            mime,
+            size,
+            size_display: if is_dir {
+                String::new()
+            } else {
+                size_display(size)
+            },
+            mtime,
+            mtime_iso,
+            etag,
+            indexed,
+            editable,
+            too_large,
+            media_kind,
+            mode,
+            shares,
+        })
+    }
+    .await;
+
+    match result {
+        Ok(meta) => HttpResponse::Ok().json(meta),
+        Err(err) => err.error_response(),
+    }
+}
+
+#[derive(Template)]
+#[template(path = "file_edit.html")]
+struct FileEditTemplate {
+    user_name: String,
+    user_display: String,
+    is_admin: bool,
+    active_nav: String,
+    used_display: String,
+    quota_display: String,
+    quota_percent: i64,
+    /// Usage exceeds a finite quota — the sidebar bar renders red.
+    over_quota: bool,
+    quota_available_display: String,
+    rel: String,
+    name: String,
+    /// Path breadcrumb: one segment per ancestor directory + the file itself.
+    breadcrumbs: Vec<Crumb>,
+    content: String,
+    size_display: String,
+    /// Non-empty: why the file cannot be edited (binary, too large, missing).
+    error: String,
+    /// Set after a successful save (HTML mode only).
+    saved: bool,
+    download_href: String,
+}
+
+/// Media preview page (images / HTML5 video / HTML5 audio). Same chrome as
+/// the editor; players never autoplay (`preload="metadata"`).
+#[derive(Template)]
+#[template(path = "file_media.html")]
+struct MediaTemplate {
+    user_name: String,
+    user_display: String,
+    is_admin: bool,
+    active_nav: String,
+    used_display: String,
+    quota_display: String,
+    quota_percent: i64,
+    /// Usage exceeds a finite quota — the sidebar bar renders red.
+    over_quota: bool,
+    quota_available_display: String,
+    rel: String,
+    name: String,
+    /// Path breadcrumb: one segment per ancestor directory + the file itself.
+    breadcrumbs: Vec<Crumb>,
+    /// `"image"`, `"video"`, or `"audio"` — selects the player markup.
+    media_kind: String,
+    /// Inline-streaming URL (`/files/download?file=…&inline=1`).
+    src: String,
+    download_href: String,
+    size_display: String,
+    mime: String,
+    /// Text metadata extracted from the file (EXIF, tags, codec info); empty
+    /// when the format carries nothing parseable.
+    meta_entries: Vec<crate::media::MetaEntry>,
+    /// Server-side thumbnail URL (`/files/thumb?…`) when one can be generated
+    /// — images always, audio when it carries cover art. Videos wait for the
+    /// ffmpeg frame-grab follow-up.
+    thumbnail_href: Option<String>,
+}
+
+fn media_page(
+    user: &UserRow,
+    rel: String,
+    media_kind: &str,
+    size: i64,
+    mime: String,
+    download_href: String,
+    meta_entries: Vec<crate::media::MetaEntry>,
+) -> HttpResponse {
+    let chrome = edit_chrome(user);
+    let name = rel.rsplit('/').next().unwrap_or("file").to_string();
+    let breadcrumbs = breadcrumbs_for(&rel);
+    let src = format!(
+        "/files/download?file={}&inline=1",
+        crate::web::url_encode_path(&rel)
+    );
+    let thumbnail_href = if media_kind == "image" || media_kind == "audio" {
+        Some(format!(
+            "/files/thumb?file={}&w=240",
+            crate::web::url_encode_path(&rel)
+        ))
+    } else {
+        None
+    };
+    render(MediaTemplate {
+        rel,
+        name,
+        breadcrumbs,
+        media_kind: media_kind.to_string(),
+        src,
+        download_href,
+        size_display: size_display(size),
+        mime,
+        meta_entries,
+        thumbnail_href,
+        user_name: chrome.user_name,
+        user_display: chrome.user_display,
+        is_admin: chrome.is_admin,
+        active_nav: chrome.active_nav,
+        used_display: chrome.used_display,
+        quota_display: chrome.quota_display,
+        quota_percent: chrome.quota_percent,
+        over_quota: chrome.over_quota,
+        quota_available_display: chrome.quota_available_display,
+    })
+}
+
+/// One breadcrumb segment of the editor page: `label` plus the deep-link
+/// target (empty for the current page, which renders as plain text).
+struct Crumb {
+    label: String,
+    href: String,
+}
+
+/// Build the editor breadcrumb from a file's relative path: every ancestor
+/// directory links to the All Files tree deep-linked to that directory, and
+/// the final segment (the file) is the current page. This keeps nested files
+/// (`Photos/notes.txt`) showing their full path instead of just the basename.
+fn breadcrumbs_for(rel: &str) -> Vec<Crumb> {
+    let mut crumbs = Vec::new();
+    let segments: Vec<&str> = rel.split('/').filter(|s| !s.is_empty()).collect();
+    let mut path = String::new();
+    for (index, segment) in segments.iter().enumerate() {
+        path = if path.is_empty() {
+            (*segment).to_string()
+        } else {
+            format!("{path}/{segment}")
+        };
+        let is_current = index + 1 == segments.len();
+        crumbs.push(Crumb {
+            label: (*segment).to_string(),
+            href: if is_current {
+                String::new()
+            } else {
+                format!("/files?dir={}", crate::web::url_encode_path(&path))
+            },
+        });
+    }
+    crumbs
+}
+
+struct EditLoad {
+    content: String,
+    size_display: String,
+}
+
+fn load_editable(root: &Path, rel: &str) -> Result<EditLoad, String> {
+    if rel.is_empty() {
+        return Err("no file selected".to_string());
+    }
+    let abs = resolve_dir(root, rel).map_err(|err| err.to_string())?;
+    let meta = std::fs::metadata(&abs).map_err(|_| "file not found".to_string())?;
+    if meta.is_dir() {
+        return Err("directories are not editable".to_string());
+    }
+    let size = meta.len() as i64;
+    if size > EDIT_MAX_BYTES {
+        return Err(format!(
+            "file is too large to edit ({}; download it instead)",
+            size_display(size)
+        ));
+    }
+    let name = abs
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_string();
+    let mime = storage::mime_for(&abs);
+    let content = match std::fs::read_to_string(&abs) {
+        Ok(content) => content,
+        Err(_) if is_textual(&name, &mime) => {
+            return Err("could not read the file as text".to_string())
+        }
+        Err(_) => return Err("binary or unreadable file — nothing to edit".to_string()),
+    };
+    Ok(EditLoad {
+        content,
+        size_display: size_display(size),
+    })
+}
+
+/// Shared page-chrome fields for the editor template (identity + quota
+/// widget rendered by `base.html`).
+struct EditChrome {
+    user_name: String,
+    user_display: String,
+    is_admin: bool,
+    active_nav: String,
+    used_display: String,
+    quota_display: String,
+    quota_percent: i64,
+    /// Usage exceeds a finite quota — the sidebar bar renders red.
+    over_quota: bool,
+    quota_available_display: String,
+}
+
+fn edit_chrome(user: &UserRow) -> EditChrome {
+    EditChrome {
+        user_name: user.username.clone(),
+        user_display: user.display_name.clone(),
+        is_admin: user.role == "admin",
+        active_nav: "files".to_string(),
+        used_display: size_display(user.used_bytes),
+        quota_display: size_display(user.quota_bytes),
+        quota_percent: quota_percent(user.used_bytes, user.quota_bytes),
+        over_quota: quota_over(user.used_bytes, user.quota_bytes),
+        quota_available_display: quota_available_display(user.used_bytes, user.quota_bytes),
+    }
+}
+
+/// Render the editor page with the shared chrome folded in. The entry's
+/// display name is derived from `rel`.
+fn edit_page(
+    user: &UserRow,
+    rel: String,
+    content: String,
+    size_display: String,
+    error: String,
+    saved: bool,
+    download_href: String,
+) -> HttpResponse {
+    let chrome = edit_chrome(user);
+    let name = rel.rsplit('/').next().unwrap_or("file").to_string();
+    let breadcrumbs = breadcrumbs_for(&rel);
+    render(FileEditTemplate {
+        rel,
+        name,
+        breadcrumbs,
+        content,
+        size_display,
+        error,
+        saved,
+        download_href,
+        user_name: chrome.user_name,
+        user_display: chrome.user_display,
+        is_admin: chrome.is_admin,
+        active_nav: chrome.active_nav,
+        used_display: chrome.used_display,
+        quota_display: chrome.quota_display,
+        quota_percent: chrome.quota_percent,
+        over_quota: chrome.over_quota,
+        quota_available_display: chrome.quota_available_display,
+    })
+}
+
+/// `GET /files/edit?file=<rel>` — in-browser preview for text files (the
+/// editor) and media files (image / HTML5 video / HTML5 audio player).
+pub async fn edit_form(
+    req: HttpRequest,
+    pool: web::Data<sqlx::SqlitePool>,
+    config: web::Data<AppConfig>,
+    file: web::Query<FileQuery>,
+) -> HttpResponse {
+    let file = file.file.clone();
+    match web_context(&req, pool.get_ref(), &config).await {
+        Ok((user, root)) => {
+            let rel = storage::percent_decode(&file).trim_matches('/').to_string();
+            let download_href = crate::web::url_encode_path(&rel);
+            // Media files (images / video / audio) get an HTML5 preview
+            // player instead of the text editor.
+            if let Ok(abs) = resolve_dir(&root, &rel)
+                && let Ok(meta) = std::fs::metadata(&abs)
+                && !meta.is_dir()
+            {
+                let name = abs
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .to_string();
+                let mime = storage::mime_for(&abs);
+                if let Some(kind) = media_kind(&name, &mime) {
+                    // Metadata (EXIF / tags / codec info) is gathered alongside
+                    // the player; the thumbnail is generated on demand by
+                    // /files/thumb.
+                    let meta_entries = crate::media::gather(&abs);
+                    return media_page(
+                        &user,
+                        rel,
+                        kind,
+                        meta.len() as i64,
+                        mime,
+                        download_href,
+                        meta_entries,
+                    );
+                }
+            }
+            match load_editable(&root, &rel) {
+                Ok(load) => edit_page(
+                    &user,
+                    rel,
+                    load.content,
+                    load.size_display,
+                    String::new(),
+                    false,
+                    download_href,
+                ),
+                Err(message) => edit_page(
+                    &user,
+                    rel,
+                    String::new(),
+                    String::new(),
+                    message,
+                    false,
+                    download_href,
+                ),
+            }
+        }
+        Err(err) => auth_error(err, &req),
+    }
+}
+
+#[derive(serde::Deserialize)]
+pub struct EditForm {
+    file: String,
+    content: String,
+}
+
+/// `POST /files/edit` — persist editor changes. JSON clients get
+/// `{"ok":true,"size":N}`; the classic form gets the editor page with a
+/// confirmation banner. The write goes through `sync_entry`, so the stored
+/// ETag (and its parents) are refreshed exactly like an upload.
+pub async fn edit_save(
+    req: HttpRequest,
+    pool: web::Data<sqlx::SqlitePool>,
+    config: web::Data<AppConfig>,
+    form: web::Form<EditForm>,
+) -> HttpResponse {
+    match web_context(&req, pool.get_ref(), &config).await {
+        Ok((user, root)) => {
+            let rel = storage::percent_decode(&form.file).trim_matches('/').to_string();
+            let result: Result<i64, AppError> = async {
+                let abs = resolve_dir(&root, &rel)?;
+                let meta =
+                    std::fs::metadata(&abs).map_err(|_| AppError::NotFound(rel.clone()))?;
+                if meta.is_dir() {
+                    return Err(AppError::BadRequest("directories are not editable".to_string()));
+                }
+                let old_size = meta.len() as i64;
+                let new_size = form.content.len() as i64;
+                // Same quota rule as uploads/DAV PUT: the rewritten file's
+                // size delta counts against the quota, enforced before the
+                // write so a rejected save leaves the old content intact.
+                if user.quota_bytes >= 0
+                    && user.used_bytes - old_size + new_size > user.quota_bytes
+                {
+                    return Err(AppError::InsufficientStorage(format!(
+                        "saving {} bytes exceeds quota (limit {} bytes, {} used)",
+                        new_size, user.quota_bytes, user.used_bytes
+                    )));
+                }
+                std::fs::write(&abs, form.content.as_bytes())?;
+                crate::webdav::storage::sync_entry(pool.get_ref(), &user.id, &root, &abs).await?;
+                crate::webdav::storage::adjust_used_bytes(
+                    pool.get_ref(),
+                    &user.id,
+                    new_size - old_size,
+                )
+                .await?;
+                Ok(new_size)
+            }
+            .await;
+            match result {
+                Ok(size) => {
+                    if wants_json(&req) {
+                        return HttpResponse::Ok()
+                            .json(serde_json::json!({"ok": true, "size": size}));
+                    }
+                    edit_page(
+                        &user,
+                        rel.clone(),
+                        form.content.clone(),
+                        size_display(size),
+                        String::new(),
+                        true,
+                        crate::web::url_encode_path(&rel),
+                    )
+                }
+                Err(err) => err.error_response(),
+            }
+        }
+        Err(err) => auth_error(err, &req),
+    }
+}
+
+#[derive(serde::Deserialize)]
+pub struct ShareDeleteForm {
+    token: String,
+}
+
+/// `POST /files/share-delete` — revoke one public share link (detail pane).
+pub async fn delete_share(
+    req: HttpRequest,
+    pool: web::Data<sqlx::SqlitePool>,
+    config: web::Data<AppConfig>,
+    form: web::Form<ShareDeleteForm>,
+) -> HttpResponse {
+    let token = form.token.trim().to_string();
+    if token.is_empty() {
+        return AppError::BadRequest("'token' is required".to_string()).error_response();
+    }
+    match web_context(&req, pool.get_ref(), &config).await {
+        Ok((user, _root)) => {
+            let result: Result<bool, AppError> = async {
+                let rows = sqlx::query("DELETE FROM public_shares WHERE token = ? AND user_id = ?")
+                    .bind(&token)
+                    .bind(&user.id)
+                    .execute(pool.get_ref())
+                .await?;
+                Ok(rows.rows_affected() > 0)
+            }
+            .await;
+            match result {
+                Ok(true) => HttpResponse::Ok().json(serde_json::json!({"ok": true})),
+                Ok(false) => AppError::NotFound(format!("share '{token}' not found"))
+                    .error_response(),
+                Err(err) => err.error_response(),
+            }
+        }
+        Err(err) => auth_error(err, &req),
     }
 }

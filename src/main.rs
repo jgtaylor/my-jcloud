@@ -143,12 +143,20 @@ async fn run() -> anyhow::Result<()> {
                     .route(web::get().to(ui::files::download)),
             )
             .service(
+                web::resource("/files/thumb")
+                    .route(web::get().to(ui::files::thumb)),
+            )
+            .service(
                 web::resource("/files/mkdir")
                     .route(web::post().to(ui::files::mkdir)),
             )
             .service(
                 web::resource("/files/upload")
                     .route(web::post().to(ui::files::upload)),
+            )
+            .service(
+                web::resource("/files/rename")
+                    .route(web::post().to(ui::files::rename)),
             )
             .service(
                 web::resource("/files/delete")
@@ -161,6 +169,41 @@ async fn run() -> anyhow::Result<()> {
             .service(
                 web::resource("/files/share-dismiss")
                     .route(web::post().to(ui::files::dismiss_share)),
+            )
+            // Client-side file tree (JSON endpoints backing the tree view).
+            .service(
+                web::resource("/files/tree")
+                    .route(web::get().to(ui::files::tree_json)),
+            )
+            .service(
+                web::resource("/files/meta")
+                    .route(web::get().to(ui::files::meta_json)),
+            )
+            .service(
+                web::resource("/files/edit")
+                    .route(web::get().to(ui::files::edit_form))
+                    .route(web::post().to(ui::files::edit_save)),
+            )
+            .service(
+                web::resource("/files/share-delete")
+                    .route(web::post().to(ui::files::delete_share)),
+            )
+            // Trashbin management (sidebar under All Files).
+            .service(
+                web::resource("/files/trash")
+                    .route(web::get().to(ui::trashbin::trash)),
+            )
+            .service(
+                web::resource("/files/trash/restore")
+                    .route(web::post().to(ui::trashbin::restore)),
+            )
+            .service(
+                web::resource("/files/trash/purge")
+                    .route(web::post().to(ui::trashbin::purge)),
+            )
+            .service(
+                web::resource("/files/trash/empty")
+                    .route(web::post().to(ui::trashbin::empty)),
             )
             .service(
                 web::resource("/s/{token}")

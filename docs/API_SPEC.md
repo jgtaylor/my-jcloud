@@ -1,0 +1,292 @@
+# API Specification — my-jcloud
+
+This document is the authoritative inventory of every HTTP surface `my-jcloud`
+exposes, with request/response details for the endpoints that carry structured
+(JSON) contracts. Protocol-level specs live in dedicated documents:
+
+| Surface | Authoritative spec |
+| --- | --- |
+| WebDAV (files, uploads, trashbin) | §3 below + `docs/ARCHITECTURE.md` §3 |
+| OCS (capabilities, user) | §4 below |
+| rsync-over-SSH | `docs/SSH_RSYNC_SPEC.md` |
+| SQLite schema | `docs/DATABASE_SCHEMA.md` |
+
+---
+
+## 1. Conventions
+
+### 1.1 Authentication
+
+All authenticated endpoints accept **any** of the following channels
+(resolved in this order):
+
+1. **Proxy headers** — `Remote-User` + optional `Remote-Email` /
+   `Remote-Groups`, trusted when `auth.proxy_mode = true` (Caddy + Authelia).
+2. **Basic auth** — username + app password (Nextcloud clients).
+3. **Session cookie** — the HMAC-signed `jcloud_session` cookie issued by
+   `POST /login` (web UI).
+
+Unauthenticated **HTML** requests are redirected `302 → /login?redirect=<uri>`.
+Unauthenticated **JSON** requests (see content negotiation) receive
+`401 {"error": "...", "message": "..."}`.
+
+### 1.2 Content negotiation (web UI)
+
+The web UI forms post `application/x-www-form-urlencoded` and expect HTML
+responses (redirects back to `/files`, error pages). The client-side file
+browser instead sends `Accept: application/json`; **every mutating file
+endpoint** then answers in JSON instead:
+
+- Success: `200` with an endpoint-specific JSON body (documented per endpoint).
+- Failure: `4xx`/`5xx` with `{"error": "<lowercase kind>", "message": "<human text>"}`
+  (kinds and status codes in §6).
+
+### 1.3 Paths
+
+All file endpoints address entries by **relative path** inside the calling
+user's jail (`<data_dir>/users/<username>/files/`). Query/form parameters are
+percent-encoded; paths must not escape the jail (`../` → `404`/`400`).
+
+---
+
+## 2. Web UI file API (`/files/*`)
+
+All endpoints below are part of the server-rendered UI *and* the JSON API.
+The "JSON mode" column indicates whether an `Accept: application/json`
+request changes the response (HTML forms are unaffected).
+
+### 2.1 `GET /files` — HTML shell
+
+Renders the All Files page (tree-view shell: navigation, quota widget, and the
+Alpine.js `filesTree()` component). Query: `dir=<rel>` (optional) — the
+client auto-expands the tree to this directory (deep links).
+
+### 2.2 `GET /files/tree?dir=<rel>` — JSON directory listing (tree view)
+
+One directory level. JSON mode: **always JSON**. `404` when `dir` does not
+resolve to a directory.
+
+```jsonc
+{
+  "entries": [
+    {
+      "name": "Docs",          // file name only
+      "rel": "Docs",           // path relative to the user root
+      "is_dir": true,
+      "size": 0,               // bytes (0 for directories)
+      "size_display": "1.2 MiB", // human-readable ("", dirs)
+      "mtime": 1765990000,     // Unix seconds (filesystem mtime)
+      "share_count": 2,        // public link shares on this file (0 for dirs)
+      "media_kind": ""         // "image" | "video" | "audio" | "" (non-media)
+    }
+  ]
+}
+```
+
+Ordering: directories first, then case-insensitive name order.
+
+### 2.3 `GET /files/meta?file=<rel>` — JSON metadata (detail pane)
+
+One entry (file or directory). JSON mode: **always JSON**. `404` when missing.
+
+```jsonc
+{
+  "name": "note.md",
+  "rel": "Docs/note.md",
+  "parent_dir": "Docs",
+  "is_dir": false,
+  "mime": "text/markdown; charset=utf-8",
+  "size": 42,
+  "size_display": "42 B",
+  "mtime": 1765990000,            // Unix seconds
+  "mtime_iso": "2026-12-18T00:06:40Z",
+  "etag": "\"1a2b3c...\"",        // null when not indexed
+  "indexed": true,                // present in files_metadata
+  "editable": true,               // text-ish MIME/extension
+  "too_large": false,             // > EDIT_MAX_BYTES (2 MiB)
+  "media_kind": "",               // "image" | "video" | "audio" | "" — drives the Preview button
+  "mode": "0644",                 // permission octal
+  "shares": [
+    {
+      "token": "AbC123",
+      "url": "https://cloud.example.org/s/AbC123",
+      "password_protected": true,
+      "expires_at": "2026-12-31T23:59:59Z",  // null = no expiry
+      "created_at": "2026-12-18T00:00:00Z",
+      "download_count": 3
+    }
+  ]
+}
+```
+
+### 2.4 `POST /files/upload` — multipart upload
+
+`multipart/form-data` with fields in this wire order (the tree UI's
+drag-and-drop uses exactly this):
+
+1. `dir` — target directory (may be empty = user root).
+2. Per **empty folder**: `dname` — a relative path of a folder to create
+   (the client sends these first, for folders in a dropped tree that
+   contain no files).
+3. Per file: `file` (part with `filename=`) then `mtime` (Unix seconds;
+   optional). `mtime` values are paired with files by wire order; inbound
+   copies keep the source timestamp when provided.
+
+**Folder trees:** a `file` part's *filename* may carry a relative path
+(`filename="Photos/2024/beach.jpg"` — what the tree UI sends when a whole
+folder is dropped). The server creates intermediate directories on demand,
+indexes them (including `dname` empty folders), and reports the relative
+paths in `saved`. Paths are sanitized: empty segments, `.` and `..` are
+dropped (a `../x` cannot escape the user jail), `\` is normalized to `/`.
+A plain filename (`filename="note.md"`) behaves exactly as a flat upload.
+
+Side effects: quota delta accounting, `files_metadata` index rows,
+parent-ETag propagation. JSON mode: `200 {"ok": true, "dir": "<dir>", "saved": ["<rel path>", ...]}`;
+HTML mode: redirect to `/files?dir=<dir>`.
+
+### 2.5 `POST /files/mkdir` — create directory
+
+Form: `dir` (parent, may be empty), `name` (new folder name).
+JSON: `200 {"ok": true, "name": "<name>", "dir": "<dir>"}`.
+
+### 2.6 `POST /files/rename` — rename an entry
+
+Form: `dir` (the entry's parent), `from`, `to` — `from`/`to` must be single
+names (no `/` or `.` segments; 400 otherwise). Renames on disk, removes the
+old index row, re-indexes (a directory rename re-syncs the whole tree so
+descendant rows follow), and propagates ancestor ETags. Quota untouched.
+JSON: `200 {"ok": true, "from": "…", "to": "…", "rel": "<new rel path>"}`;
+`404` when the source is missing, `409` when the target name exists.
+
+### 2.7 `POST /files/delete` — delete (trashbin)
+
+Form: `dir` (parent), `name`. Soft-deletes into the trashbin (quota
+preserved; 30-day lazy purge per `retention.trashbin_retention_days`).
+JSON: `200 {"ok": true, "name": "<name>", "trashed": true}`.
+
+### 2.8 Trashbin management (`/files/trash*`)
+
+The sidebar's Trashbin page (`GET /files/trash`, HTML) manages the user's
+soft-deleted entries; the page itself loads data over the JSON variant:
+
+- `GET /files/trash` with `Accept: application/json` — purges expired
+  entries, then lists the rest, ordered by original path:
+  `200 {"ok": true, "entries": [{"id": <int>, "name": "<basename>",
+  "parent": "<dir of original path>", "original_path": "<rel>",
+  "is_dir": <bool>, "size_bytes": <int>, "size_display": "<human>",
+  "deleted_at": "<ISO>", "expires_at": "<ISO>"}],
+  "retention_days": <int>}`. The page groups entries into a tree by
+  `parent`; entries keep per-entry restore/purge actions.
+- `POST /files/trash/restore` — form: `id`. Moves the entry back to its
+  original path (parents created); `409` when that path is occupied again;
+  `404` when the id is unknown. JSON: `200 {"ok": true, "id": <int>}`.
+- `POST /files/trash/purge` — form: `id`. Permanently deletes one entry
+  (frees its quota bytes). JSON: `200 {"ok": true, "id": <int>}`.
+- `POST /files/trash/empty` — permanently deletes every entry (frees all
+  remaining trash quota). JSON: `200 {"ok": true}`.
+
+### 2.9 `GET|POST /files/edit` — in-browser preview (editor + media player)
+
+- `GET /files/edit?file=<rel>` — preview page. Text files (text-ish
+  MIME/extension, ≤ 2 MiB) open the editor; **media files** open an HTML5
+  viewer: images render inline, video/audio render `<video controls>` /
+  `<audio controls preload="metadata">` (never autoplay). Media kinds come
+  from MIME prefixes (`image/`, `video/`, `audio/`) plus a curated extension
+  fallback (mkv, webm, m4a, flac, opus, …) covering everything major
+  browsers play natively. Oversized binaries and missing files render the
+  `Cannot edit this file` banner as before.
+- `POST /files/edit` — form: `file`, `content`. Rewrites the file and
+  refreshes its ETag (and parents) via the same sync path as uploads.
+  JSON: `200 {"ok": true, "size": <bytes>}`; HTML: editor page with a
+  "saved" banner. `404` when the file is missing.
+
+### 2.10 `POST /files/share` — create public link
+
+Form: `file` (must be indexed), optional `password` (Argon2id-hashed),
+optional `expires` (`YYYY-MM-DD`, end-of-day UTC).
+JSON: `200 {"ok": true, "token": "<token>", "url": "<external_url>/s/<token>"}`.
+
+### 2.11 `POST /files/share-delete` — revoke one share
+
+Form: `token`. `404` when the token is unknown. JSON: `200 {"ok": true}`.
+
+### 2.12 `POST /files/share-dismiss` — drop the "shared with me" notice
+
+Form: `dir`. HTML/JSON both `200`.
+
+### 2.13 `GET /files/download?file=<rel>` — download
+
+Streams the file with `Content-Disposition: attachment`, ETag, and
+byte-range support (`Range`, 206/216/416). Pass `inline=1` to serve it
+in place (`Content-Disposition: inline`) — used by the media viewer's
+`<img>`/`<video>`/`<audio>` sources; range requests keep video/audio
+seeking working.
+
+---
+
+## 3. Public shares (`/s/*`)
+
+| Endpoint | Purpose |
+| --- | --- |
+| `GET /s/{token}` | Share landing page (password form when protected; expiry/download-count shown). |
+| `GET/POST /s/{token}` | Password gate: supply the password as `?password=` (GET) or a urlencoded `password=` form field (POST); on success the share may be downloaded. |
+| `GET /s/{token}/download` | Stream the file (ranges supported); 403 password required, 404 expired/missing. |
+
+## 4. WebDAV, OCS, discovery, Login Flow
+
+- `GET /status.php` — installation status (`installed=true`).
+- `/remote.php/dav/files/{username}/**` — files tree (PROPFIND/GET/PUT/HEAD/
+  DELETE/MKCOL/MOVE/COPY/POST file-moves, ranges, `If`/`If-Match`/
+  `If-None-Match`, ETag + `oc:fileid` properties).
+- `/remote.php/dav/uploads/{username}/{upload_id}/**` — chunked-upload
+  protocol (OCA `X-OC-File-Id`, `OC-Total-Length` quota pre-check).
+- `/remote.php/dav/trashbin/{username}/**` — trashbin listing/restore/delete.
+- `/ocs/v1.php|v2.php/cloud/capabilities` — OCS envelope, `OCS-APIRequest`
+  enforcement (412), capabilities ETag/304.
+- `/ocs/v1.php|v2.php/cloud/user` — user info (OCS envelope).
+- `POST /index.php/login/v2` + `/poll` — Nextcloud Login Flow v2 (app
+  password minting); the browser approval step works with SSO headers *or*
+  the local session cookie.
+
+## 5. Login, settings, admin (HTML forms)
+
+| Endpoint | Purpose |
+| --- | --- |
+| `GET/POST /login`, `GET /logout` | Local login page (bootstrap admin creation while no password exists) / sign-out. |
+| `GET /settings` | Profile, app passwords, SSH keys, password + display-name/email forms. |
+| `POST /settings/password` | Change own password (current required when one exists). |
+| `POST /settings/profile` | Edit own display name / email (uniqueness-checked, audited `USER_EDIT`). |
+| `POST /settings/app-password`, `/settings/ssh-key`, `/settings/ssh-key-delete` | Credential management. |
+| `GET /admin`, `GET/POST /admin/edit?id=<uuid>` | Admin console; per-user edit form. |
+| `POST /admin/user`, `/admin/offboard`, `/admin/onboard`, `/admin/reindex`, `/admin/password` | User lifecycle, re-index, password set/reset. |
+
+## 6. Error shapes
+
+JSON failures (any JSON-mode endpoint):
+
+```jsonc
+{ "error": "not found", "message": "not found: 'Nope' is not a directory" }
+```
+
+`error` is a short lowercase kind, `message` is the full human-readable text
+(safe to display). Kind → HTTP status mapping:
+
+| Kind | Status |
+| --- | --- |
+| `not found` | 404 |
+| `gone` | 410 |
+| `bad request` | 400 |
+| `unauthorized` | 401 |
+| `forbidden` | 403 |
+| `conflict` | 409 |
+| `precondition failed` | 412 |
+| `insufficient storage` | 507 |
+| `internal server error` / `configuration error` | 500 |
+| `service temporarily unavailable` (db/i-o) | 503 |
+
+## 7. Testing hooks
+
+`scripts/run-test-env.sh` launches an isolated instance (own data dir, port
+8081). The integration harness in `tests/web_ui.rs` builds the same `App`
+against a temp data dir and drives endpoints over raw TCP with the same
+headers/JSON contracts documented above.
