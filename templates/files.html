@@ -13,7 +13,7 @@
 {% endblock %}
 
 {% block content %}
-<section x-data="filesTree()" x-init="init('{{ initial_dir }}')" @keydown.escape.window="onEscape()" class="flex flex-col gap-gutter-lg">
+<section x-data="filesTree()" x-init="startTree('{{ initial_dir }}')" @keydown.escape.window="onEscape()" class="flex flex-col gap-gutter-lg">
     <!-- Page heading & toolbar -->
     <div class="flex flex-col md:flex-row md:items-center md:justify-between gap-gutter-lg">
         <div class="flex flex-col gap-gutter-xs">
@@ -469,7 +469,12 @@
             toast: null,
             toastTimer: null,
 
-            init(initialDir) {
+            // Deliberately NOT named `init`: Alpine auto-calls a method named
+            // `init` on the x-data object, so an `x-init` that calls `init`
+            // too would run it twice — registering the document keydown
+            // listener twice, which made every arrow-key press move the
+            // selection two rows ("skipping" one file).
+            startTree(initialDir) {
                 var self = this;
                 this.loadingRoot = true;
                 this.loadDir('').catch(function (err) {

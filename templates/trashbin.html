@@ -20,7 +20,7 @@
 {% endblock %}
 
 {% block content %}
-<section x-data="trashbinList()" x-init="init()" class="flex flex-col gap-gutter-lg">
+<section x-data="trashbinList()" x-init="start()" class="flex flex-col gap-gutter-lg">
     <!-- Page heading & toolbar -->
     <div class="flex flex-col md:flex-row md:items-center md:justify-between gap-gutter-lg">
         <div class="flex flex-col gap-gutter-xs">
@@ -137,7 +137,11 @@
             toast: null,
             toastTimer: null,
 
-            init() {
+            // Deliberately NOT named `init`: Alpine auto-calls a method named
+            // `init` on the x-data object; an `x-init` calling `init` too
+            // would run it twice and load the trash list twice. (See the same
+            // note in files.html.)
+            start() {
                 this.load();
             },
 
