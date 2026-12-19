@@ -152,6 +152,9 @@ fn exif_type_size(t: u16) -> usize {
 }
 
 fn rational_to_f64(b: &[u8], off: usize) -> f64 {
+    if b.len() < off + 8 {
+        return f64::NAN;
+    }
     let num = be_u32(b, off) as f64;
     let den = be_u32(b, off + 4) as f64;
     if den == 0.0 {
@@ -209,7 +212,19 @@ fn ifd_value(le: bool, tag: u16, dtype: u16, raw: &[u8]) -> Option<String> {
         }
         0x8769 | 0x8825 => None, // sub-IFD pointers
         _ if dtype == 3 || dtype == 4 => {
-            let v = if le { le_u32(raw, 0) } else { be_u32(raw, 0) };
+            // LONG/SLONG/FLOAT vs SHORT/SSHORT: read at the type's own
+            // width — a SHORT entry only carries 2 bytes, and indexing it
+            // as u32 ran off the end of the slice.
+            let wide = dtype == 4;
+            let needed = if wide { 4 } else { 2 };
+            if raw.len() < needed {
+                return None;
+            }
+            let v = if wide {
+                if le { le_u32(raw, 0) } else { be_u32(raw, 0) }
+            } else {
+                (if le { le_u16(raw, 0) } else { be_u16(raw, 0) }) as u32
+            };
             Some(v.to_string())
         }
         _ => None,
@@ -1890,6 +1905,44 @@ mod tests {
         assert_eq!(map["Title"], "Hollywood, TX");
         assert_eq!(map["Comment"], "A UTF-16 comment");
         assert_eq!(map["Lyrics"], "la la la");
+    }
+
+    #[test]
+    fn tiff_short_entries_do_not_panic() {
+        // Regression: a SHORT (dtype 3) IFD entry for an uncurated tag used
+        // to be read as u32, running off the 2-byte value and panicking the
+        // whole request (real-world: EXIF PixelXDimension on some JPEGs).
+        // Little-endian TIFF: II, 42, IFD at offset 8, two entries:
+        //   0xA002 PixelXDimension, SHORT, count 1, inline value 1920
+        //   0x9003 DateTime, ASCII "2026:01:02 03:04:05" (out-of-line)
+        let mut tiff = Vec::new();
+        tiff.extend_from_slice(b"II");
+        tiff.extend_from_slice(&42u16.to_le_bytes());
+        tiff.extend_from_slice(&8u32.to_le_bytes()); // IFD offset
+        tiff.extend_from_slice(&2u16.to_le_bytes()); // entry count
+        // entry 1: SHORT inline
+        tiff.extend_from_slice(&0xA002u16.to_le_bytes());
+        tiff.extend_from_slice(&3u16.to_le_bytes()); // dtype SHORT
+        tiff.extend_from_slice(&1u32.to_le_bytes()); // count
+        tiff.extend_from_slice(&1920u16.to_le_bytes()); // inline value
+        tiff.extend_from_slice(&[0u8; 2]); // padding to 12 bytes
+        // entry 2: ASCII out-of-line (ptr points past the IFD)
+        tiff.extend_from_slice(&0x9003u16.to_le_bytes());
+        tiff.extend_from_slice(&2u16.to_le_bytes()); // dtype ASCII
+        tiff.extend_from_slice(&20u32.to_le_bytes()); // count (20 bytes)
+        let ptr = 8 + 2 + 24; // after IFD header + 2 entries
+        tiff.extend_from_slice(&(ptr as u32).to_le_bytes());
+        // value area at ptr: "2026:01:02 03:04:05\0\0\0\0"
+        while tiff.len() < ptr {
+            tiff.push(0);
+        }
+        tiff.extend_from_slice(b"2026:01:02 03:04:05");
+        tiff.extend_from_slice(&[0u8; 4]);
+
+        let out = tiff_walk(&tiff);
+        let map: std::collections::HashMap<u16, String> = out.into_iter().collect();
+        assert_eq!(map[&0xA002], "1920", "SHORT value rendered, no panic");
+        assert_eq!(map[&0x9003], "2026:01:02 03:04:05", "date tags render as written");
     }
 
     #[test]
