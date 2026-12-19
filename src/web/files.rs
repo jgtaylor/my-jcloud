@@ -633,6 +633,38 @@ pub struct DirOnlyForm {
     dir: String,
 }
 
+/// Remove the staging directories the upload created under its target:
+/// each staged file lives at `target/.{first-segment}/{rest}/<name>.<nanos>.part`,
+/// so every directory between the target and the staged file is staging
+/// (the first segment is hidden, deeper segments keep their user-chosen
+/// names). Only directories that are now empty are removed, deepest first
+/// so a parent becomes empty before its turn. A directory still holding
+/// content — user content merged with staging, or another in-flight upload's
+/// files — is left alone (its rmdir fails on ENOTEMPTY).
+fn prune_empty_staging_dirs(staged: &[PathBuf], target: &Path) {
+    let mut dirs: Vec<&Path> = Vec::new();
+    for p in staged {
+        let mut dir = p.parent();
+        while let Some(d) = dir {
+            if d == target {
+                break;
+            }
+            dirs.push(d);
+            dir = d.parent();
+        }
+    }
+    dirs.sort_unstable_by_key(|d| std::cmp::Reverse(d.components().count()));
+    dirs.dedup();
+    for dir in dirs {
+        let empty = std::fs::read_dir(dir)
+            .map(|mut it| it.next().is_none())
+            .unwrap_or(false);
+        if empty {
+            let _ = std::fs::remove_dir(dir);
+        }
+    }
+}
+
 /// `POST /files/upload` — multipart upload into a directory.
 ///
 /// The `dir` field travels inside the multipart body (the tree UI's XHR and
@@ -666,8 +698,11 @@ pub async fn upload(
     // error path can remove them all: a request that dies mid-stream (client
     // cancel, stalled transfer, EOF without the closing boundary) would
     // otherwise orphan its `.part` files — and a re-index in between would
-    // then index them as real files.
+    // then index them as real files. The staging *directories* created
+    // between the upload target and those files are pruned by the same
+    // cleanup, which needs the target as the walk's boundary.
     let mut staged: Vec<PathBuf> = Vec::new();
+    let mut target_dir: Option<PathBuf> = None;
 
     let result: Result<(Vec<String>, String), AppError> = async {
         let mut dir = String::new();
@@ -682,7 +717,6 @@ pub async fn upload(
         // Empty-folder markers (`dname` fields), created + indexed after the
         // file writes so directory etags reflect any files inside them.
         let mut dnames: Vec<PathBuf> = Vec::new();
-        let mut target_dir: Option<PathBuf> = None;
         // Overwritten bytes of every target come off the books (same
         // accounting as the DAV PUT path); `incoming_so_far` accumulates the
         // bytes streamed this request for the mid-stream quota check.
@@ -840,6 +874,13 @@ pub async fn upload(
             saved.push(file_name.clone());
             saved_paths.push(path.clone());
         }
+        // The renames emptied the staging directories created for this
+        // upload (the first path segment of each relative file name, e.g.
+        // `.2025/`, plus any intermediate segments): remove them so a
+        // successful upload leaves nothing behind. `target_dir` is always
+        // `Some` here — a file can only be staged after `dir` was seen — but
+        // the root is the conservative boundary if that ever changes.
+        prune_empty_staging_dirs(&staged, target_dir.as_deref().unwrap_or(&root));
         for path in &dnames {
             std::fs::create_dir_all(path)?;
         }
@@ -892,6 +933,11 @@ pub async fn upload(
     if result.is_err() {
         for p in &staged {
             let _ = tokio::fs::remove_file(p).await;
+        }
+        // The deletions emptied the staging directories: same cleanup, so an
+        // aborted upload leaves no staging dirs behind either.
+        if let Some(target) = target_dir.as_deref() {
+            prune_empty_staging_dirs(&staged, target);
         }
     }
 

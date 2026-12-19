@@ -152,10 +152,12 @@ failed upload leaves no partial state. The tree UI sends a drop as a
 **sequence of chunked requests** (≤200 files and ≤1 GiB each, sequentially,
 retrying a chunk once on network error/5xx — the commit is rename-based and
 idempotent), so one stalled file cannot freeze a multi-gigabyte drop. If a
-request dies mid-stream, its staging files are deleted; a server that dies
-mid-upload leaves orphans behind, which a background sweep removes (at
-startup and every 6 hours): staging files older than 6 hours, plus empty
-hidden directories older than that, with their index rows and quota.
+request dies mid-stream, its staging files and directories are deleted; the
+commit likewise removes the staging directories its renames emptied, so a
+successful upload leaves nothing behind. A server that dies mid-upload leaves
+orphans behind, which a background sweep removes (at startup and every 6
+hours): staging files older than 6 hours, plus empty hidden directories older
+than that, with their index rows and quota.
 
 ### 2.5 `POST /files/mkdir` — create directory
 

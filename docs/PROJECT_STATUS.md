@@ -692,6 +692,15 @@ staging files (which a later admin re-index then indexed as real files).
   cancelled, stalled (EOF without the closing boundary), or over-quota
   requests no longer leave `.part` orphans. The three ad-hoc deletion loops
   folded into the single cleanup.
+- **Staging-directory prune (`src/web/files.rs`, follow-up):** the commit's
+  renames empty the hidden staging directories they came from (`.2025/`
+  and friends), and nothing removed the dirs themselves — a successful
+  upload left an empty `.2025/` behind (observed live after the
+  re-upload). The handler now prunes every directory between the upload
+  target and each staged file (`prune_empty_staging_dirs`, deepest-first,
+  empty-only — a dir still holding content or another in-flight upload's
+  files survives because rmdir fails on ENOTEMPTY), on both the commit and
+  the error paths; the abort path's cleanup covers the dirs too.
 - **Staging sweep (`src/webdav/storage.rs`, scheduled in `main`):** a
   background task at startup and every 6 hours removes orphaned staging
   files (`<name>.<nanos>.part`, numeric-suffix check spares genuine
@@ -699,12 +708,15 @@ staging files (which a later admin re-index then indexed as real files).
   older than that, drops their `files_metadata` rows (the tree UI lists from
   the index), and recomputes `used_bytes` per affected user.
 - **Tests:** `aborted_upload_leaves_no_orphans` (raw-socket client vanishes
-  mid-body; no `.part` survives) and `sweep_stale_parts_deletes_orphans`
-  (stale file + emptied hidden dir + pre-existing empty hidden dir removed,
-  fresh staging file and user `.part` file kept, rows dropped, quota
-  recomputed). Suite 67/67. Live: startup sweep deleted the three planted
-  artifacts (`deleted=3`, quota recompute −10 bytes); sequential chunked
-  uploads + a dname-only chunk committed correctly against the new binary.
+  mid-body; no `.part` or staging dirs survive), `upload_leaves_no_staging_dirs`
+  (nested relative-path upload commits with no staging dirs behind), and
+  `sweep_stale_parts_deletes_orphans` (stale file + emptied hidden dir +
+  pre-existing empty hidden dir removed, fresh staging file and user `.part`
+  file kept, rows dropped, quota recomputed). Suite 68/68. Live: startup
+  sweep deleted the three planted artifacts (`deleted=3`, quota recompute
+  −10 bytes); sequential chunked uploads + a dname-only chunk committed
+  correctly; a nested-path upload against the new binary left zero hidden
+  dirs; the empty `.2025/` leftover was removed by hand.
 
 ### 2.6q Share listing panels: admin console + settings (2026-12-19)
 
@@ -732,12 +744,12 @@ A view into public access of the data, for operators and owners alike.
 
 ### 2.7 Branch/promotion state
 
-- `dev` = working branch (46 commits; includes dev-only `d4f4ca4`; the
+- `dev` = working branch (47 commits; includes dev-only `d4f4ca4`; the
   optimization sweep §2.6o added eight: `fa347ad` build, `14a6c19` db,
   `bd17912` auth, `130a0ba` webdav, `0b05b2b` candidates doc, `f496474` web,
   `f7a9c66` deploy, `fbd7040` docs; directory sharing §2.6p, the share
-  listing panels §2.6q, the share-preserving rebuilds §2.6r, and the upload
-  hardening §2.6s add four more).
+  listing panels §2.6q, the share-preserving rebuilds §2.6r, and upload
+  hardening §2.6s with its staging-dir prune follow-up add five more).
 - `main` = 25 commits (tip `d819d77`, cherry-picked status docs),
   **22 ahead of `origin/main`** (`fac938c`), unpushed; `dev` is 15 ahead of
   `main` (cherry-picks mean content parity despite SHA divergence).
@@ -748,9 +760,9 @@ A view into public access of the data, for operators and owners alike.
 
 ## 3. Currently verified state
 
-- **Tests:** 67/67 green on `dev` — 21 lib unit (12 in the `jcloud-media`
+- **Tests:** 68/68 green on `dev` — 21 lib unit (12 in the `jcloud-media`
   crate + 9 in the app lib; see §2.6n), `auth_flow` 4, `discovery` 3,
-  `ssh_rsync` 3, `web_ui` 25, `webdav` 11. Includes the E1 tree-view JSON API
+  `ssh_rsync` 3, `web_ui` 26, `webdav` 11. Includes the E1 tree-view JSON API
   tests (§2.6d), the folder-tree upload test (§2.6e), the trashbin/rename
   tests (§2.6g), the thumbnail/media-metadata tests (§2.6l), the EXIF
   SHORT-panic regression (§2.6m), the directory-share and share-listing

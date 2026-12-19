@@ -1386,16 +1386,21 @@ async fn aborted_upload_leaves_no_orphans() {
     stream.write_all(&body).expect("write body");
     drop(stream); // client aborts
 
-    // The handler must notice the EOF and delete the staged .part files.
+    // The handler must notice the EOF, delete the staged .part files, and
+    // remove the staging directories it emptied.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     loop {
         let mut stack = vec![root.clone()];
         let mut orphans = Vec::new();
+        let mut hidden = Vec::new();
         while let Some(dir) = stack.pop() {
             if let Ok(entries) = std::fs::read_dir(&dir) {
                 for entry in entries.flatten() {
                     let path = entry.path();
                     if path.is_dir() {
+                        if entry.file_name().to_string_lossy().starts_with('.') {
+                            hidden.push(path.clone());
+                        }
                         stack.push(path);
                     } else if path
                         .file_name()
@@ -1406,15 +1411,76 @@ async fn aborted_upload_leaves_no_orphans() {
                 }
             }
         }
-        if orphans.is_empty() {
+        if orphans.is_empty() && hidden.is_empty() {
             break;
         }
         assert!(
             std::time::Instant::now() < deadline,
-            "staging orphans survived the abort: {orphans:?}"
+            "abort left staging debris: orphans {orphans:?}, hidden dirs {hidden:?}"
         );
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
+
+    server._handle.abort();
+    std::fs::remove_dir_all(&data_dir).ok();
+}
+
+/// A successful upload of relative-path files leaves no hidden staging
+/// directories behind: the commit's renames empty them (`.Staging/` and its
+/// nested `.Staging/Deep/`), and the handler removes them — while a flat
+/// upload's target directory (not hidden) stays.
+#[actix_web::test]
+async fn upload_leaves_no_staging_dirs() {
+    let data_dir = temp_data_dir("staging-prune");
+    let server = spawn_server(data_dir.clone()).await;
+    let pool = db::init_pool(&server.data_dir).await.expect("pool");
+    let mut cfg = config::AppConfig::default();
+    cfg.server.data_dir = data_dir.clone();
+    auth::users::create_user(&pool, &cfg, "pruneadmin", "pruneadmin@example.com", "admin")
+        .await
+        .expect("user");
+    let root = my_jcloud::webdav::storage::user_root(&cfg, "pruneadmin");
+
+    let (ctype, body) = multipart(
+        "",
+        &[
+            ("file", Some("Staging/Deep/note.txt"), b"staged content".to_vec()),
+            ("file", Some("flat.txt"), b"flat content".to_vec()),
+        ],
+    );
+    let h = vec![
+        ("Remote-User".to_string(), "pruneadmin".to_string()),
+        ("Content-Type".to_string(), ctype),
+    ];
+    let (status, _) = http(server.addr, "POST", "/files/upload", &h, &body).await;
+    assert_eq!(status, 200, "upload");
+
+    // Committed at their relative paths...
+    assert_eq!(
+        std::fs::read(root.join("Staging/Deep/note.txt")).expect("committed file"),
+        b"staged content"
+    );
+    assert_eq!(
+        std::fs::read(root.join("flat.txt")).expect("flat file"),
+        b"flat content"
+    );
+    // ...and no hidden staging dirs remain (`.Staging/` and `.Staging/Deep/`).
+    let mut stack = vec![root.clone()];
+    let mut hidden = Vec::new();
+    while let Some(dir) = stack.pop() {
+        if let Ok(entries) = std::fs::read_dir(&dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    if entry.file_name().to_string_lossy().starts_with('.') {
+                        hidden.push(path.clone());
+                    }
+                    stack.push(path);
+                }
+            }
+        }
+    }
+    assert!(hidden.is_empty(), "staging dirs left behind: {hidden:?}");
 
     server._handle.abort();
     std::fs::remove_dir_all(&data_dir).ok();
