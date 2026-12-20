@@ -263,6 +263,16 @@ A download (root file, child file, or folder zip) increments the share's
 - `/remote.php/dav/files/{username}/**` — files tree (PROPFIND/GET/PUT/HEAD/
   DELETE/MKCOL/MOVE/COPY/POST file-moves, ranges, `If`/`If-Match`/
   `If-None-Match`, ETag + `oc:fileid` properties).
+- `/` and `/remote.php/dav[/files[/]]` — DAV-root discovery anchors: DAV
+  methods answer as the authenticated user's files root (anonymous → 401 +
+  Basic challenge, so clients prompt); `GET /` keeps 307-redirecting to
+  `/files` for the web UI. KIO mounts `webdav://host/` by PROPFINDing `/`
+  exactly, with no Nextcloud path discovery of its own.
+- Storage catch-all: PROPFIND/PUT/DELETE/MKCOL/MOVE/COPY/OPTIONS/HEAD/GET on
+  any unmatched path resolve into the authenticated user's files tree, so a
+  client mounted at `webdav://host/` can act on children against that base
+  (a stock Nextcloud folds them into the DAV root the same way). Other
+  methods on unknown paths keep the default empty 404.
 - `/remote.php/dav/uploads/{username}/{upload_id}/**` — chunked-upload
   protocol (OCA `X-OC-File-Id`, `OC-Total-Length` quota pre-check).
 - `/remote.php/dav/trashbin/{username}/**` — trashbin listing/restore/delete.
