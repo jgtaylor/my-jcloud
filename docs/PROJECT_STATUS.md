@@ -979,27 +979,29 @@ pattern (HTMX `hx-vals` + full re-render):
 
 ### 2.7 Branch/promotion state
 
-- `dev` = working branch (52 commits; includes dev-only `d4f4ca4`; the
-  optimization sweep §2.6o added eight: `fa347ad` build, `14a6c19` db,
-  `bd17912` auth, `130a0ba` webdav, `0b05b2b` candidates doc, `f496474` web,
-  `f7a9c66` deploy, `fbd7040` docs; directory sharing §2.6p, the share
-  listing panels §2.6q, the share-preserving rebuilds §2.6r, and upload
-  hardening §2.6s (with its staging-dir prune and batched-propagation
-  follow-ups) add six more; the §2.6t status/IRL docs refresh adds one;
-  the §2.6u connection-check fixes and the §2.6v rsync path rewrite add
-  two more; the §2.6v crash-recovery addendum adds one more).
-- `main` = 70 commits, tip `f4f14a7` — a merge of `dev` (`8a6e9b1`) that
-  promoted all 52 dev commits at once; **pushed to `origin/main`** (was
-  `fac938c`, 22 behind pre-merge). The merge resolved 22 conflicted files
-  by taking dev wholesale (cherry-pick phantom conflicts: `main` carried
-  cherry-picked copies of dev commits it had since evolved past; `main`'s
-  tree was an older state of dev's). The merged tree is byte-identical to
-  dev's tip (`git diff` empty). `main`-only history kept: `48ba9a3`
+- **First promotion (2026-12-20):** `main` tip `f4f14a7` was a merge of
+  `dev` (`8a6e9b1`) that promoted all 52 dev commits at once; the merge
+  resolved 22 conflicted files by taking dev wholesale (cherry-pick phantom
+  conflicts: `main` carried cherry-picked copies of dev commits it had since
+  evolved past; `main`'s tree was an older state of dev's). The merged tree
+  was byte-identical to dev's tip. `main`-only history kept: `48ba9a3`
   (test-env procedure — superseded in dev by `scripts/run-test-env.sh` +
   the IRL_TESTS script-based section) and `538d22c` (feature-triage
-  baseline — byte-identical to dev's `72483dc`).
-- `dev` = 52 commits, tip `8a6e9b1`, now an ancestor of `main` via the
-  merge; continues as the working branch for the next batch.
+  baseline — byte-identical to dev's `72483dc`). Pushed as
+  `fac938c..9c18312`.
+- **Second promotion (2026-12-20):** `dev` merged into `main` again
+  (`99e4c36`), promoting that evening's two batches — `15e43a0` (KIO
+  `webdav://` root mount: DAV-root anchors + storage catch-all, §2.6w) and
+  `d8fdd2c` (app-password management: revoke / in-place rotate / live
+  "Last Used", §2.6x). Clean merge; the merged tree is identical to dev's
+  tip apart from `main`'s §2.7 docs (`git diff dev main -- src/ tests/
+  templates/ crates/` empty, both tips verified ancestors of the merge).
+- `dev` (54 commits, tip `d8fdd2c`) was **deleted** after the merge —
+  everything lives in `main`. `origin/dev` remains at `8a6e9b1` (stale
+  backup; safe to delete).
+- `main` = 74 commits, tip `99e4c36`, **3 ahead of `origin/main`**
+  (`9c18312`): `15e43a0`, `d8fdd2c`, the merge — unpushed (push is a user
+  decision).
 - Promotion flow: earlier promotions used `git checkout main && git
   cherry-pick <sha>` (D6, D2, D7, D1 — `696a07a`, `dfd05f0`, `7739726`,
   `e391fcb`); this promotion switched to a full `git merge dev` after the
