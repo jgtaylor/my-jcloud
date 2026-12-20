@@ -515,3 +515,34 @@ uploads against the batched-propagation build (`d20f41a`) on :8081
   `xdg-document-portal` FUSE mount froze the drag-and-drop source
   (`/run/user/1000/doc` dead). Fix: `echo 1 > /sys/fs/fuse/connections/<n>/abort`
   or `systemctl --user restart xdg-document-portal`.
+
+## Desktop-client first session + rsync path fix — 2026-12-19/20
+
+Full analysis: `docs/PROJECT_STATUS.md` §2.6u (connection-check fixes) and
+§2.6v (rsync path rewrite). The Nextcloud 3.10.6 AppImage client was live-
+tested against `data-test-20261219` on :8081/:2222:
+
+- Login Flow v2 end-to-end: POST `/index.php/login/v2` → browser approval →
+  poll → app password; OCS user + capabilities + PROPFIND all 200/207.
+- Connection check: the client's HEAD probe now answers 200 on a collection
+  (the fix that unblocked the session), MKCOL-on-existing 405.
+- First full sync began 22:58 UTC: 9,704 PROPFINDs (one per directory —
+  normal level-by-level walk) + downloads; ≈14k files / ≈291 MB of the
+  ≈7.96 GB tree transferred with zero WARN/ERROR and flat 390 MB RSS before
+  the machine rebooted (23:37 UTC) mid-session. The client process did not
+  survive the reboot and needs a user restart; its sync resumes etag-based.
+- rsync-over-SSH absolute-path gap found and fixed in the same window:
+  `j2@localhost:/files/` and `j2@localhost:/` previously failed with
+  `mkdir ... Permission denied` (paths resolved against the real filesystem
+  root). After the fix: `/files/` and `/` pushes land in the user's files
+  root, `/files/<x>` and `/` + relative paths behave like Nextcloud's
+  layout, absolute-source pulls work, and `/../etc/hostname` is rejected
+  (channel failure + WARN). Verified live 23:5x UTC; e2e regression test
+  `ssh_rsync_absolute_paths_land_in_files_root` added.
+- Second crash (23:55 UTC) killed the env mid-session; the user restarted it
+  and re-ran the real push — `./go` (834 MB / 33,087 files) landed
+  disk == source exact. The crash also swallowed the disconnect re-index, so
+  the `go/` subtree was missing from `files_metadata` (listings are
+  disk-driven, so UI/DAV saw it anyway); `POST /admin/reindex` healed the
+  index in 26.6 s — +36,930 rows, `used_bytes` +767,358,586 byte-exact vs.
+  the rsync total.

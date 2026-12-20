@@ -834,18 +834,85 @@ Fixes (`src/webdav/handlers.rs`, `src/error.rs`):
   client proceeds regardless. A placeholder-avatar endpoint is optional
   polish.
 
+### 2.6v rsync absolute-path rewrite; machine reboot during a build (2026-12-19/20)
+
+User report while the desktop-client sync was running: `rsync -avz -e 'ssh
+-p 2222' . j2@localhost:/files/` failed with `mkdir "/files" failed:
+Permission denied`, and `rsync ... go j2@localhost:/` failed the same way.
+Root cause: the D24 drift — the SSH server jailed rsync via the child's cwd
+only, so the remote path rsync passes as the last positional argument of
+`rsync --server ... . <path>` resolved against the real filesystem root for
+absolute paths (mkdir at `/` → EACCES).
+
+Fix (`src/ssh_rsync/mod.rs`; implements docs/SSH_RSYNC_SPEC.md §3.3): the
+last positional argument is now rewritten to resolve under the user's files
+root before spawning —
+
+- `~` / `~/...` address the files root (otherwise `sh` would expand `~` to
+  the server process's `$HOME`, outside the jail).
+- A leading `files` component aliases the root, so `/`, `/files/`, and
+  `/files/<x>` address `<root>` and `<root>/<x>` (the Nextcloud-style layout
+  form users reach for); a literal `files` subdirectory stays reachable as
+  `/files/files/<x>`.
+- Paths already absolute under the jail pass through; `..` is resolved
+  lexically and anything popping past the root is rejected with a channel
+  failure (WARN logged).
+- Trailing slashes are preserved (rsync's `dir` vs `dir/` contents-vs-directory
+  rule applies on the remote side); the command is re-quoted for `sh -c`.
+- The cwd jail stays as defense in depth. Push (receiver) and pull
+  (`--sender`) are covered by the same rewrite — the last positional
+  argument is the server-side path in both directions.
+
+Tests: 11 new unit tests (resolver alias/tilde/traversal/already-absolute
+cases, command rewriting, shell tokenizer + quoter) and e2e
+`ssh_rsync_absolute_paths_land_in_files_root` (`/dest/`, `/files/`, and `/`
+pushes land in the files root; absolute-source pull works). Workspace 82/82,
+clippy `-D warnings` clean. Live: `/files/` and `/` pushes land in the jail,
+absolute pull round-trips, `/../etc/hostname` is rejected (WARN + exit 255);
+HEAD/PROPFIND/MKCOL spot-checks still pass on the restarted server.
+
+Build/infra note: the machine rebooted mid-build (23:37 UTC), leaving a
+zero-length release rlib — cargo 1.100 stores per-unit fingerprints under
+`target/release/build/<pkg>/<hash>/`, so `cargo clean -p` did not catch the
+corrupt unit; deleting the unit directory forced a clean recompile (46 s).
+The reboot also took down the test env and the Nextcloud client; the client
+process is no longer running and needs a user restart — its sync resumes
+etag-based (≈14k of 100k files / ≈291 MB of ≈7.96 GB had completed, zero
+errors/warnings, before the reboot). The test env was restarted 23:50 UTC on
+the fixed binary; sampler + watcher were recreated under /tmp/opencode.
+
+Addendum (second crash + real-world verification): the machine crashed again
+23:55 UTC — 18 minutes into the previous boot. The user brought the env back
+up (01:00 local) and re-ran the real push: `rsync -avz -e 'ssh -p 2222' ./go
+j2@localhost:/` — **834 MB / 33,087 files, disk == source exact** (the first
+real-world use of the path rewrite). The crash had killed the previous server
+mid-connection, so the disconnect re-index never ran and `files_metadata`
+lacked the `go/` subtree — but the listings are disk-driven (the tree API
+`read_dir`s and the PROPFIND walk reads the filesystem), so the UI and WebDAV
+clients saw `go/` correctly all along; only the index rows and `used_bytes`
+were stale. `POST /admin/reindex` healed it in 26.6 s: +36,930 rows
+(33,087 files + 3,843 dirs), `used_bytes` +767,358,586 — byte-exact vs. the
+rsync-reported total size. Crash forensics: both crashes left the journal
+ending abruptly (no kernel panic, OOM, thermal, or MCE traces — only benign
+hwmon ACPI-EC race noise); `last -x` shows the same "crash" end-state on two
+earlier Dec 16 sessions, so this points at hardware/power rather than
+my-jcloud (server RSS stayed flat ≈390 MB throughout). Sampler + watcher were
+lost again in the second crash and were recreated.
+
 ### 2.7 Branch/promotion state
 
-- `dev` = working branch (49 commits; includes dev-only `d4f4ca4`; the
+- `dev` = working branch (52 commits; includes dev-only `d4f4ca4`; the
   optimization sweep §2.6o added eight: `fa347ad` build, `14a6c19` db,
   `bd17912` auth, `130a0ba` webdav, `0b05b2b` candidates doc, `f496474` web,
   `f7a9c66` deploy, `fbd7040` docs; directory sharing §2.6p, the share
   listing panels §2.6q, the share-preserving rebuilds §2.6r, and upload
   hardening §2.6s (with its staging-dir prune and batched-propagation
-  follow-ups) add six more; the §2.6t status/IRL docs refresh adds one).
+  follow-ups) add six more; the §2.6t status/IRL docs refresh adds one;
+  the §2.6u connection-check fixes and the §2.6v rsync path rewrite add
+  two more; the §2.6v crash-recovery addendum adds one more).
 - `main` = 25 commits (tip `d819d77`, cherry-picked status docs),
-  **22 ahead of `origin/main`** (`fac938c`), unpushed; `dev` is 25 ahead of
-  `main` by patch (40 by SHA) — `main`'s 17 unique commits are 15
+  **22 ahead of `origin/main`** (`fac938c`), unpushed; `dev` is 28 ahead of
+  `main` by patch (43 by SHA) — `main`'s 17 unique commits are 15
   cherry-picks from `dev` plus two `main`-only (`48ba9a3` test-env
   procedure, `538d22c` feature-triage baseline).
 - Promotion flow used: `git checkout main && git cherry-pick <sha>` — D6, D2,
@@ -855,15 +922,17 @@ Fixes (`src/webdav/handlers.rs`, `src/error.rs`):
 
 ## 3. Currently verified state
 
-- **Tests:** 70/70 green on `dev` — 21 lib unit (12 in the `jcloud-media`
-  crate + 9 in the app lib; see §2.6n), `auth_flow` 4, `discovery` 3,
-  `ssh_rsync` 3, `web_ui` 27, `webdav` 12. Includes the E1 tree-view JSON API
+- **Tests:** 82/82 green on `dev` — 32 lib unit (12 in the `jcloud-media`
+  crate + 9 in the app lib, see §2.6n; 11 `ssh_rsync` path-rewrite units,
+  §2.6v), `auth_flow` 4, `discovery` 3, `ssh_rsync` 4, `web_ui` 27,
+  `webdav` 12. Includes the E1 tree-view JSON API
   tests (§2.6d), the folder-tree upload test (§2.6e), the trashbin/rename
   tests (§2.6g), the thumbnail/media-metadata tests (§2.6l), the EXIF
   SHORT-panic regression (§2.6m), the directory-share and share-listing
   tests (§2.6p/§2.6q), the share-preserving rebuild regression (§2.6r), the
   upload-hardening tests (§2.6s), the desktop-client connection-check
-  regression (§2.6u), and the §2.6o sweep adaptations
+  regression (§2.6u), the rsync absolute-path rewrite tests (§2.6v), and
+  the §2.6o sweep adaptations
   (partitioned thumb cache, lazy `/files/details` fragment, streaming
   uploads).
 - **Clippy:** `--all-targets -D warnings` clean.
@@ -901,7 +970,7 @@ Fixes (`src/webdav/handlers.rs`, `src/error.rs`):
 
 | # | Item | Status |
 | --- | --- | --- |
-| V1 | Live desktop-client sync session | **Unblocked** (all D-items landed) — not yet run; WebDAV mount + app-password auth live-verified 2026-12-19 (§2.6t), so the auth path is proven — the sync session itself is still unrun |
+| V1 | Live desktop-client sync session | **Partial** — first session (2026-12-19 22:58 UTC) transferred ≈14k/100k files / ≈291 MB of ≈7.96 GB with zero errors before a machine reboot (§2.6u/§2.6v); the client process did not survive and needs a user restart — sync resumes etag-based |
 | V2 | Android Login Flow without spurious alert (M9) | Not yet run |
 | V3 | UNVERIFIED-items list (extendedSupport readers, Android capability-parse failure semantics, `webdav-root` consumers, `files.locking` origin, 424 semantics) | Carried; none block MVP |
 
@@ -926,9 +995,9 @@ Fixes (`src/webdav/handlers.rs`, `src/error.rs`):
 D16 versioning · D17 file drop · D18 favorites · D19 external-storage mounts ·
 D20 activity feed · D21 file locking · D22 encryption at rest ·
 D23 complete offboarding lifecycle (state machine, wipe-after-archive, purge
-path — archiving itself works) · D24 SSH/rsync spec alignment (argv parsing,
-`--safe-links`, quota pre-check; `last_used_at` never updated) · D25
-`app_passwords.last_used_at` hygiene.
+path — archiving itself works) · D24 SSH/rsync spec alignment (~~remote-path
+rewriting~~ ✅ §2.6v; `--safe-links`, quota pre-check, dangerous-flag
+rejection remain) · D25 `app_passwords.last_used_at` hygiene.
 
 ### 4.4 UI gaps (design ↔ backend, deliberately omitted during the Stitch round)
 
@@ -1057,7 +1126,9 @@ path — archiving itself works) · D24 SSH/rsync spec alignment (argv parsing,
 
 ### P3 — product features (nice-to-haves, pick by value)
 - [ ] **D23** Complete offboarding lifecycle (offboarding → archived → purged state machine; wipe-after-archive; `retain_until`; checksum manifest; audit rows).
-- [ ] **D24 + D25** SSH/rsync spec alignment + `last_used_at` hygiene (same touch surface).
+- [ ] **D24 + D25** SSH/rsync spec alignment (~~remote-path rewriting~~ ✅
+  §2.6v; `--safe-links`, quota pre-check, dangerous-flag rejection remain) +
+  `last_used_at` hygiene (same touch surface).
 - [ ] **D16** File versioning (retention patterns, 50 %-free-space cap).
 - **D26** WASM universal media player: embed a WebAssembly player
   (e.g. ffmpeg.wasm / mpv.wasm) so containers/codecs browsers cannot play
@@ -1094,7 +1165,7 @@ path — archiving itself works) · D24 SSH/rsync spec alignment (argv parsing,
 | Roadmap phases 1–6 | ~100% | All phases implemented and running |
 | MVP protocol parity (M1–M11) | 100% | Source-verified; **live client verification pending (V1/V2)** |
 | Web UI | ~97% | Tree view/detail/context menu/DnD upload/editor (§2.6d); trashbin (§2.6g); shared-links panels (§2.6q); live-verified at 100k-file scale by the user 2026-12-19 (§2.6t); move missing (§4.4) |
-| rsync-over-SSH | ~95% | Working + indexed on disconnect; D24 spec-alignment pending |
+| rsync-over-SSH | ~97% | Working + indexed on disconnect; absolute/`~` remote paths rewritten into the jail (§2.6v); D24 remainder (`--safe-links`, quota pre-check) pending |
 | Deployment (Caddy/Authelia/Podman) | ~100% | Templates + Containerfile + compose; no known gaps |
 | Protocol hardening (D1–D15) | ~53% | D1–D3, D5–D8 done (+D15 mostly); 7 items remain, mostly low-impact |
 | Product features (D16–D25) | ~7% | Trashbin (D1) + upload staging (D8) landed; 8 items remain |
