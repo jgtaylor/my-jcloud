@@ -10,7 +10,7 @@
 //! so WebDAV/UI views stay consistent; idle/probe connections pay nothing.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -132,6 +132,16 @@ impl russh::server::Handler for RsyncHandler {
         if !root.exists() {
             std::fs::create_dir_all(&root)?;
         }
+        // Resolve the server-side path argument against the files root
+        // (docs/SSH_RSYNC_SPEC.md §1, step 4) before spawning: rsync passes
+        // the remote path as the last positional argument of
+        // `rsync --server ... . <path>`, and absolute paths (`/files/`, `/`,
+        // `~/x`) used to resolve against the real filesystem root instead of
+        // the user's jail (EACCES on mkdir).
+        let Some(command) = rewrite_remote_paths(&command, &root) else {
+            session.channel_failure(channel)?;
+            return Ok(());
+        };
         let channel = {
             let mut channels = self.channels.lock().await;
             channels.remove(&channel)
@@ -325,6 +335,193 @@ async fn bridge_exec(root: std::path::PathBuf, command: String, channel: Channel
     // channel closes.
 }
 
+/// Rewrite the server-side path argument of an `rsync --server` command so
+/// it resolves inside the user's files root.
+///
+/// rsync invokes the remote side as `rsync --server [opts] . <path>` (push:
+/// `<path>` is the destination) or `rsync --server --sender [opts] . <path>`
+/// (pull: `<path>` is the source); the last positional argument is always a
+/// path on this side of the connection, whatever the transfer direction.
+///
+/// Returns `None` when the path escapes the jail — the caller then fails the
+/// channel, mirroring how non-rsync commands are refused.
+fn rewrite_remote_paths(command: &str, root: &Path) -> Option<String> {
+    let tokens = shell_tokenize(command);
+    // The program name is the first token; the path argument is the last
+    // positional argument after it. No positional argument (bare
+    // `rsync --server <opts>`) means nothing to rewrite.
+    let Some(pos) = tokens
+        .iter()
+        .rposition(|t| !t.starts_with('-'))
+        .filter(|&i| i > 0)
+    else {
+        return Some(command.to_string());
+    };
+    let resolved = resolve_jail_path(root, &tokens[pos])?;
+    let mut out = Vec::with_capacity(tokens.len());
+    for (i, t) in tokens.iter().enumerate() {
+        out.push(if i == pos {
+            shell_quote(&resolved)
+        } else {
+            shell_quote(t)
+        });
+    }
+    Some(out.join(" "))
+}
+
+/// Resolve one server-side rsync path against the user's files root.
+///
+/// Returns the absolute path to use — with the original trailing slash
+/// preserved, because rsync distinguishes `dir` (the directory itself) from
+/// `dir/` (its contents) and that rule applies on the remote side — or
+/// `None` when the path escapes the jail.
+///
+/// Resolution rules (docs/SSH_RSYNC_SPEC.md §1, step 4):
+/// - `~` and `~/...` address the files root (there is no separate notion of
+///   home inside the jail; left unrewritten, `sh` would expand `~` to the
+///   server process's `$HOME`, outside the jail).
+/// - A path already inside the jail is accepted as-is.
+/// - Absolute paths and the `files`-component form (`/files`, `/files/...`)
+///   are relative to the files root, so `/`, `/files/`, and `~/` all land in
+///   the user's files directory. A literal `files` subdirectory stays
+///   reachable one level deeper (`/files/files/<x>`).
+/// - `..` is resolved lexically; anything that pops past the root is
+///   rejected.
+fn resolve_jail_path(root: &Path, raw: &str) -> Option<String> {
+    let root_abs = std::path::absolute(root).ok()?;
+    let root_str: String = root_abs.to_string_lossy().into_owned();
+
+    let mut rest = raw;
+    if rest == "~" {
+        rest = "";
+    } else if let Some(stripped) = rest.strip_prefix("~/") {
+        rest = stripped;
+    } else if rest.starts_with('~') {
+        // `~otheruser`: no such concept inside the jail.
+        tracing::warn!(path = raw, "rsync remote path uses ~otheruser; rejecting");
+        return None;
+    }
+
+    if rest == root_str.as_str() {
+        rest = "";
+    } else if rest.starts_with(root_str.as_str())
+        && rest[root_str.len()..].starts_with('/')
+    {
+        rest = &rest[root_str.len()..];
+    }
+
+    // Absolute paths are rooted at the files directory.
+    let rest = rest.trim_start_matches('/');
+
+    // A leading `files` component aliases the files root itself.
+    let rest = if rest == "files" {
+        ""
+    } else {
+        rest.strip_prefix("files/").unwrap_or(rest)
+    };
+
+    // Join lexically and reject `..` that pops past the root.
+    let base: Vec<std::path::Component> = root_abs.components().collect();
+    let mut components = base.clone();
+    for comp in Path::new(rest).components() {
+        match comp {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                if components.len() <= base.len() {
+                    tracing::warn!(path = raw, "rsync remote path escapes the user files root");
+                    return None;
+                }
+                components.pop();
+            }
+            other => components.push(other),
+        }
+    }
+    let mut resolved = PathBuf::new();
+    for comp in &components {
+        resolved.push(comp.as_os_str());
+    }
+
+    let mut out = resolved.to_string_lossy().into_owned();
+    if raw.ends_with("/.") {
+        out.push_str("/.");
+    } else if raw.ends_with('/') {
+        out.push('/');
+    }
+    Some(out)
+}
+
+/// Tokenize a shell command the way `sh -c` would, dropping the quoting
+/// characters. Single quotes and backslash escapes are honoured; an
+/// unbalanced quote simply ends the command at EOF.
+fn shell_tokenize(command: &str) -> Vec<String> {
+    let mut tokens: Vec<String> = Vec::new();
+    let mut current = String::new();
+    let mut active = false;
+    let mut in_single = false;
+    let mut escaped = false;
+    for c in command.chars() {
+        if in_single {
+            if c == '\'' {
+                in_single = false;
+            } else {
+                current.push(c);
+            }
+            continue;
+        }
+        if escaped {
+            current.push(c);
+            escaped = false;
+            active = true;
+            continue;
+        }
+        match c {
+            '\'' => {
+                in_single = true;
+                active = true;
+            }
+            '\\' => {
+                escaped = true;
+                active = true;
+            }
+            c if c.is_whitespace() => {
+                if active {
+                    tokens.push(std::mem::take(&mut current));
+                    active = false;
+                }
+            }
+            c => {
+                current.push(c);
+                active = true;
+            }
+        }
+    }
+    if active {
+        tokens.push(current);
+    }
+    tokens
+}
+
+/// Quote one token for `sh -c`: plain words pass through untouched,
+/// everything else is single-quoted (embedded quotes use the `'\''` idiom).
+fn shell_quote(token: &str) -> String {
+    const SAFE: &str =
+        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_+./-:,@^=%";
+    if !token.is_empty() && token.chars().all(|c| SAFE.contains(c)) {
+        return token.to_string();
+    }
+    let mut q = String::with_capacity(token.len() + 2);
+    q.push('\'');
+    for c in token.chars() {
+        if c == '\'' {
+            q.push_str("'\\''");
+        } else {
+            q.push(c);
+        }
+    }
+    q.push('\'');
+    q
+}
+
 /// Load the persistent host key, generating an Ed25519 key if missing.
 fn load_or_create_host_key(path: &Path) -> anyhow::Result<russh::keys::PrivateKey> {
     if path.exists() {
@@ -398,4 +595,142 @@ pub async fn serve(
     let mut server = SshRsyncServer { shared };
     server.run_on_socket(ssh_config, &socket).await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn root() -> PathBuf {
+        PathBuf::from("/data/users/alice/files")
+    }
+
+    #[test]
+    fn root_forms_address_the_files_root() {
+        let r = root();
+        assert_eq!(resolve_jail_path(&r, ""), Some(r.to_string_lossy().into_owned()));
+        assert_eq!(resolve_jail_path(&r, "."), Some(r.to_string_lossy().into_owned()));
+        assert_eq!(resolve_jail_path(&r, "./"), Some(format!("{}/", r.to_string_lossy())));
+        assert_eq!(resolve_jail_path(&r, "/"), Some(format!("{}/", r.to_string_lossy())));
+        assert_eq!(resolve_jail_path(&r, "~"), Some(r.to_string_lossy().into_owned()));
+        assert_eq!(resolve_jail_path(&r, "~/"), Some(format!("{}/", r.to_string_lossy())));
+    }
+
+    #[test]
+    fn files_component_aliases_the_root() {
+        let r = root();
+        let rs = r.to_string_lossy().into_owned();
+        assert_eq!(resolve_jail_path(&r, "/files/"), Some(format!("{rs}/")));
+        assert_eq!(resolve_jail_path(&r, "files"), Some(rs.clone()));
+        assert_eq!(resolve_jail_path(&r, "/files"), Some(rs.clone()));
+        assert_eq!(resolve_jail_path(&r, "/files/sub/x"), Some(format!("{rs}/sub/x")));
+        // A literal files directory stays reachable one level deeper.
+        assert_eq!(resolve_jail_path(&r, "/files/files/x"), Some(format!("{rs}/files/x")));
+    }
+
+    #[test]
+    fn absolute_paths_are_resolved_under_the_root() {
+        let r = root();
+        let rs = r.to_string_lossy().into_owned();
+        assert_eq!(resolve_jail_path(&r, "/go"), Some(format!("{rs}/go")));
+        assert_eq!(resolve_jail_path(&r, "/go/"), Some(format!("{rs}/go/")));
+        assert_eq!(resolve_jail_path(&r, "/a/b/c"), Some(format!("{rs}/a/b/c")));
+        // Trailing `/._` semantics are preserved for rsync.
+        assert_eq!(resolve_jail_path(&r, "/go/."), Some(format!("{rs}/go/.")));
+    }
+
+    #[test]
+    fn already_absolute_jail_paths_pass_through() {
+        let r = root();
+        let rs = r.to_string_lossy().into_owned();
+        assert_eq!(resolve_jail_path(&r, &format!("{rs}/x")), Some(format!("{rs}/x")));
+        assert_eq!(resolve_jail_path(&r, &rs), Some(rs.clone()));
+        // A sibling of the jail is NOT a prefix match.
+        assert_eq!(resolve_jail_path(&r, "/data/users/alice/files_backup/x"), Some(format!("{rs}/data/users/alice/files_backup/x")));
+    }
+
+    #[test]
+    fn dotdot_is_contained_or_rejected() {
+        let r = root();
+        let rs = r.to_string_lossy().into_owned();
+        assert_eq!(resolve_jail_path(&r, "/a/../b"), Some(format!("{rs}/b")));
+        assert_eq!(resolve_jail_path(&r, "/a/.."), Some(rs.clone()));
+        assert_eq!(resolve_jail_path(&r, "/../escape"), None);
+        assert_eq!(resolve_jail_path(&r, "/a/../.."), None);
+        assert_eq!(resolve_jail_path(&r, "a/../../x"), None);
+        assert_eq!(resolve_jail_path(&r, "~otheruser/x"), None);
+    }
+
+    #[test]
+    fn command_rewrite_replaces_only_the_path_argument() {
+        // Real rsync single-quotes remote paths containing spaces.
+        let out =
+            rewrite_remote_paths("rsync --server -vlogDtprze.iLsfxCIvu . '/files/my dir'", &root())
+                .expect("rewrite succeeds");
+        assert!(
+            out.starts_with("rsync --server -vlogDtprze.iLsfxCIvu . "),
+            "prefix preserved: {out}"
+        );
+        assert!(
+            out.ends_with("'/data/users/alice/files/my dir'"),
+            "path rewritten and quoted: {out}"
+        );
+    }
+
+    #[test]
+    fn sender_mode_paths_are_rewritten_too() {
+        let out =
+            rewrite_remote_paths("rsync --server --sender -vlogDtprze.iLsfxCIvu . /files/Financial/", &root())
+                .expect("rewrite succeeds");
+        assert!(
+            out.ends_with("/data/users/alice/files/Financial/"),
+            "pull source rewritten: {out}"
+        );
+        // Paths with shell-unsafe characters get quoted.
+        let out =
+            rewrite_remote_paths("rsync --server --sender -vlogDtp . '/files/my dir/'", &root())
+                .expect("rewrite succeeds");
+        assert!(
+            out.ends_with("'/data/users/alice/files/my dir/'"),
+            "quoted: {out}"
+        );
+    }
+
+    #[test]
+    fn no_path_argument_means_no_rewrite() {
+        let cmd = "rsync --server --sender -vlogDtprze.iLsfxCIvu";
+        assert_eq!(rewrite_remote_paths(cmd, &root()), Some(cmd.to_string()));
+    }
+
+    #[test]
+    fn escaping_paths_reject_the_whole_command() {
+        assert!(rewrite_remote_paths("rsync --server -vlogDtp . /../etc", &root()).is_none());
+    }
+
+    #[test]
+    fn tokenizer_honours_quotes_and_escapes() {
+        // Unquoted spaces split the path into two words (real rsync quotes
+        // such paths, so this never reaches the resolver intact).
+        assert_eq!(
+            shell_tokenize("rsync --server . /a b"),
+            vec!["rsync", "--server", ".", "/a", "b"]
+        );
+        assert_eq!(
+            shell_tokenize("rsync --server . 'a b'"),
+            vec!["rsync", "--server", ".", "a b"]
+        );
+        // rsync's quote-escape idiom: 'foo'\''bar' is one word foo'bar.
+        assert_eq!(
+            shell_tokenize("rsync --server . 'foo'\\''bar'"),
+            vec!["rsync", "--server", ".", "foo'bar"]
+        );
+    }
+
+    #[test]
+    fn quoter_round_trips_through_sh() {
+        assert_eq!(shell_quote("plain"), "plain");
+        assert_eq!(shell_quote(""), "''");
+        assert_eq!(shell_quote("a b"), "'a b'");
+        assert_eq!(shell_quote("it's"), "'it'\\''s'");
+    }
 }
