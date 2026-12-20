@@ -1,0 +1,315 @@
+{% extends "base.html" %}
+{% block title %}Trashbin — my-jcloud{% endblock %}
+
+{% block breadcrumb %}
+<nav aria-label="Breadcrumb">
+    <ol class="flex flex-wrap items-center gap-gutter-xs">
+        <li class="inline-flex items-center gap-gutter-xs">
+            <a href="/files" class="inline-flex items-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low hover:text-light-on-surface dark:hover:text-dark-on-surface transition-colors duration-[100ms] ease-state-change">
+                <span class="material-symbols-outlined text-[18px]" aria-hidden="true">folder</span>
+                <span class="font-body text-body-sm whitespace-nowrap">All Files</span>
+            </a>
+            <span class="material-symbols-outlined text-[16px] text-light-on-surface-variant dark:text-dark-on-surface-variant" aria-hidden="true">chevron_right</span>
+        </li>
+        <li aria-current="page" class="inline-flex items-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded bg-light-surface-container-low dark:bg-dark-surface-container-low">
+            <span class="material-symbols-outlined text-[18px] text-light-primary dark:text-dark-primary" aria-hidden="true">delete</span>
+            <span class="font-label text-label-lg text-light-on-surface dark:text-dark-on-surface whitespace-nowrap">Trashbin</span>
+        </li>
+    </ol>
+</nav>
+{% endblock %}
+
+{% block content %}
+<section x-data="trashbinList()" x-init="start()" class="flex flex-col gap-gutter-lg">
+    <!-- Page heading & toolbar -->
+    <div class="flex flex-col md:flex-row md:items-center md:justify-between gap-gutter-lg">
+        <div class="flex flex-col gap-gutter-xs">
+            <h1 class="font-headline text-headline-lg text-light-on-surface dark:text-dark-on-surface text-balance">Trashbin</h1>
+            <p class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                <span class="tabular-nums" x-text="entries.length"></span>
+                <span x-text="entries.length === 1 ? 'item' : 'items'"></span>
+                — deleted entries are kept for {{ retention_days }} days, then purged automatically
+            </p>
+        </div>
+        <div class="flex flex-wrap items-center gap-gutter-md">
+            <button id="empty-trash-btn" type="button" @click="emptyTrash()" :disabled="entries.length === 0"
+                    class="inline-flex items-center justify-center gap-gutter-sm px-gutter-lg py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest text-light-on-surface dark:text-dark-on-surface hover:bg-light-error-container dark:hover:bg-dark-error-container hover:text-light-on-error-container dark:hover:text-dark-on-error-container disabled:opacity-50 disabled:pointer-events-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-light-primary dark:focus-visible:outline-dark-primary transition-colors duration-[100ms] ease-state-change">
+                <span class="material-symbols-outlined text-[18px]" aria-hidden="true">delete_forever</span>
+                <span class="font-label text-label-lg whitespace-nowrap">Empty Trash</span>
+            </button>
+        </div>
+    </div>
+
+    <!-- Loading / error state -->
+    <template x-if="loading">
+        <div class="rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest p-gutter-lg flex items-center gap-gutter-md" role="status">
+            <span class="material-symbols-outlined text-[20px] animate-spin" aria-hidden="true">progress_activity</span>
+            <span class="font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Loading trashbin…</span>
+        </div>
+    </template>
+    <template x-if="error">
+        <div class="rounded-md border border-light-error dark:border-dark-error bg-light-error-container dark:bg-dark-error-container p-gutter-lg flex items-center gap-gutter-md" role="alert">
+            <span class="material-symbols-outlined text-[20px]" aria-hidden="true">error</span>
+            <span class="font-body text-body-md text-light-on-error-container dark:text-dark-on-error-container" x-text="error"></span>
+        </div>
+    </template>
+
+    <!-- Tree pane -->
+    <template x-if="!loading && !error">
+        <div class="rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest overflow-hidden">
+            <!-- Empty state -->
+            <template x-if="rows.length === 0">
+                <div class="p-gutter-xl flex flex-col items-center gap-gutter-sm text-center">
+                    <span class="material-symbols-outlined text-[40px] text-light-on-surface-variant dark:text-dark-on-surface-variant" aria-hidden="true">delete</span>
+                    <p class="font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                        The trashbin is empty — deleted files and folders appear here for {{ retention_days }} days.
+                    </p>
+                </div>
+            </template>
+
+            <!-- Rows -->
+            <template x-for="(row, i) in rows" :key="row.kind === 'dir' ? 'd:' + row.path : 'e:' + row.entry.id">
+                <div class="border-b border-light-outline-variant dark:border-dark-outline-variant last:border-b-0">
+                    <!-- Grouping folder (structure only) -->
+                    <template x-if="row.kind === 'dir'">
+                        <button type="button" @click="toggleDir(row.path)"
+                                class="w-full flex items-center gap-gutter-sm px-gutter-md py-gutter-sm text-left font-label text-label-lg text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-high transition-colors duration-[100ms] ease-state-change"
+                                :style="'padding-left: ' + (16 + row.depth * 20) + 'px'"
+                                :aria-expanded="row.expanded ? 'true' : 'false'">
+                            <span class="material-symbols-outlined text-[18px] transition-transform duration-[100ms]" :class="row.expanded ? 'rotate-90' : ''" aria-hidden="true">chevron_right</span>
+                            <span class="material-symbols-outlined text-[18px]" aria-hidden="true">folder</span>
+                            <span class="whitespace-nowrap" x-text="row.name"></span>
+                            <span class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant" x-text="'(' + countEntries(row) + ')'"></span>
+                        </button>
+                    </template>
+
+                    <!-- Trashbin entry (restorable / purgable) -->
+                    <template x-if="row.kind === 'entry'">
+                        <div class="flex items-center gap-gutter-sm px-gutter-md py-gutter-sm"
+                             :style="'padding-left: ' + (16 + row.depth * 20) + 'px'">
+                            <span class="material-symbols-outlined text-[18px]" :class="row.entry.is_dir ? 'text-light-primary dark:text-dark-primary' : ''" aria-hidden="true" x-text="row.entry.is_dir ? 'folder' : 'description'"></span>
+                            <div class="flex flex-col min-w-0 flex-1">
+                                <span class="font-label text-label-lg text-light-on-surface dark:text-dark-on-surface truncate" :title="row.entry.original_path" x-text="row.entry.name"></span>
+                                <span class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                                    deleted <span x-text="fmtDate(row.entry.deleted_at)"></span> ·
+                                    <span x-text="row.entry.size_display"></span> ·
+                                    purged after <span x-text="fmtDate(row.entry.expires_at)"></span>
+                                </span>
+                            </div>
+                            <button type="button" @click="restoreEntry(row.entry)" title="Restore to original path"
+                                    class="inline-flex items-center justify-center w-8 h-8 rounded text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-secondary-container dark:hover:bg-dark-secondary-container hover:text-light-on-secondary-container dark:hover:text-dark-on-secondary-container transition-colors duration-[100ms] ease-state-change">
+                                <span class="material-symbols-outlined text-[18px]" aria-hidden="true">restore</span>
+                                <span class="sr-only">Restore</span>
+                            </button>
+                            <button type="button" @click="purgeEntry(row.entry)" title="Delete permanently"
+                                    class="inline-flex items-center justify-center w-8 h-8 rounded text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-error-container dark:hover:bg-dark-error-container hover:text-light-on-error-container dark:hover:text-dark-on-error-container transition-colors duration-[100ms] ease-state-change">
+                                <span class="material-symbols-outlined text-[18px]" aria-hidden="true">delete_forever</span>
+                                <span class="sr-only">Delete permanently</span>
+                            </button>
+                        </div>
+                    </template>
+                </div>
+            </template>
+        </div>
+    </template>
+
+    <!-- Toast -->
+    <template x-if="toast">
+        <div class="fixed bottom-6 right-6 z-50 rounded-md border px-gutter-lg py-gutter-md flex items-center gap-gutter-sm shadow-lg"
+             :class="toast.error ? 'border-light-error bg-light-error-container text-light-on-error-container dark:border-dark-error dark:bg-dark-error-container dark:text-dark-on-error-container' : 'border-light-primary bg-light-secondary-container text-light-on-secondary-container dark:border-dark-primary dark:bg-dark-secondary-container dark:text-dark-on-secondary-container'"
+             role="status">
+            <span class="material-symbols-outlined text-[18px]" aria-hidden="true" x-text="toast.error ? 'error' : 'check_circle'"></span>
+            <span class="font-label text-label-lg" x-text="toast.msg"></span>
+        </div>
+    </template>
+</section>
+{% endblock %}
+
+{% block scripts %}
+<script>
+    window.trashbinList = function trashbinList() {
+        return {
+            entries: [],
+            rows: [],
+            loading: true,
+            error: '',
+            expanded: {},        // dir path -> bool (default expanded)
+            toast: null,
+            toastTimer: null,
+
+            // Deliberately NOT named `init`: Alpine auto-calls a method named
+            // `init` on the x-data object; an `x-init` calling `init` too
+            // would run it twice and load the trash list twice. (See the same
+            // note in files.html.)
+            start() {
+                this.load();
+            },
+
+            // ----- helpers -----
+            async api(url, options) {
+                var opts = options || {};
+                opts.headers = Object.assign({ Accept: 'application/json' }, opts.headers || {});
+                var res = await fetch(url, opts);
+                var text = await res.text();
+                var data = null;
+                try { data = text ? JSON.parse(text) : null; } catch (e) { /* HTML */ }
+                if (!res.ok) {
+                    throw new Error((data && (data.message || data.error)) || ('HTTP ' + res.status));
+                }
+                if (data === null && res.ok) {
+                    throw new Error('session expired — please sign in and reload');
+                }
+                return data;
+            },
+
+            fmtDate(iso) {
+                if (!iso) return '—';
+                var d = new Date(iso);
+                if (isNaN(d.getTime())) return iso;
+                return d.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+            },
+
+            showToast(msg, isError) {
+                var self = this;
+                this.toast = { msg: msg, error: !!isError };
+                if (this.toastTimer) clearTimeout(this.toastTimer);
+                this.toastTimer = setTimeout(function () { self.toast = null; }, 3500);
+            },
+
+            // ----- data loading -----
+            async load() {
+                this.loading = true;
+                this.error = '';
+                try {
+                    var data = await this.api('/files/trash');
+                    this.entries = data.entries || [];
+                    var self = this;
+                    // Expand every grouping folder on first load.
+                    this.entries.forEach(function (e) {
+                        var idx = e.parent.lastIndexOf('/');
+                        while (idx !== -1) {
+                            var path = e.parent.slice(0, idx);
+                            if (!(path in self.expanded)) self.expanded[path] = true;
+                            idx = path.lastIndexOf('/');
+                        }
+                    });
+                    this.rebuild();
+                } catch (err) {
+                    this.error = err.message || 'could not load the trashbin';
+                } finally {
+                    this.loading = false;
+                }
+            },
+
+            // Build the display tree: grouping folders come from each entry's
+            // parent path (structure only); entries are leaves with actions.
+            rebuild() {
+                var self = this;
+                var dirs = {};
+                var rootChildren = [];
+
+                function ensureDir(path) {
+                    if (dirs[path]) return dirs[path];
+                    var idx = path.lastIndexOf('/');
+                    var parentPath = idx === -1 ? '' : path.slice(0, idx);
+                    var node = {
+                        kind: 'dir', name: path.slice(idx + 1), path: path,
+                        children: [], expanded: self.expanded[path] !== false,
+                    };
+                    dirs[path] = node;
+                    if (parentPath) ensureDir(parentPath).children.push(node);
+                    else rootChildren.push(node);
+                    return node;
+                }
+
+                this.entries.forEach(function (e) {
+                    var leaf = { kind: 'entry', name: e.name, entry: e };
+                    if (e.parent) ensureDir(e.parent).children.push(leaf);
+                    else rootChildren.push(leaf);
+                });
+
+                function sortNodes(a, b) {
+                    if (a.kind !== b.kind) return a.kind === 'dir' ? -1 : 1;
+                    return a.name.localeCompare(b.name);
+                }
+
+                var out = [];
+                function flatten(nodes, depth) {
+                    nodes.sort(sortNodes);
+                    nodes.forEach(function (n) {
+                        n.depth = depth;
+                        out.push(n);
+                        if (n.kind === 'dir' && n.expanded) flatten(n.children, depth + 1);
+                    });
+                }
+                flatten(rootChildren, 0);
+                this.rows = out;
+            },
+
+            countEntries(dirNode) {
+                var n = 0;
+                (function walk(node) {
+                    node.children.forEach(function (child) {
+                        if (child.kind === 'entry') n++;
+                        else walk(child);
+                    });
+                })(dirNode);
+                return n;
+            },
+
+            toggleDir(path) {
+                this.expanded[path] = this.expanded[path] === false;
+                this.rebuild();
+            },
+
+            // ----- actions -----
+            async restoreEntry(entry) {
+                var self = this;
+                try {
+                    await this.api('/files/trash/restore', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                        body: 'id=' + entry.id,
+                    });
+                    this.showToast('Restored "' + entry.name + '" to ' + entry.original_path);
+                    await this.load();
+                } catch (err) {
+                    self.showToast(err.message, true);
+                }
+            },
+
+            async purgeEntry(entry) {
+                if (!window.confirm('Permanently delete "' + entry.name + '"?\nThis frees its space and cannot be undone.')) return;
+                var self = this;
+                try {
+                    await this.api('/files/trash/purge', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                        body: 'id=' + entry.id,
+                    });
+                    this.showToast('Permanently deleted "' + entry.name + '"');
+                    await this.load();
+                } catch (err) {
+                    self.showToast(err.message, true);
+                }
+            },
+
+            async emptyTrash() {
+                if (!window.confirm('Empty the trashbin?\nAll ' + this.entries.length + ' entries are permanently deleted.')) return;
+                var self = this;
+                try {
+                    await this.api('/files/trash/empty', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                        body: '',
+                    });
+                    this.showToast('Trashbin emptied');
+                    await this.load();
+                } catch (err) {
+                    self.showToast(err.message, true);
+                }
+            },
+        };
+    };
+</script>
+{% endblock %}

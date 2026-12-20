@@ -19,7 +19,8 @@ At startup, the connection pool (`SqlitePoolOptions`) executes the following pra
 ## 2. Core Tables
 
 ### `users`
-Tracks user accounts, Reverse-Proxy/Authelia identity mapping, lifecycle states, and storage quotas.
+Tracks user accounts, Reverse-Proxy/Authelia identity mapping, local login
+passwords (Authelia-less fallback auth), lifecycle states, and storage quotas.
 
 ```sql
 CREATE TABLE users (
@@ -28,15 +29,35 @@ CREATE TABLE users (
     email TEXT NOT NULL UNIQUE,              -- Maps to Authelia 'Remote-Email'
     display_name TEXT NOT NULL,
     role TEXT NOT NULL DEFAULT 'user',       -- 'admin' | 'user'
-    status TEXT NOT NULL DEFAULT 'active',   -- 'onboarding' | 'active' | 'suspended' | 'offboarding' | 'archived'
+    status TEXT NOT NULL DEFAULT 'active',   -- 'active' | 'suspended' | 'offboarded' ('onboarding'/'archived' reserved)
     quota_bytes INTEGER NOT NULL,            -- Storage limit in bytes (-1 for unlimited)
     used_bytes INTEGER NOT NULL DEFAULT 0,   -- Cached usage updated on WebDAV writes & Rsync reconciliation
+    password_hash TEXT,                      -- Argon2id hash for local login; NULL = no local password (migration 0003)
+    password_updated_at TEXT,                -- ISO-8601 UTC of the last local password change (migration 0003)
     created_at TEXT NOT NULL,                -- ISO-8601 UTC
     updated_at TEXT NOT NULL,                -- ISO-8601 UTC
     offboarded_at TEXT                       -- Timestamp when off-boarding was initiated
 );
 
 CREATE INDEX idx_users_status ON users(status);
+```
+
+Local-login semantics (migration `0003_user_password.sql`): a user with
+`password_hash IS NULL` cannot log in with a password locally and relies on
+reverse-proxy headers or app-password Basic auth. While *no* user has a hash,
+the first successful `/login` creates/claims an admin account (bootstrap).
+Password sets/resets are recorded in `lifecycle_audit_log` as `SET_PASSWORD`.
+
+### `session_revocations`
+Per-user "log out everywhere" watermark backing the stateless session cookie
+(migration 0003). Any session token issued at or before `revoked_epoch` is
+rejected, so logout and admin password resets take effect immediately.
+
+```sql
+CREATE TABLE session_revocations (
+    user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    revoked_epoch INTEGER NOT NULL           -- Unix epoch seconds; MAX() is kept on re-revoke
+);
 ```
 
 ### `app_passwords`
@@ -48,12 +69,21 @@ CREATE TABLE app_passwords (
     user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     device_name TEXT NOT NULL,               -- e.g., "Nextcloud Desktop (Work Laptop)"
     token_hash TEXT NOT NULL,                -- Argon2id hash of the generated app password
+    lookup_hash TEXT,                        -- HMAC-SHA256(session secret, plaintext), hex (migration 0004)
     last_used_at TEXT,                       -- Updated periodically on WebDAV activity
     created_at TEXT NOT NULL
 );
 
 CREATE INDEX idx_app_passwords_user_id ON app_passwords(user_id);
+CREATE INDEX idx_app_passwords_lookup ON app_passwords(user_id, lookup_hash);
 ```
+
+The `lookup_hash` column (migration `0004_optimizations.sql`) makes Basic-auth
+verification a single-row Argon2 check (`WHERE lookup_hash = ?`) instead of a
+linear scan of every device hash for the user. It is derived from the session
+secret (`<data>/db/session_secret`), so it is never the plaintext and never the
+Argon2 hash itself. Rows created before migration 0004 keep `NULL` and fall
+back to the linear scan (see `src/auth/app_passwords.rs::verify_basic_auth`).
 
 ### `login_flow_sessions`
 Ephemeral state table supporting Nextcloud's two-step **Login Flow v2** polling handshake (`/index.php/login/v2` -> browser Authelia auth -> `/index.php/login/v2/poll`). Expired rows are pruned automatically.
@@ -62,12 +92,15 @@ Ephemeral state table supporting Nextcloud's two-step **Login Flow v2** polling 
 CREATE TABLE login_flow_sessions (
     poll_token TEXT PRIMARY KEY,             -- Secret token held by the Nextcloud client
     login_token TEXT NOT NULL UNIQUE,        -- Token embedded in the browser login URL
-    user_id TEXT REFERENCES users(id) ON DELETE CASCADE, -- Populated once user authenticates via Authelia
+    user_id TEXT REFERENCES users(id) ON DELETE CASCADE, -- Populated once the user is authenticated (Authelia headers or local login session)
     device_name TEXT NOT NULL,
     generated_app_password TEXT,             -- Temporarily stored plaintext until polled once, then row is deleted
     expires_at TEXT NOT NULL,                -- Short TTL (e.g., 15 minutes from creation)
     created_at TEXT NOT NULL
 );
+
+-- Migration 0004: pruning scans expires_at on every POST /index.php/login/v2.
+CREATE INDEX idx_login_flow_expires ON login_flow_sessions(expires_at);
 ```
 
 ### `ssh_keys`
@@ -123,7 +156,38 @@ CREATE TABLE public_shares (
 );
 
 CREATE INDEX idx_public_shares_user_id ON public_shares(user_id);
+-- Migration 0004: share counts are looked up by file_id.
+CREATE INDEX idx_public_shares_file_id ON public_shares(file_id);
 ```
+
+### `trashbin`
+Soft-deleted files and directories (migration `0002_trashbin.sql`). A DELETE on
+the files tree moves the entry here instead of erasing it; Nextcloud semantics
+apply — trashbin bytes count toward the user quota until purged, and
+`expires_at` drives lazy retention purging (throttled to ~1 h inside the
+opportunistic purge on delete; explicit trashbin views always purge).
+
+```sql
+CREATE TABLE trashbin (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    original_path TEXT NOT NULL,             -- User-relative path to restore to
+    storage_path TEXT NOT NULL,              -- Where the bytes live now (see below)
+    is_dir INTEGER NOT NULL DEFAULT 0,
+    size_bytes INTEGER NOT NULL,
+    deleted_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL
+);
+
+CREATE INDEX idx_trashbin_user_expires ON trashbin(user_id, expires_at);
+```
+
+`storage_path` is `<data>/users/<username>/trashbin/.trash-<nanos>` — a unique
+staging name that becomes the permanent storage path. The move is rename-first,
+insert-second: the entry lands under a fresh unique name *before* the row is
+written, so a crash between the two steps can only orphan a file (swept by
+later purges), never an orphan row pointing at missing bytes. Restore renames
+back to `original_path`; purge deletes the stored bytes and the row together.
 
 ---
 
@@ -153,18 +217,29 @@ CREATE TABLE lifecycle_audit_log (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     actor_username TEXT NOT NULL,            -- Admin username (or 'system' for auto-onboarding)
     target_username TEXT NOT NULL,
-    action TEXT NOT NULL,                    -- 'ONBOARD' | 'QUOTA_UPDATE' | 'DATA_REINDEX' | 'SUSPEND' | 'OFFBOARD_ARCHIVE' | 'PURGE'
-    details_json TEXT NOT NULL,              -- Structured JSON payload (e.g., old_quota vs new_quota, archive checksum)
+    action TEXT NOT NULL,                    -- 'ONBOARD' | 'SET_PASSWORD' | 'USER_EDIT'
+    details_json TEXT NOT NULL,              -- Structured JSON payload; 'USER_EDIT' carries an
+                                             -- old→new diff of the changed fields only
     created_at TEXT NOT NULL
 );
 
 CREATE INDEX idx_audit_target ON lifecycle_audit_log(target_username);
 ```
 
+Actions written by the running server today:
+
+- `ONBOARD` — user provisioned (actor `system`).
+- `SET_PASSWORD` — local-login password set or reset (admin console or the
+  user's own Settings page).
+- `USER_EDIT` — profile/role/status/quota edit from the Admin Console's edit
+  page (`/admin/edit`) or the Settings self-profile form; `details_json`
+  contains e.g. `{"role": {"from": "admin", "to": "user"}}` per changed field.
+
 ---
 
 ## 4. State Transitions & Cascading Rules
-1. **Active -> Offboarding:** Setting `users.status = 'offboarding'` immediately invalidates WebDAV and SSH access in middleware; the admin UI prompts to either keep data read-only or run the Zstd archiver.
-2. **Offboarding -> Archived:** Once `/data/archives/<username>_<ts>.tar.zst` is written and its `sha256_checksum` is recorded in `user_archives`, live files are removed, `files_metadata` rows for that user are cleared, and `users.status` becomes `'archived'`.
-3. **Final Purge:** Deleting the `users` row cascades automatically (`ON DELETE CASCADE`) to `app_passwords`, `ssh_keys`, `files_metadata`, `public_shares`, and `user_archives`, while leaving `lifecycle_audit_log` intact for compliance history.
+1. **Active -> Offboarded:** `POST /admin/offboard` tar+zstd-archives the user's files tree into `/data/archives/<username>-<ts>.tar.zstd`, records it in `user_archives` (the SHA-256 is computed while the archive is written — no read-back of the finished file), and sets `users.status = 'offboarded'` with `offboarded_at`. Non-`active` users are rejected by every auth channel (UI, WebDAV/OCS, rsync) immediately.
+2. **Offboarded -> Active:** `POST /admin/onboard` re-enables the account (`status = 'active'`, `offboarded_at = NULL`). The edit page (`/admin/edit`) lets admins adjust profile/role/quota for offboarded accounts but keeps their lifecycle status; the suspend toggle (`active <-> suspended`) applies to non-offboarded accounts and revokes the user's sessions on suspend.
+3. **Delete -> Trashbin -> Purge:** deleting a file or directory moves it into the user's `trashbin` table (bytes stay under `<data>/users/<username>/trashbin/.trash-<nanos>` and still count against quota) until retention purges it or the user empties the trash from the Web UI. Expired entries are purged lazily — throttled to roughly hourly inside the delete path, unconditionally whenever the trashbin itself is viewed, emptied, or purged.
+4. **Final Purge:** Deleting the `users` row cascades automatically (`ON DELETE CASCADE`) to `app_passwords`, `ssh_keys`, `files_metadata`, `public_shares`, `trashbin`, `user_archives`, and `session_revocations`, while leaving `lifecycle_audit_log` intact for compliance history.
 

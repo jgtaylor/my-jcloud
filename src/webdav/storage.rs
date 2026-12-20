@@ -28,18 +28,38 @@ pub fn percent_decode(s: &str) -> String {
     while i < bytes.len() {
         if bytes[i] == b'%' && i + 2 < bytes.len() {
             let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).ok();
-            if let Some(h) = hex {
-                if let Ok(v) = u8::from_str_radix(h, 16) {
+            if let Some(h) = hex
+                && let Ok(v) = u8::from_str_radix(h, 16) {
                     out.push(v);
                     i += 3;
                     continue;
                 }
-            }
         }
         out.push(bytes[i]);
         i += 1;
     }
     String::from_utf8(out).unwrap_or_else(|_| s.to_string())
+}
+
+/// Process-wide cache of canonicalized tree roots. `resolve_within` used to
+/// canonicalize the (constant) user root on every request in addition to the
+/// candidate path; the canonical form of a root never changes for a running
+/// process, so one canonicalization per root is enough.
+fn canonical_root(root: &Path) -> PathBuf {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, PathBuf>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock()
+        && let Some(cached) = guard.get(root)
+    {
+        return cached.clone();
+    }
+    let canonical = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    if let Ok(mut guard) = cache.lock() {
+        guard.insert(root.to_path_buf(), canonical.clone());
+    }
+    canonical
 }
 
 /// Resolve a user-relative path to an absolute path inside the given tree
@@ -54,7 +74,7 @@ pub fn resolve_within(root: &Path, rel_path: &str) -> Result<PathBuf, AppError> 
     let canonical = candidate
         .canonicalize()
         .unwrap_or_else(|_| candidate.clone());
-    let root_canonical = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let root_canonical = canonical_root(root);
     if !canonical.starts_with(&root_canonical) {
         return Err(AppError::NotFound(format!(
             "path '{}' escapes the user jail",
@@ -207,21 +227,17 @@ async fn refresh_dir_etag(
     }
 }
 
-/// Propagate an ETag change upward from `rel` (a user-relative path whose
-/// children just changed): recompute each ancestor directory's ETag from its
-/// indexed children rows and stop at the first level that did not change.
-/// Replaces the old recursive `sync_entry` on every parent, which re-walked
-/// each ancestor's whole subtree from disk.
-pub async fn propagate_etags(
+/// Refresh `dir_rel`'s ETag from its indexed children and, while it keeps
+/// changing, propagate upward until an ancestor settles. Exposed for callers
+/// that sync many entries in a batch and propagate once per touched
+/// directory instead of once per entry.
+pub async fn propagate_dir_etags(
     pool: &SqlitePool,
     user_id: &str,
     root: &Path,
-    rel: &str,
+    dir_rel: &str,
 ) -> Result<(), AppError> {
-    let mut current = Path::new(rel)
-        .parent()
-        .map(|p| p.to_string_lossy().to_string())
-        .unwrap_or_default();
+    let mut current = dir_rel.to_string();
     while !current.is_empty() {
         let changed = refresh_dir_etag(pool, user_id, root, &current).await?;
         if !changed {
@@ -235,8 +251,29 @@ pub async fn propagate_etags(
     Ok(())
 }
 
-/// Upsert one `files_metadata` row and propagate its ETag change upward.
-pub async fn sync_entry(
+/// Propagate an ETag change upward from `rel` (a user-relative path whose
+/// children just changed): recompute each ancestor directory's ETag from its
+/// indexed children rows and stop at the first level that did not change.
+/// Replaces the old recursive `sync_entry` on every parent, which re-walked
+/// each ancestor's whole subtree from disk.
+pub async fn propagate_etags(
+    pool: &SqlitePool,
+    user_id: &str,
+    root: &Path,
+    rel: &str,
+) -> Result<(), AppError> {
+    let start = Path::new(rel)
+        .parent()
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_default();
+    propagate_dir_etags(pool, user_id, root, &start).await
+}
+
+/// Upsert one `files_metadata` row — no ETag propagation. Callers syncing
+/// many entries in a batch propagate once per touched directory afterwards
+/// (`propagate_dir_etags`), which converges to the same ETags as the
+/// per-entry walk at a fraction of the cost.
+pub async fn sync_entry_row(
     pool: &SqlitePool,
     user_id: &str,
     root: &Path,
@@ -287,25 +324,45 @@ pub async fn sync_entry(
     .execute(pool)
     .await?;
 
-    // Propagate ETag changes upward to ancestor directory rows, reading the
-    // (already-updated) children from the index instead of re-walking disk.
-    propagate_etags(pool, user_id, root, &rel_path).await?;
-
     Ok(())
 }
 
-/// Recursively index an entire directory tree beneath `root`.
+/// Upsert one `files_metadata` row and propagate its ETag change upward.
+pub async fn sync_entry(
+    pool: &SqlitePool,
+    user_id: &str,
+    root: &Path,
+    abs_path: &Path,
+) -> Result<(), AppError> {
+    sync_entry_row(pool, user_id, root, abs_path).await?;
+    let rel_path = abs_path
+        .strip_prefix(root)
+        .unwrap_or(abs_path)
+        .to_string_lossy()
+        .to_string();
+    propagate_etags(pool, user_id, root, &rel_path).await?;
+    Ok(())
+}
+
+/// Recursively index the subtree beneath `sub`, computing user-relative
+/// paths against `root` (`sub` is normally `root` itself or a descendant).
 ///
-/// Every entry under `root` is upserted into `files_metadata`; the root
-/// itself has no row (`sync_entry` skips the empty relative path). Directory
-/// ETags are recomputed bottom-up afterwards — one indexed query per
-/// directory — so a full re-index costs O(entries) rather than the old
-/// O(entries × depth × subtree) of per-entry propagation.
-pub async fn sync_tree(pool: &SqlitePool, user_id: &str, root: &Path) -> Result<(), AppError> {
-    if !root.exists() {
+/// Every entry under `sub` is upserted into `files_metadata`; directory ETags
+/// are recomputed bottom-up afterwards — one indexed query per directory — so
+/// a re-index costs O(subtree entries) rather than the old
+/// O(entries × depth × subtree) of per-entry propagation. Ancestors of `sub`
+/// are *not* touched; callers propagate them separately when the subtree's
+/// membership changed (MOVE/COPY/restore).
+pub async fn sync_subtree(
+    pool: &SqlitePool,
+    user_id: &str,
+    root: &Path,
+    sub: &Path,
+) -> Result<(), AppError> {
+    if !sub.exists() {
         return Ok(());
     }
-    let mut stack = vec![root.to_path_buf()];
+    let mut stack = vec![sub.to_path_buf()];
     let mut dir_rels: Vec<String> = Vec::new();
     while let Some(dir) = stack.pop() {
         let mut entries: Vec<PathBuf> = std::fs::read_dir(&dir)?
@@ -378,6 +435,17 @@ pub async fn sync_tree(pool: &SqlitePool, user_id: &str, root: &Path) -> Result<
     Ok(())
 }
 
+/// Recursively index an entire directory tree beneath `root`.
+///
+/// Every entry under `root` is upserted into `files_metadata`; the root
+/// itself has no row (`sync_entry` skips the empty relative path). Directory
+/// ETags are recomputed bottom-up afterwards — one indexed query per
+/// directory — so a full re-index costs O(entries) rather than the old
+/// O(entries × depth × subtree) of per-entry propagation.
+pub async fn sync_tree(pool: &SqlitePool, user_id: &str, root: &Path) -> Result<(), AppError> {
+    sync_subtree(pool, user_id, root, root).await
+}
+
 /// Remove the `files_metadata` rows for one entry (recursive for dirs).
 pub async fn remove_metadata(
     pool: &SqlitePool,
@@ -423,6 +491,137 @@ pub async fn subtree_used_bytes(
     Ok(total)
 }
 
+/// A public share captured before an index rebuild that removes its
+/// `files_metadata` row (re-index, rename, move): the share's identity
+/// (token, password hash, expiry, counters) plus the item path it points
+/// at, so it can be re-inserted against the item's new row afterwards.
+///
+/// `public_shares.file_id` is `ON DELETE CASCADE`, and every rebuild path
+/// deletes rows before re-syncing — without a snapshot the shares die with
+/// the old rows even though the files themselves survive.
+pub struct ShareSnapshot {
+    pub id: String,
+    pub token: String,
+    pub rel_path: String,
+    pub password_hash: Option<String>,
+    pub expires_at: Option<String>,
+    pub download_count: i64,
+    pub created_at: String,
+}
+
+/// Snapshot the public shares pointing at one entry or inside `prefix`
+/// (empty prefix = every share the user owns), before a
+/// `remove_metadata` + re-sync cycle would cascade-delete them.
+pub async fn snapshot_shares(
+    pool: &SqlitePool,
+    user_id: &str,
+    prefix: &str,
+) -> Result<Vec<ShareSnapshot>, AppError> {
+    type Row = (String, String, String, Option<String>, Option<String>, i64, String);
+    let rows: Vec<Row> = if prefix.is_empty() {
+        sqlx::query_as::<_, Row>(
+            "SELECT ps.id, ps.token, fm.rel_path, ps.password_hash, ps.expires_at, \
+             ps.download_count, ps.created_at \
+             FROM public_shares ps \
+             JOIN files_metadata fm ON fm.file_id = ps.file_id \
+             WHERE ps.user_id = ?",
+        )
+        .bind(user_id)
+        .fetch_all(pool)
+        .await?
+    } else {
+        sqlx::query_as::<_, Row>(
+            "SELECT ps.id, ps.token, fm.rel_path, ps.password_hash, ps.expires_at, \
+             ps.download_count, ps.created_at \
+             FROM public_shares ps \
+             JOIN files_metadata fm ON fm.file_id = ps.file_id \
+             WHERE ps.user_id = ? AND (fm.rel_path = ? OR fm.rel_path LIKE ?)",
+        )
+        .bind(user_id)
+        .bind(prefix)
+        .bind(format!("{prefix}/%"))
+        .fetch_all(pool)
+        .await?
+    };
+    Ok(rows
+        .into_iter()
+        .map(
+            |(id, token, rel_path, password_hash, expires_at, download_count, created_at)| {
+                ShareSnapshot {
+                    id,
+                    token,
+                    rel_path,
+                    password_hash,
+                    expires_at,
+                    download_count,
+                    created_at,
+                }
+            },
+        )
+        .collect())
+}
+
+/// Re-insert snapshotted shares after an index rebuild has recreated the
+/// `files_metadata` rows, mapping each item's old path to its new path:
+/// an exact match (`rel_path == from`) becomes `to`, and descendants of
+/// `from` get their prefix swapped to `to`. Shares whose item no longer
+/// exists are dropped (the file is genuinely gone), and token collisions
+/// (a row already back under another file) are skipped.
+pub async fn restore_shares(
+    pool: &SqlitePool,
+    user_id: &str,
+    snapshots: &[ShareSnapshot],
+    from: &str,
+    to: &str,
+) -> Result<usize, AppError> {
+    let mut restored = 0usize;
+    for snap in snapshots {
+        let new_rel = if from.is_empty() {
+            // Full re-index: paths are unchanged.
+            snap.rel_path.clone()
+        } else if snap.rel_path == from {
+            to.to_string()
+        } else if let Some(rest) = snap.rel_path.strip_prefix(&format!("{from}/")) {
+            if to.is_empty() {
+                rest.to_string()
+            } else {
+                format!("{to}/{rest}")
+            }
+        } else {
+            continue;
+        };
+        let file_id: Option<i64> = sqlx::query_scalar(
+            "SELECT file_id FROM files_metadata WHERE user_id = ? AND rel_path = ?",
+        )
+        .bind(user_id)
+        .bind(&new_rel)
+        .fetch_optional(pool)
+        .await?;
+        let Some(file_id) = file_id else {
+            // The item did not survive the rebuild — its share is gone.
+            continue;
+        };
+        let inserted = sqlx::query(
+            "INSERT INTO public_shares (id, token, user_id, file_id, password_hash, \
+             expires_at, download_count, created_at) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?) \
+             ON CONFLICT(token) DO NOTHING",
+        )
+        .bind(&snap.id)
+        .bind(&snap.token)
+        .bind(user_id)
+        .bind(file_id)
+        .bind(&snap.password_hash)
+        .bind(&snap.expires_at)
+        .bind(snap.download_count)
+        .bind(&snap.created_at)
+        .execute(pool)
+        .await?;
+        restored += inserted.rows_affected() as usize;
+    }
+    Ok(restored)
+}
+
 /// Apply a signed quota delta to `users.used_bytes` in place (O(1); clamped
 /// at 0). Hot write paths use this instead of a full recompute.
 pub async fn adjust_used_bytes(
@@ -437,7 +636,7 @@ pub async fn adjust_used_bytes(
         "UPDATE users SET used_bytes = MAX(0, used_bytes + ?), updated_at = ? WHERE id = ?",
     )
     .bind(delta)
-    .bind(&now_utc())
+    .bind(now_utc())
     .bind(user_id)
     .execute(pool)
     .await?;
@@ -466,11 +665,142 @@ pub async fn recompute_used_bytes(
         .await?;
     sqlx::query("UPDATE users SET used_bytes = ?, updated_at = ? WHERE id = ?")
         .bind(total + trash)
-        .bind(&now_utc())
+        .bind(now_utc())
         .bind(user_id)
         .execute(pool)
         .await?;
     Ok(())
+}
+
+/// Staging files older than this are orphans and get removed.
+const STALE_PART_MAX_AGE: std::time::Duration = std::time::Duration::from_secs(6 * 3600);
+
+/// Delete orphaned upload staging files (and the hidden directories they
+/// lived in) for every user, then drop their index rows and recompute
+/// `used_bytes`.
+///
+/// `POST /files/upload` stages each incoming file as `<name>.<nanos>.part`
+/// beside its destination — the first path segment becomes a hidden
+/// directory (e.g. `.2025/`) — and renames the temps into place only after
+/// the whole request commits. The handler deletes its staging files when the
+/// request fails, but a server that dies mid-upload leaves them behind, and
+/// an admin re-index in between would index them as real files. This sweep
+/// (run at startup and every 6 hours, see `main`) removes every staging file
+/// older than `STALE_PART_MAX_AGE`, plus hidden directories that are empty
+/// and older than the cutoff (leftovers of aborted uploads). Their index
+/// rows go with them — the tree UI lists from the index, so phantom rows
+/// would otherwise linger — and `used_bytes` is recomputed per user.
+///
+/// Returns the number of removed paths (staging files and emptied
+/// directories) across all users.
+pub async fn sweep_stale_parts(
+    pool: &SqlitePool,
+    config: &AppConfig,
+) -> Result<usize, AppError> {
+    let cutoff = std::time::SystemTime::now()
+        .checked_sub(STALE_PART_MAX_AGE)
+        .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+    let rows = sqlx::query_as::<_, (String, String)>("SELECT id, username FROM users")
+        .fetch_all(pool)
+        .await?;
+    let mut removed_total = 0usize;
+    for (user_id, username) in rows {
+        let root = user_root(config, &username);
+        if !root.is_dir() {
+            continue;
+        }
+        let mut removed_rels: Vec<String> = Vec::new();
+        sweep_dir(&root, &root, &cutoff, &mut removed_rels);
+        if !removed_rels.is_empty() {
+            removed_total += removed_rels.len();
+            // The index rows for the deleted staging files go with them, so
+            // a re-index can no longer resurrect them and the quota follows.
+            let mut tx = pool.begin().await?;
+            for rel in &removed_rels {
+                sqlx::query("DELETE FROM files_metadata WHERE user_id = ? AND rel_path = ?")
+                    .bind(&user_id)
+                    .bind(rel)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            tx.commit().await?;
+            recompute_used_bytes(pool, &user_id).await?;
+        }
+    }
+    Ok(removed_total)
+}
+
+/// One directory of the sweep walk. Returns `true` when the directory itself
+/// was removed (so its parent may now be empty).
+fn sweep_dir(
+    dir: &Path,
+    root: &Path,
+    cutoff: &std::time::SystemTime,
+    removed_rels: &mut Vec<String>,
+) -> bool {
+    // Read the directory's own mtime before its children are deleted:
+    // deleting a child updates the parent's mtime.
+    let dir_mtime = std::fs::metadata(dir).ok().and_then(|m| m.modified().ok());
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(_) => return false,
+    };
+    let mut touched = false;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().to_string();
+        let Ok(md) = entry.metadata() else {
+            continue;
+        };
+        if md.is_dir() {
+            if sweep_dir(&path, root, cutoff, removed_rels) {
+                // A child went away: this directory may now be empty.
+                touched = true;
+            }
+        } else if md.is_file()
+            && name.ends_with(".part")
+            && staged_nanos_suffix(&name)
+            && md.modified().ok().is_some_and(|m| m < *cutoff)
+            && std::fs::remove_file(&path).is_ok()
+        {
+            touched = true;
+            if let Ok(rel) = path.strip_prefix(root) {
+                removed_rels.push(rel.to_string_lossy().to_string());
+            }
+        }
+    }
+    // A directory is removed when it is hidden and was already older than
+    // the cutoff (an aborted upload's leftover) or this sweep just removed
+    // something from it — and it is now empty.
+    let hidden = dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.starts_with('.'));
+    if touched || (hidden && dir_mtime.is_some_and(|m| m < *cutoff)) {
+        let empty = std::fs::read_dir(dir)
+            .map(|mut it| it.next().is_none())
+            .unwrap_or(false);
+        if empty && std::fs::remove_dir(dir).is_ok() {
+            // The directory's index row goes with it: the tree UI lists from
+            // the index, so a phantom row would linger until the next re-index.
+            if let Ok(rel) = dir.strip_prefix(root)
+                && !rel.as_os_str().is_empty()
+            {
+                removed_rels.push(rel.to_string_lossy().to_string());
+            }
+            return true;
+        }
+    }
+    false
+}
+
+/// True when `<name>` ends in `.<digits>.part` — the staging-file shape the
+/// upload handler writes (`{file_name}.{nanos}.part`). Requiring the numeric
+/// suffix spares genuine user files that merely end in `.part`.
+fn staged_nanos_suffix(name: &str) -> bool {
+    name.strip_suffix(".part")
+        .and_then(|stem| stem.rsplit_once('.')?.1.parse::<u64>().ok())
+        .is_some()
 }
 
 /// Outcome of parsing a `Range` header against a resource of `total` bytes.

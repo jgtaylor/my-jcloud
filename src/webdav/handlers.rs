@@ -169,6 +169,14 @@ async fn run(
     let abs = storage::resolve_within(&root, &rel)?;
 
     let method = req.method().as_str();
+    tracing::debug!(
+        method,
+        user = %user.username,
+        tree = match tree { DavTree::Files => "files", DavTree::Staging => "staging" },
+        rel = %rel,
+        abs = %abs.display(),
+        "webdav dispatch"
+    );
     match method {
         "PROPFIND" => {
             let depth = headers
@@ -176,7 +184,7 @@ async fn run(
                 .and_then(|v| v.to_str().ok())
                 .unwrap_or("infinity")
                 .to_string();
-            propfind(pool, &user, username, &root, &abs, &rel, &depth, tree).await
+            propfind(pool, &user, username, &root, &abs, &depth, tree).await
         }
         "GET" => serve(&headers, &abs, false).await,
         "HEAD" => serve(&headers, &abs, true).await,
@@ -209,7 +217,7 @@ fn options() -> HttpResponse {
         .finish()
 }
 
-async fn serve(
+pub(crate) async fn serve(
     headers: &HeaderMap,
     abs: &Path,
     head_only: bool,
@@ -217,6 +225,17 @@ async fn serve(
     let meta = std::fs::metadata(abs)
         .map_err(|_| AppError::NotFound(abs.display().to_string()))?;
     if meta.is_dir() {
+        // HEAD on a collection answers 200 with no body — the Nextcloud
+        // desktop client's connection check HEADs the user root and reads
+        // 404 as "root missing", then fails on the follow-up MKCOL. Real
+        // Nextcloud returns 200 here; GET on a collection stays 404.
+        if head_only {
+            let mut response = HttpResponse::Ok();
+            response
+                .insert_header(("Content-Length", 0))
+                .insert_header(("Accept-Ranges", "bytes"));
+            return Ok(response.finish());
+        }
         return Err(AppError::NotFound(format!(
             "{} is a directory (use PROPFIND)",
             abs.display()
@@ -227,13 +246,12 @@ async fn serve(
 
     // Conditional GET/HEAD: an `If-None-Match` that matches the current ETag
     // answers 304 Not Modified with no body.
-    if let Some(inm) = headers.get("If-None-Match").and_then(|v| v.to_str().ok()) {
-        if etag_list_matches(inm, &etag) {
+    if let Some(inm) = headers.get("If-None-Match").and_then(|v| v.to_str().ok())
+        && etag_list_matches(inm, &etag) {
             let mut response = HttpResponse::NotModified();
             response.insert_header(("ETag", etag));
             return Ok(response.finish());
         }
-    }
 
     let content_type = storage::mime_for(abs);
     let last_modified = storage::http_date(&meta);
@@ -252,8 +270,8 @@ async fn serve(
     // Byte-range support (D7): interrupted downloads can resume instead of
     // restarting from scratch (rclone and similar tools rely on this).
     // Only single ranges are served; unsatisfiable ranges answer 416.
-    if let Some(range_value) = headers.get("Range").and_then(|v| v.to_str().ok()) {
-        if let Some(plan) = storage::parse_range(range_value, total) {
+    if let Some(range_value) = headers.get("Range").and_then(|v| v.to_str().ok())
+        && let Some(plan) = storage::parse_range(range_value, total) {
             match plan {
                 storage::RangePlan::Unsatisfiable => {
                     let mut resp = response;
@@ -280,7 +298,6 @@ async fn serve(
                 }
             }
         }
-    }
 
     // Stream the file from disk; ReaderStream yields `Result<Bytes, io::Error>`.
     let file = tokio::fs::File::open(abs).await?;
@@ -297,7 +314,7 @@ fn xml_escape(s: &str) -> String {
 /// Compare a client-supplied entity-tag list against the current ETag,
 /// handling `*`, comma-separated lists, `W/` weak prefixes, and quotes.
 /// Our ETags are weak by construction, so the weak prefix is ignored.
-fn etag_list_matches(requested: &str, current: &str) -> bool {
+pub(crate) fn etag_list_matches(requested: &str, current: &str) -> bool {
     let current = current.trim_matches('"');
     requested.split(',').any(|token| {
         let token = token.trim();
@@ -392,8 +409,8 @@ fn preserve_times(src: &Path, dst: &Path) {
         times = times.set_accessed(t);
         changed = true;
     }
-    if changed {
-        let _ = std::fs::set_times(dst, times);
+    if changed && let Ok(file) = std::fs::File::open(dst) {
+        let _ = file.set_times(times);
     }
 }
 
@@ -420,6 +437,15 @@ fn parse_oc_mtime(headers: &HeaderMap) -> Result<Option<SystemTime>, AppError> {
 
 /// Build one `<d:response>` propstat block for an entry. `prefix` is the
 /// user's DAV base path (files or uploads tree) that hrefs are relative to.
+///
+/// `row` is the entry's pre-fetched `(file_id, etag)` index row, when the
+/// caller already has it (PROPFIND batches one `parent_path` query per
+/// listing and passes each child's row here). `None` means no
+/// `files_metadata` row was found (or the caller chose not to look: the
+/// staging tree skips DB lookups entirely). `skip_index` suppresses the
+/// on-demand index fallbacks in that case; directory ETags then come from a
+/// disk subtree walk instead of `children_digest`.
+#[allow(clippy::too_many_arguments)]
 async fn propstat(
     pool: &sqlx::SqlitePool,
     user: &UserRow,
@@ -427,6 +453,8 @@ async fn propstat(
     username: &str,
     prefix: &str,
     abs: &Path,
+    row: Option<(i64, String)>,
+    skip_index: bool,
 ) -> Result<String, AppError> {
     let rel = abs
         .strip_prefix(root)
@@ -454,22 +482,13 @@ async fn propstat(
     // existing directory is silently ignored.
     let perms = if is_dir { "RGDNVCK" } else { "RGDNVW" };
     let last_modified = storage::http_date(&meta);
-    // One indexed lookup for both the file id and the ETag: directory rows
-    // carry the propagated ETag, so listing a directory no longer re-walks
-    // every child subtree. Never-indexed entries fall back to a disk hash
-    // (files: one stat; directories: subtree walk, rare).
-    let row: Option<(i64, String)> = if rel.is_empty() {
-        None
-    } else {
-        sqlx::query_as("SELECT file_id, etag FROM files_metadata WHERE user_id = ? AND rel_path = ?")
-            .bind(&user.id)
-            .bind(&rel)
-            .fetch_optional(pool)
-            .await?
-    };
+    // Directory rows carry the propagated ETag, so listing a directory no
+    // longer re-walks every child subtree. Never-indexed entries fall back
+    // to a disk hash (files: one stat; directories: subtree walk, rare) —
+    // unless the caller opted out of index lookups (staging tree).
     let etag = match &row {
         Some((_, etag)) => etag.clone(),
-        None if is_dir => storage::children_digest(pool, &user.id, &rel).await?,
+        None if is_dir && !skip_index => storage::children_digest(pool, &user.id, &rel).await?,
         None => storage::etag_of(abs).await?,
     };
     let file_id: Option<i64> = row.map(|(id, _)| id);
@@ -514,7 +533,6 @@ async fn propfind(
     username: &str,
     root: &Path,
     abs: &Path,
-    rel: &str,
     depth: &str,
     tree: DavTree,
 ) -> Result<HttpResponse, AppError> {
@@ -531,7 +549,36 @@ async fn propfind(
     let mut xml = String::from(
         "<?xml version=\"1.0\" encoding=\"utf-8\" ?>\n<d:multistatus xmlns:d=\"DAV:\" xmlns:oc=\"http://owncloud.org/ns\">\n",
     );
-    xml.push_str(&propstat(pool, user, root, username, &dav_base, abs).await?);
+    // The PROPFIND target itself: one indexed lookup (files tree only).
+    let target_rel = abs
+        .strip_prefix(root)
+        .unwrap_or(abs)
+        .to_string_lossy()
+        .to_string();
+    let target_row = if tree == DavTree::Files && !target_rel.is_empty() {
+        sqlx::query_as::<_, (i64, String)>(
+            "SELECT file_id, etag FROM files_metadata WHERE user_id = ? AND rel_path = ?",
+        )
+        .bind(&user.id)
+        .bind(&target_rel)
+        .fetch_optional(pool)
+        .await?
+    } else {
+        None
+    };
+    xml.push_str(
+        &propstat(
+            pool,
+            user,
+            root,
+            username,
+            &dav_base,
+            abs,
+            target_row,
+            tree == DavTree::Staging,
+        )
+        .await?,
+    );
 
     if depth_level >= 1 {
         let meta = std::fs::metadata(abs).map_err(|e| fs_error(e, abs))?;
@@ -542,15 +589,54 @@ async fn propfind(
                 .map(|e| e.path())
                 .collect();
             children.sort();
+            // Batch one indexed query for the whole listing: the old
+            // per-child lookup made every directory PROPFIND cost one query
+            // per entry (and the UI polls these constantly).
+            let child_rows: std::collections::HashMap<String, (i64, String)> =
+                if tree == DavTree::Files {
+                    sqlx::query_as::<_, (String, i64, String)>(
+                        "SELECT rel_path, file_id, etag FROM files_metadata \
+                         WHERE user_id = ? AND parent_path = ?",
+                    )
+                    .bind(&user.id)
+                    .bind(&target_rel)
+                    .fetch_all(pool)
+                    .await?
+                    .into_iter()
+                    .map(|(rel, id, etag)| (rel, (id, etag)))
+                    .collect()
+                } else {
+                    std::collections::HashMap::new()
+                };
             for child in children {
-                xml.push_str(&propstat(pool, user, root, username, &dav_base, &child).await?);
+                let child_rel = child
+                    .strip_prefix(root)
+                    .unwrap_or(&child)
+                    .to_string_lossy()
+                    .to_string();
+                let row = if tree == DavTree::Files {
+                    child_rows.get(&child_rel).cloned()
+                } else {
+                    None
+                };
+                xml.push_str(
+                    &propstat(
+                        pool,
+                        user,
+                        root,
+                        username,
+                        &dav_base,
+                        &child,
+                        row,
+                        tree == DavTree::Staging,
+                    )
+                    .await?,
+                );
             }
         }
     }
     xml.push_str("</d:multistatus>");
 
-    // The files root itself has no files_metadata row; synthesize etag from disk.
-    let _ = rel;
     // The desktop client parses PROPFIND responses only on HTTP 207
     // (LsColJob/RequestEtagJob); any other status fails discovery outright.
     let mut response = HttpResponse::Ok();
@@ -599,18 +685,15 @@ async fn put(
     // Chunked uploads carry the full file size in `OC-Total-Length`; reject
     // up front when the whole upload cannot fit in the remaining quota. Real
     // Nextcloud answers 507 Insufficient Storage for this (QuotaPlugin).
-    if user.quota_bytes >= 0 {
-        if let Some(raw) = headers.get("OC-Total-Length").and_then(|v| v.to_str().ok()) {
-            if let Ok(total) = raw.trim().parse::<i64>() {
-                if user.used_bytes + total > user.quota_bytes {
+    if user.quota_bytes >= 0
+        && let Some(raw) = headers.get("OC-Total-Length").and_then(|v| v.to_str().ok())
+            && let Ok(total) = raw.trim().parse::<i64>()
+                && user.used_bytes + total > user.quota_bytes {
                     return Err(AppError::InsufficientStorage(format!(
                         "upload of {total} bytes exceeds quota (limit {} bytes)",
                         user.quota_bytes
                     )));
                 }
-            }
-        }
-    }
 
     let parent = abs
         .parent()
@@ -626,7 +709,10 @@ async fn put(
     };
 
     // Stream the request body to disk, enforcing the quota mid-write.
-    let mut file = std::fs::File::create(abs)?;
+    // tokio::fs keeps the writes off the worker thread (uploads are the
+    // heaviest request path; blocking each `write_all` stalled a worker for
+    // the duration of the disk I/O).
+    let mut file = tokio::fs::File::create(abs).await?;
     let mut written: i64 = 0;
     while let Some(chunk) = payload.next().await {
         let chunk =
@@ -634,14 +720,20 @@ async fn put(
         written += chunk.len() as i64;
         if user.quota_bytes >= 0 && user.used_bytes - old_size + written > user.quota_bytes {
             drop(file);
-            let _ = std::fs::remove_file(abs);
+            let _ = tokio::fs::remove_file(abs).await;
             return Err(AppError::InsufficientStorage(format!(
                 "quota exceeded (limit {} bytes)",
                 user.quota_bytes
             )));
         }
-        use std::io::Write;
-        file.write_all(&chunk)?;
+        use tokio::io::AsyncWriteExt;
+        file.write_all(&chunk).await?;
+        // `flush` is a no-op for a std file, but awaiting it orders the
+        // write against anything that stats the file immediately after
+        // (tokio 1.54 resolves `write_all` before the blocking-pool write
+        // is observably committed; without this the index briefly saw a
+        // zero-length file).
+        file.flush().await?;
     }
     drop(file);
 
@@ -649,7 +741,7 @@ async fn put(
     // reflects it.
     let mtime = parse_oc_mtime(headers)?;
     if let Some(st) = mtime {
-        std::fs::set_times(abs, FileTimes::new().set_modified(st))?;
+        std::fs::File::open(abs)?.set_times(FileTimes::new().set_modified(st))?;
     }
 
     // Staging chunks live outside the files tree: never index them and never
@@ -683,8 +775,11 @@ async fn mkcol(
     tree: DavTree,
 ) -> Result<HttpResponse, AppError> {
     if abs.exists() {
-        return Err(AppError::Forbidden(format!(
-            "{} already exists",
+        // Sabre convention (D4, partial): MKCOL on an existing resource is
+        // 405 Method Not Allowed — not 403, which the Nextcloud desktop
+        // client's connection fallback treated as fatal.
+        return Err(AppError::MethodNotAllowed(format!(
+            "{} already exists (MKCOL)",
             abs.display()
         )));
     }
@@ -732,7 +827,10 @@ async fn delete(
     }
 
     if meta.is_dir() {
-        std::fs::remove_dir_all(abs)?;
+        let dir = abs.to_path_buf();
+        tokio::task::spawn_blocking(move || std::fs::remove_dir_all(&dir))
+            .await
+            .map_err(|e| AppError::Internal(format!("delete task join error: {e}")))??;
     } else {
         std::fs::remove_file(abs)?;
     }
@@ -800,7 +898,7 @@ async fn move_resource(
             "cannot move across users (target: {target_user})"
         )));
     }
-    let mtime = parse_oc_mtime(&req.headers())?;
+    let mtime = parse_oc_mtime(req.headers())?;
 
     // NG chunked-upload completion (chunked v2): the client's final MOVE
     // targets the synthesized `<staging>/<transid>/.file` node, which never
@@ -826,14 +924,13 @@ async fn move_resource(
 
     // Precondition (D2): honor `If-Match`/`If` on the source so a stale
     // client move does not clobber a concurrently-changed file (412).
-    if let Some(current) = current_etag(pool, user, &files_root, abs).await? {
-        if !check_precondition(&req.headers(), &current)? {
+    if let Some(current) = current_etag(pool, user, &files_root, abs).await?
+        && !check_precondition(req.headers(), &current)? {
             return Err(AppError::PreconditionFailed(format!(
                 "If-Match/If precondition failed for {}",
                 abs.display()
             )));
         }
-    }
 
     let dest_abs = storage::resolve_within(&files_root, &dest_rel)?;
     let dest_parent = dest_abs
@@ -874,16 +971,21 @@ async fn move_resource(
                 "upload staging directory contains no chunks".to_string(),
             ));
         }
-        let mut dest_file = std::fs::File::create(&dest_abs)?;
+        let mut dest_file = tokio::fs::File::create(&dest_abs).await?;
         for part in parts {
-            let mut part_file = std::fs::File::open(&part)?;
-            std::io::copy(&mut part_file, &mut dest_file)?;
+            let mut part_file = tokio::fs::File::open(&part).await?;
+            // tokio::io::copy keeps multi-chunk assembly off the worker
+            // thread (same rationale as PUT).
+            tokio::io::copy(&mut part_file, &mut dest_file).await?;
         }
         drop(dest_file);
-        std::fs::remove_dir_all(&staging_dir)?;
+        let staging = staging_dir.clone();
+        tokio::task::spawn_blocking(move || std::fs::remove_dir_all(&staging))
+            .await
+            .map_err(|e| AppError::Internal(format!("cleanup task join error: {e}")))??;
 
         if let Some(st) = mtime {
-            std::fs::set_times(&dest_abs, FileTimes::new().set_modified(st))?;
+            std::fs::File::open(&dest_abs)?.set_times(FileTimes::new().set_modified(st))?;
         }
         // sync_entry indexes the assembled file and propagates its ETag
         // change upward through the ancestor directory rows.
@@ -916,29 +1018,41 @@ async fn move_resource(
         return Ok(response.finish());
     }
 
-    if dest_abs.exists() {
-        if is_dir && dest_abs.is_dir() {
+    if dest_abs.exists()
+        && is_dir && dest_abs.is_dir() {
             return Err(AppError::Conflict(
                 "destination directory already exists".to_string(),
             ));
         }
         // File over file: allowed (overwrite).
-    }
 
     std::fs::rename(abs, &dest_abs)?;
 
     if let Some(st) = mtime {
-        std::fs::set_times(&dest_abs, FileTimes::new().set_modified(st))?;
+        std::fs::File::open(&dest_abs)?.set_times(FileTimes::new().set_modified(st))?;
     }
 
+    // Shares on the moved item would cascade-delete with the old index row;
+    // re-insert them against the destination path after the re-sync.
+    let shares = storage::snapshot_shares(pool, &user.id, rel).await?;
     storage::remove_metadata(pool, &user.id, rel).await?;
-    // Propagate the source-side parents (their child sets changed) and the
-    // destination side; a rename changes no bytes, so quota stays put.
+    // Propagate the source-side parents (their child sets changed); a rename
+    // changes no bytes, so quota stays put.
     storage::propagate_etags(pool, &user.id, &files_root, rel).await?;
-    storage::sync_entry(pool, &user.id, &files_root, &dest_abs).await?;
     if is_dir {
-        storage::sync_tree(pool, &user.id, &files_root).await?;
+        // Re-index only the moved subtree at its new location (its rows are
+        // gone and every descendant path changed), then update the
+        // destination-side parents. Re-indexing the whole root on every
+        // directory move used to dominate sync-client folder operations.
+        storage::sync_subtree(pool, &user.id, &files_root, &dest_abs).await?;
+    } else {
+        storage::sync_entry(pool, &user.id, &files_root, &dest_abs).await?;
     }
+    // Cross-user moves leave the item under the destination account, where
+    // the source user's share lookup finds no row — the share is dropped,
+    // matching Nextcloud's behavior for shares moved out of a user's tree.
+    let _ = storage::restore_shares(pool, &user.id, &shares, rel, &dest_rel).await;
+    storage::propagate_etags(pool, &user.id, &files_root, &dest_rel).await?;
     Ok(moved_response(mtime))
 }
 
@@ -991,7 +1105,9 @@ async fn copy_resource(
         )));
     }
 
-    // Recursive copy on disk, timestamps included.
+    // Recursive copy on disk, timestamps included. Blocking recursion goes
+    // to a worker thread so a large tree copy does not stall the actix
+    // worker for its duration.
     fn copy_tree(src: &Path, dst: &Path) -> Result<(), AppError> {
         let meta = std::fs::metadata(src)?;
         if meta.is_dir() {
@@ -1008,14 +1124,24 @@ async fn copy_resource(
         }
         Ok(())
     }
-    copy_tree(abs, &dest_abs)?;
+    let (copy_src, copy_dst) = (abs.to_path_buf(), dest_abs.to_path_buf());
+    tokio::task::spawn_blocking(move || copy_tree(&copy_src, &copy_dst))
+        .await
+        .map_err(|e| AppError::Internal(format!("copy task join error: {e}")))??;
 
-    storage::sync_entry(pool, &user.id, &files_root, &dest_abs).await?;
     if is_dir {
-        storage::sync_tree(pool, &user.id, &files_root).await?;
+        // Index only the copied subtree; propagate the destination-side
+        // parents afterwards (one indexed query per level) instead of
+        // re-indexing the whole root.
+        storage::sync_subtree(pool, &user.id, &files_root, &dest_abs).await?;
+        storage::propagate_etags(pool, &user.id, &files_root, &dest_rel).await?;
+    } else {
+        storage::sync_entry(pool, &user.id, &files_root, &dest_abs).await?;
     }
     // Quota always reflects the files tree, even for staging-tree copies.
-    // Copies are rare, so a single aggregate recompute is fine here.
-    storage::recompute_used_bytes(pool, &user.id).await?;
+    // Charge the copied subtree's size (one indexed aggregate) instead of
+    // recomputing the user's entire quota.
+    let copied_size = storage::subtree_used_bytes(pool, &user.id, &dest_rel).await?;
+    storage::adjust_used_bytes(pool, &user.id, copied_size).await?;
     Ok(HttpResponse::Created().finish())
 }

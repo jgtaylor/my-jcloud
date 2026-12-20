@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Shared folder — my-jcloud</title>
+    {% include "share_head.html" %}
+</head>
+<body class="bg-light-surface dark:bg-dark-surface text-light-on-surface dark:text-dark-on-surface font-body antialiased min-h-screen flex justify-center p-page-margin">
+
+<div class="w-full max-w-[560px] flex flex-col gap-gutter-xl pt-gutter-xl">
+
+    <!-- Top brand -->
+    <div class="flex items-center gap-gutter-sm">
+        <span class="inline-flex items-center justify-center w-8 h-8 rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary">
+            <span class="material-symbols-outlined text-[18px]" aria-hidden="true">cloud_done</span>
+        </span>
+        <div class="flex flex-col">
+            <span class="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">my-jcloud</span>
+            <span class="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">/s/{{ token }}</span>
+        </div>
+    </div>
+
+    <!-- Shared folder summary -->
+    <div class="rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest p-gutter-lg flex items-center gap-gutter-lg">
+        <span class="inline-flex items-center justify-center w-12 h-12 shrink-0 rounded bg-light-secondary-container dark:bg-dark-secondary-container text-light-on-secondary-container dark:text-dark-on-secondary-container">
+            <span class="material-symbols-outlined text-[24px]" aria-hidden="true">folder</span>
+        </span>
+        <div class="flex flex-col gap-gutter-xs min-w-0 flex-1">
+            <h1 class="font-title text-title-md text-light-on-surface dark:text-dark-on-surface break-all">{{ folder_name }}</h1>
+            <div class="flex flex-wrap items-center gap-gutter-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                <span class="font-mono text-mono-sm tabular-nums">{{ items_note }}</span>
+                <span class="font-body text-body-sm">•</span>
+                <span class="font-body text-body-sm">Shared by {{ owner }} via public link</span>
+            </div>
+        </div>
+    </div>
+
+    <!-- Whole-folder download: the entire tree as one zip, streamed. -->
+    <a href="/s/{{ token }}/download.zip" class="w-full inline-flex items-center justify-center gap-gutter-sm px-gutter-xl py-gutter-md rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary hover:opacity-90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-light-primary dark:focus-visible:outline-dark-primary transition-opacity duration-[100ms] ease-state-change">
+        <span class="material-symbols-outlined text-[20px]" aria-hidden="true">download</span>
+        <span class="font-label text-label-lg whitespace-nowrap">Download Folder (ZIP)</span>
+    </a>
+
+    <p class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant text-center">{{ downloads_note }}</p>
+
+    <!-- Contents: the first level is server-rendered; subfolders lazy-load
+         their own level on first open (see the script below). -->
+    <section class="flex flex-col" aria-label="Shared folder contents">
+        {% include "share_entries.html" %}
+    </section>
+</div>
+
+<script>
+    // Lazy subfolder loading: the first open of a <details data-kids> fetches
+    // one directory level and swaps it into the .kids placeholder. The
+    // capture-phase listener also catches toggle events on folders inserted
+    // later, because `toggle` does not bubble. A failed load clears the flag
+    // so the next open retries.
+    (function () {
+        document.addEventListener('toggle', function (event) {
+            var d = event.target;
+            if (!d || d.tagName !== 'DETAILS' || d.dataset.loaded) return;
+            var url = d.dataset.kids;
+            if (!url) return;
+            var kids = d.querySelector(':scope > .kids');
+            if (!kids) return;
+            d.dataset.loaded = '1';
+            fetch(url, { credentials: 'same-origin' })
+                .then(function (res) { return res.text(); })
+                .then(function (html) { kids.innerHTML = html; })
+                .catch(function () {
+                    delete d.dataset.loaded;
+                    kids.textContent = 'Could not load the folder — tap to retry.';
+                });
+        }, true);
+    })();
+</script>
+</body>
+</html>

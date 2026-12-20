@@ -25,11 +25,11 @@ fn generate_client_key(key_path: &std::path::Path) -> String {
         String::from_utf8_lossy(&out.stderr)
     );
     let pub_path = PathBuf::from(format!("{}.pub", key_path.display()));
-    let public = std::fs::read_to_string(&pub_path)
+    
+    std::fs::read_to_string(&pub_path)
         .expect("read generated public key")
         .trim()
-        .to_string();
-    public
+        .to_string()
 }
 
 fn canonical_fingerprint(public_key: &str) -> String {
@@ -247,6 +247,92 @@ async fn ssh_rsync_legacy_fingerprint_self_heals() {
             .expect("fingerprint");
     assert!(stored.starts_with("SHA256:"), "fingerprint healed: {stored}");
     assert!(!stored.contains("legacyplaceholder"), "healed: {stored}");
+
+    std::fs::remove_dir_all(&test.data_dir).ok();
+}
+
+/// Absolute destination paths must be rewritten into the user's files root
+/// (docs/SSH_RSYNC_SPEC.md §1, step 4): `/` and `/files/` both address the
+/// files directory, `/dest/` creates a subdirectory inside it, and absolute
+/// sources work in sender mode (pull) too.
+#[actix_web::test]
+async fn ssh_rsync_absolute_paths_land_in_files_root() {
+    let test = spawn_ssh("absolute", false).await;
+    let host = format!("alice@{}", test.addr.ip());
+    let work = test.data_dir.join("work");
+    let src = work.join("payload-abs");
+    std::fs::create_dir_all(src.join("inner")).expect("mkdir src");
+    std::fs::write(src.join("file.txt"), b"absolute dest").expect("write src");
+
+    // `/dest/` creates the directory inside the files root; the source
+    // directory name is preserved within it (standard rsync semantics).
+    let out = ssh_rsync(
+        vec!["payload-abs".to_string(), format!("{host}:/dest-abs/")],
+        &test,
+    )
+    .await;
+    assert!(
+        out.status.success(),
+        "rsync to /dest-abs/ failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let root = test.data_dir.join("users/alice/files");
+    assert!(
+        root.join("dest-abs/payload-abs/file.txt").is_file(),
+        "/dest-abs landed in files root"
+    );
+    assert!(
+        root.join("dest-abs/payload-abs/inner").is_dir(),
+        "nested empty directory synced"
+    );
+
+    // `/files/` is an alias for the files root itself.
+    let out = ssh_rsync(
+        vec!["payload-abs".to_string(), format!("{host}:/files/")],
+        &test,
+    )
+    .await;
+    assert!(
+        out.status.success(),
+        "rsync to /files/ failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        root.join("payload-abs/file.txt").is_file(),
+        "/files/ alias landed in files root"
+    );
+
+    // `/` addresses the files root directly.
+    let out = ssh_rsync(vec!["payload-abs".to_string(), format!("{host}:/")], &test).await;
+    assert!(
+        out.status.success(),
+        "rsync to / failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        root.join("payload-abs/file.txt").is_file(),
+        "/ landed in files root"
+    );
+
+    // Absolute sources work in sender mode too (pull). The source has a
+    // trailing slash, so the contents of `<root>/dest-abs/` come down —
+    // which is the `payload-abs/` directory itself.
+    let pulled = work.join("pulled-abs");
+    std::fs::create_dir_all(&pulled).expect("mkdir pulled");
+    let out = ssh_rsync(
+        vec![format!("{host}:/dest-abs/"), "pulled-abs/".to_string()],
+        &test,
+    )
+    .await;
+    assert!(
+        out.status.success(),
+        "rsync pull from /dest-abs/ failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        std::fs::read(pulled.join("payload-abs/file.txt")).expect("pulled file"),
+        b"absolute dest"
+    );
 
     std::fs::remove_dir_all(&test.data_dir).ok();
 }

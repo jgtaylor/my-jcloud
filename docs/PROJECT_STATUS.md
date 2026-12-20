@@ -1,6 +1,6 @@
 # Project Status — my-jcloud
 
-Date: 2026-12-14 · Tree: `dev` @ `1b49e2c`, `main` @ `e391fcb` · Tests: 27/27 green on both branches
+Date: 2026-12-18 · Tree: `dev` @ uncommitted working tree · Tests: 47/47 green
 
 This document is the living record of everything built, what has been verified,
 where the gaps are, and the prioritized todo list to reach the end state.
@@ -95,10 +95,826 @@ headless-Chromium walkthrough (two latent bugs fixed en route: Tailwind v4
 | `9fbe170` | D7 | Byte ranges: 206/`Content-Range`, 416, `Accept-Ranges` on DAV + web-UI/share downloads; `storage::parse_range` |
 | `1b49e2c` | D1 | **Trashbin**: soft-delete with quota-preserving semantics, lazy 30-day retention purge (`retention.trashbin_retention_days`), DAV trashbin API (PROPFIND/GET/PUT/DELETE), `undelete=true` honest, web-UI delete routes through it |
 
+### 2.6a A1 — Authelia-optional auth with local login fallback (2026-12-18)
+
+Decoupled the project from Authelia while keeping full header-auth support:
+
+- **Schema** (`0003_user_password.sql`): nullable `users.password_hash` +
+  `password_updated_at` (Argon2id, Nextcloud-style); `session_revocations`
+  table backing immediate logout/password-reset revocation of the stateless
+  session cookie.
+- **Local login** (`/login`, `/logout`): Nextcloud-style login page; wrong
+  credentials rejected; bootstrap mode creates the first admin while no local
+  password exists; HMAC-signed session cookie (24 h, HttpOnly, SameSite=Lax,
+  Secure on HTTPS) keyed by `auth.session_secret` (auto-generated, persisted
+  to `<data_dir>/db/session_secret`). Hand-rolled cookie session (hmac/sha2
+  crates) instead of `actix-session` — same semantics, no new framework dep.
+- **UI gate**: every web-UI page resolves identity via proxy headers → Basic
+  app password → session cookie → `dev_user`; `None` ⇒ 302 to
+  `/login?redirect=<uri>` (401 preserved for explicit `Authorization`
+  clients). `authenticate_dav` (WebDAV/OCS/rsync) untouched.
+- **Login Flow v2**: browser approval step falls back to the local login
+  session (or bounces to `/login`) when no `Remote-User` headers are present.
+- **Password admin**: Admin Console set/reset per user; Settings change
+  password (current-password required when one exists); both audit-logged and
+  revoke older sessions.
+- **Docs**: new root `README.md` (auth modes), updated `deploy/README.md`,
+  `docs/ARCHITECTURE.md`, `docs/CONFIG_AND_PODMAN.md`,
+  `docs/DATABASE_SCHEMA.md`.
+- **Tests**: 27 → 38 green (sessions unit tests incl. tamper/expiry/revocation,
+  local login + session lifecycle, bootstrap-to-admin, Login Flow local
+  fallback; unauthenticated UI now asserts 302 → `/login`).
+
+### 2.6b Edit-user feature + zero-warning cleanup (2026-12-18)
+
+- **Edit user (B-series)**: per-row Edit button on the Admin Console →
+  `GET /admin/edit?id=<uuid>` pre-filled form page; `POST /admin/edit`
+  validates and applies display_name / email / role / status / quota
+  (GiB, blank = unlimited). Guardrails: email uniqueness excluding the
+  target; role ∈ {admin,user}; status ∈ {active,suspended} (offboarded
+  targets keep their lifecycle status); demote/suspend of the last active
+  admin rejected; self-edit allowed. Suspending revokes the target's
+  sessions. Every applied change audits a `USER_EDIT` row with an old→new
+  JSON diff (`users::audit_user_edit`). Fixed a self-demotion 403 by
+  splitting `render_dashboard` out of `load_and_render` and re-reading the
+  acting admin after the update.
+- **Settings self-profile (Part C)**: `POST /settings/profile` (display name
+  + email, uniqueness-checked, audited as `USER_EDIT`) + Profile card on the
+  Settings page; available to every role.
+- **Status enforcement verified**: all auth channels already reject
+  non-`active` users (login POST, header auth, Basic/app passwords, session
+  cookie, SSH keys); no code change needed.
+- **Zero warnings (A-series)**: `cargo clippy --all-targets` is warning-free.
+  Auto-fixes applied (~28: collapsible ifs, needless borrows/conversions);
+  manual fixes: derivable `Default` for `AppConfig`, `ShareQueryRow` type
+  alias + dead `ShareTemplate` fields removed, `propfind` arg count (dropped
+  unused `rel`), `std::io::Error::other`, `let_and_return` in test harnesses,
+  `as_bytes`-after-slice. MSRV: 5 `std::fs::set_times` free-fn calls rewritten
+  to `File::set_times`/`set_modified` methods (stable 1.75) keeping
+  `rust-version = "1.89"`. Removed 5 unused deps (`actix-files`, `dav-server`,
+  `quick-xml`, `rust-embed`, `walkdir`).
+- **Docs**: `docs/DATABASE_SCHEMA.md` aligned with code (status values
+  `active`/`suspended`/`offboarded`; real audit actions incl. `USER_EDIT`;
+  rewritten lifecycle transitions), root `README.md` admin-management blurb.
+- **Tests**: 38 → 39 green (`admin_edit_flow`: RBAC 403, pre-filled form,
+  field application + audit diff, blank-quota unlimited, duplicate-email
+  rejection, suspend blocks auth + re-enable, offboarded status retention,
+  last-admin protection, self-demotion, Settings profile edit).
+
+### 2.6c dev_user removal + bootstrap promotion (2026-12-18)
+
+Reported symptom on the test instance: no admin section, `/login` bounced
+back to `/files`, logout appeared to do nothing. Root cause: the test-env
+script exported `MYJCLOUD_AUTH__DEV_USER=jgtaylor`, and the `dev_user`
+channel (4th in the UI resolution order) always resolved — masking the
+login page, re-authenticating after logout, and hiding the admin nav for
+the `user`-role dev identity.
+
+- **Removed the `dev_user` channel entirely** (local login supersedes it):
+  config field, `authenticate_ui` channel 4, the `authenticate_from_headers`
+  dev fallback (dev users no longer force-admin), `run-test-env.sh` export,
+  and all doc references (root README, `CONFIG_AND_PODMAN.md`,
+  `IRL_TESTS.md` auth note + repro commands).
+- **Bootstrap promotion fix**: an existing password-less user (e.g. a user
+  provisioned via header auth before any local password existed) that claims
+  the first local password is now **promoted to admin**, matching the
+  documented "first login creates the admin account" semantics. Previously
+  such a user stayed `role = 'user'` and a single-user install was locked
+  out of the Admin Console (no admin existed to promote them).
+- **Tests**: 39 → 40 green (`bootstrap_claims_existing_user_as_admin`:
+  bootstrap form offered, claim promotes to admin, Admin Console reachable,
+  bootstrap closes for later password-less users).
+- **Web UI is now end-to-end**: unauthenticated → 302 `/login` → bootstrap
+  or password login → session cookie → Admin Console; logout truly ends the
+  session.
+
+### 2.6d Files tree view + JSON file API (2026-12-18) — **new requirement**
+
+User requirement: an "All Files" tree view with a detail pane, right-click
+context menu, and drag-and-drop upload (replacing the Upload Files button),
+documented across all relevant docs. Plan:
+`~/.opencode/plan/files-tree-view.md`.
+
+- **Server (`src/web/files.rs`)**: new JSON endpoints powering the client-side
+  UI — `GET /files/tree?dir=` (one directory level: name/rel/is_dir/size +
+  human `size_display`/mtime/share_count, folders first), `GET
+  /files/meta?file=` (mime, human size, epoch + ISO mtime, etag, indexed,
+  `editable`/`too_large` editor flags, permission octal, share list with
+  token/password/expiry/downloads), `GET|POST /files/edit` (in-browser text
+  editor: text-ish files ≤ 2 MiB, save refreshes ETags via the shared sync
+  path), `POST /files/share-delete` (revoke by token). **JSON mode**
+  (`Accept: application/json`, `wants_json` helper) added to every mutating
+  file endpoint (mkdir/delete/upload/share/share-dismiss) — 401 JSON instead
+  of 302 for JSON clients; failures reuse `AppError::error_response`
+  `{error,message}`.
+- **Client (`templates/files.html` rewrite)**: single Alpine `filesTree()`
+  component — lazy per-directory loading, flattened depth-tracked render,
+  `?dir=` deep-link auto-expand, name filter, expand/collapse chevrons,
+  share-count badge, human sizes; right-click context menu (file:
+  Download/Edit/Share…/Delete; dir: New folder here…/Delete); detail pane
+  (type/size/modified/permissions/etag + share links with copy/revoke);
+  share-creation dialog (password + expiry, shows the new token); toasts;
+  **drag-and-drop upload** onto folder rows or the pane background (root)
+  with a progress banner — XHR `FormData` posting `dir` first then
+  interleaved `file`+`mtime` parts, matching the existing upload contract.
+  The old Upload Files button/panel is gone; New Folder stays.
+- **Editor (`templates/file_edit.html`)**: textarea editor with dirty
+  tracking, Ctrl+S save, beforeunload warning, "Cannot edit this file"
+  banner for binaries/oversized/missing files with a download fallback.
+- **Routes**: registered in `src/main.rs` and the `tests/web_ui.rs` harness
+  (`/files/tree`, `/files/meta`, `/files/edit` GET+POST, `/files/share-delete`).
+  `FilesTemplate` reduced to identity/nav/quota/`initial_dir` (page is a
+  client-rendered shell; HTML mutations still redirect to `/files`).
+- **Docs**: `docs/API_SPEC.md` created (D15 leftover — full HTTP inventory +
+  the new JSON contracts), `docs/PROJECT_STATUS.md`, `README.md` feature
+  blurb, `docs/IRL_TESTS.md` manual UI checklist, `docs/ARCHITECTURE.md`.
+- **Tests**: 40 → 44 green (`files_tree_and_meta_json` listing/meta shapes +
+  ordering + 404s, `file_editor_roundtrip` prefill/save/etag-refresh/binary
+  rejection, `share_json_create_and_revoke` create→list→public→revoke→404s,
+  `upload_multi_file_interleaved_mtimes` per-file mtime pairing + JSON
+  response). Clippy `--all-targets -D warnings` clean.
+
+### 2.6e Drag-and-drop folder trees (2026-12-18) — follow-up to E1
+
+Requirement: the tree UI's drag-and-drop must accept a whole directory/tree
+and recreate it faithfully.
+
+- **Server (`upload`)**: a `file` part's filename may now carry a relative
+  path (`filename="Photos/2024/beach.jpg"`); intermediate directories are
+  created on demand and indexed via the existing `sync_entry` + etag
+  propagation (parent rows are auto-created). New `dname` field creates
+  empty folders (indexed with their empty-children digest etag). New
+  `sanitize_rel_path` drops empty/`.`/`..` segments and normalizes `\` → `/`,
+  so a hostile `../x` cannot escape the jail. Plain filenames behave exactly
+  as before; `saved` in the JSON response now carries relative paths.
+- **Client (`templates/files.html`)**: drops are flattened via
+  `DataTransferItem.webkitGetAsEntry()` — `walkEntry`/`readAllEntries`
+  recurse into folders (batched `readEntries`), producing `{rel, file}`
+  pairs where `rel` is the path relative to the drop point; the upload sends
+  one `dname` per empty folder and the relative path as each file's
+  filename. Fallback for browsers without the entry API:
+  `webkitRelativePath` (Chromium folder drops) or bare names. Progress,
+  toasts ("N files and M folders"), and auto-expansion of the target updated.
+- **Tests**: 44 → 45 green
+  (`upload_directory_tree_preserves_structure`: nested structure on disk,
+  per-file mtimes through nesting, `saved` relative paths, `..` sanitization,
+  tree/meta listings for nested + intermediate + empty directories).
+- **Docs**: `docs/API_SPEC.md` §2.4 (new upload contract), `README.md`,
+  `docs/IRL_TESTS.md` checklist.
+
+### 2.6f Editor breadcrumb full path (2026-12-18) — follow-up to E1
+
+Reported: opening the editor for a nested file (`/files/edit?file=Photos%2Fnotes.txt`)
+showed "All Files › notes.txt" — the path was silently shortened.
+
+- **Fix**: the editor breadcrumb now renders the file's **full relative
+  path**: every ancestor directory becomes a crumb linking to `/files?dir=<enc>`
+  (the All Files tree auto-expands to it on load), and the file name is the
+  current page (`aria-current`). Implemented via `breadcrumbs_for()` +
+  `FileEditTemplate.breadcrumbs`; single-level files keep the simple
+  "All Files › name" breadcrumb.
+- **Tests**: `file_editor_roundtrip` extended — nested file
+  (`Docs/Invoices/inv.txt`) breadcrumb contains both ancestor crumbs with
+  deep-link hrefs and the current-page marker; 45/45 green, clippy clean.
+- **Docs**: `docs/IRL_TESTS.md` editor checklist item.
+
+### 2.6g Trashbin management page + All Files rename (2026-12-18) — follow-up to E1
+
+Requirement: a Trashbin management area under the All Files sidebar link,
+with a tree view of trashed entries offering restore / permanent delete;
+plus verification that directories can be created, renamed, and removed
+from the All Files interface.
+
+- **Sidebar**: new "Trashbin" nav item (`base.html`, `delete` icon) between
+  All Files and Settings; `active_nav = "trash"` highlights it.
+- **Page** (`src/web/trashbin.rs`, `templates/trashbin.html`): lazy-purges
+  expired entries on load (the existing retention purge), lists entries as a
+  client-side tree grouped by each entry's original-path parent (folders are
+  structure-only, entries are leaves), with per-entry **Restore** and
+  **Delete permanently** buttons plus an **Empty Trash** control; toasts,
+  loading/error/empty states. Backed by JSON endpoints
+  `GET /files/trash`, `POST /files/trash/restore|purge|empty` (delegating to
+  the existing DAV trashbin helpers — `restore` 409s on occupied paths,
+  `purge`/`empty` free quota).
+- **Rename** (`POST /files/rename`, `src/web/files.rs`): single-name
+  renames within a parent dir; on-disk rename + index repair (old row
+  removed, new synced; directory renames re-sync the whole tree so
+  descendant rows follow; ancestor ETags propagate). All Files context menu
+  gains "Rename…" (files and folders); the tree UI's row `parent` is now
+  derived in `rebuild()` (delete/rename on tree nodes no longer depend on a
+  missing `parent` field from `/files/tree`).
+- **Tests**: 45 → 47 green (`files_create_rename_delete_flow`: nested
+  mkdir + rel-path upload → file rename → conflict 409 → missing 404 →
+  directory rename with descendant re-index → delete-to-trash;
+  `trashbin_restore_and_purge`: page render, JSON list shape/grouping,
+  restore, restore-onto-occupied 409, purge + storage freed, empty).
+- **Docs**: `docs/API_SPEC.md` §2.6 (rename) + §2.8 (trashbin management,
+  sections renumbered), `README.md`, `docs/IRL_TESTS.md` checklist.
+
+### 2.6h DAV 401 auth challenge — KIO/Dolphin WebDAV unblocked (2026-12-18) — D5
+
+Reported during IRL testing: Dolphin (`webdav://j2:<app-password>@localhost:8081/
+remote.php/dav/files/j2`) showed an unhelpful failure while the server log
+filled with `PROPFIND … 401`. The credentials were valid (curl with the same
+user/password got 207); KIO simply never sent them.
+
+- **Root cause**: our 401 responses carried no `WWW-Authenticate` header.
+  KIO's webdav slave reads that header to decide whether/how to (re-)send
+  credentials; with no challenge it never retried with the URL-supplied
+  credentials, so every PROPFIND 401'd.
+- **Fix (D5)**: `AppError::error_response` now inserts
+  `WWW-Authenticate: Basic realm="Nextcloud"` on `Unauthorized` (matching
+  Nextcloud's behaviour). One-line change in `src/error.rs`; the web UI's
+  302-to-login path is untouched.
+- **Tests**: `auth_and_ocs` extended — the unauthenticated 401 must carry the
+  Basic challenge; 47/47 green, clippy clean.
+- **Verified live**: bare PROPFIND → 401 + `www-authenticate: Basic
+  realm="Nextcloud"`; `j2` app-password PROPFIND → 207.
+
+### 2.6i Quota enforcement gaps closed — Web UI uploads + editor saves (2026-12-18) — D3
+
+Found during IRL testing: user `j2` sat at 1.29 GiB against a 1 GiB quota
+because the Web UI upload path never checked quota at all (the 1.29 GB
+AppImage had been uploaded through `POST /files/upload`, and its size was
+added to `used_bytes` unconditionally; overwrites added the new size without
+subtracting the old one, inflating usage further).
+
+- **Web UI upload (`src/web/files.rs` upload handler)**: file parts are now
+  buffered in memory and committed only after a quota pre-check — incoming
+  bytes minus the sizes of files being overwritten must fit, or the request
+  fails with 507 `InsufficientStorage` before anything (files *and* `dname`
+  empty-folder markers) touches disk. The final `adjust_used_bytes` delta is
+  `incoming - overwritten`, so overwrites can neither inflate nor deflate
+  usage. This matches the DAV PUT path's accounting (`OC-Total-Length`
+  pre-check + net delta on write).
+- **Editor save (`edit_save`)**: now checks `used_bytes - old_size + new_size`
+  against the quota before writing (507 keeps the old content intact) and
+  applies the size delta to `used_bytes` afterwards — previously the rewrite
+  changed disk content but never touched the accounting.
+- DAV paths were already correct: PUT pre-checks via `OC-Total-Length` and
+  writes the net delta; MOVE/COPY recompute aggregate usage.
+- **Tests**: new `upload_quota_enforcement` (tests/web_ui.rs) covers
+  in-quota upload, over-quota rejection with nothing written, shrinking and
+  growing overwrites, exact-fill acceptance, and the editor's over-quota and
+  shrinking saves; 48/48 green, clippy clean.
+- **Verified live** (j2 over quota): 100-byte upload → 507 with a clear
+  message; shrinking overwrite of the 1.29 GB AppImage → 200 and usage drops;
+  re-uploading the AppImage while over quota → 507. j2's data restored.
+  Note: j2 legitimately remains over quota (existing data predates the fix);
+  raise their quota or trim files if that should change.
+
+### 2.6j Over-quota visuals: red quota bars + hover detail (2026-12-18)
+
+Follow-up to §2.6i: over-quota users were indistinguishable in the UI,
+because `quota_percent` clamps at 100% (a user at 120% looked identical to
+one exactly at the limit).
+
+- New shared helper `quota_over()` in `src/web/mod.rs`; every page struct
+  that renders the sidebar chrome (files, editor, trashbin, settings, admin)
+  now carries an `over_quota: bool` field.
+- **Admin user table** (`templates/admin.html`): over-quota rows render the
+  usage label and the bar in the error colour at a full 100% width, and the
+  quota cell carries a hover tooltip with the exact overage and uncapped
+  percentage ("Over quota by 210.9 MB (120% of limit) — uploads rejected
+  until usage drops below 1.0 GB"). In-quota cells get a matching
+  "<n>% of quota used" tooltip.
+- **Sidebar storage widget** (`templates/base.html`): over-quota shows an
+  "over quota" label, red full-width bar, "over the limit" in place of the
+  (previously misleading) "unlimited available" line, and a hover tooltip
+  with the used/limit figures.
+- 48/48 green, clippy clean; verified live on the over-quota `j2` account.
+
+### 2.6k Media preview — image/video/audio players in All Files (2026-12-18) — E1.3
+
+Non-editable media files now get an HTML5 viewer instead of the "Cannot
+edit this file" banner.
+
+- **Detection**: `media_kind(name, mime)` in `src/web/files.rs` — MIME
+  prefixes (`image/`, `video/`, `audio/`, `application/ogg`) plus a
+  curated extension fallback (mkv, webm, m4a, flac, opus, heic, avif, …)
+  covering everything major browsers play natively. Disjoint from
+  `is_textual`, so text files keep the editor.
+- **Viewer page** (`templates/file_media.html`, rendered by the existing
+  `GET /files/edit` handler): images render as a contained `<img>`; video
+  as `<video controls preload="metadata">`; audio as `<audio controls
+  preload="metadata">` — **no autoplay** in either case, with a
+  download-instead fallback message. Breadcrumb, size/MIME line, Download
+  and Back buttons included.
+- **Serving**: `GET /files/download` gained `inline=1`
+  (`Content-Disposition: inline`); the existing byte-range support makes
+  video/audio seeking work. Player sources use the inline mode.
+- **UI wiring**: `media_kind` added to `/files/meta` and `/files/tree`
+  JSON. Detail pane + context menu show **Preview** (play icon) for media
+  files; image rows in the file tree render a small lazy-loaded thumbnail
+  (full-size decode for now — superseded by the cached `/files/thumb`
+  endpoint, §2.6l).
+- **Tests**: `media_preview_players` (tests/web_ui.rs) — upload png/mp4/
+  wav, assert `media_kind` in meta + tree, the right player markup per
+  kind, no `autoplay`, text files still open the editor, and attachment
+  vs `inline=1` dispositions. 49/49 green, clippy clean.
+- **Verified live**: user mp4/mp3/png all render the correct player;
+  `Range` requests against the inline download return 206 with
+  `Content-Range` (seeking works).
+
+### 2.6l Server-side thumbnails + media metadata + keyboard navigation (2026-12-19) — D26 (partial), E1.4
+
+- **`src/media.rs`** (new, ~2 200 lines incl. tests): hand-rolled metadata
+  extraction with zero extra dependencies (beyond the `image` crate's decoders,
+  which were already trimmed to jpeg/png/gif/webp/bmp/tiff/avif/ico; `kamino`
+  removed from Cargo.toml). Covers EXIF/TIFF IFD, ID3v2 (text frames, COMM,
+  USLT lyrics, TXXX/WXXX, APIC covers) + ID3v1, MP4 boxes (moov/tkhd/stsd/
+  mvhd/hdlr + covr), EBML/MKV (Info, Tracks with dims + fps, Tags,
+  MuxingApp/WritingApp), RIFF INFO, FLAC STREAMINFO + VORBIS_COMMENT +
+  PICTURE. Public API: `media_kind`-independent `gather(path) ->
+  Vec<MetaEntry>` and `cover_art(path) -> Option<(mime, bytes)>`. 11 unit
+  tests, all fixture-built by hand.
+- **D26 server-side thumbnails**: `GET /files/thumb?file=<rel>&w=<px>`
+  (`ui::files::thumb`). Images decode + downscale (Lanczos3, never upscale;
+  width clamped 32..=2048, default 240); audio with embedded cover art runs
+  through the same path; everything else 404s. Results cached as JPEG under
+  `<data_dir>/thumbs/`, keyed FNV-1a(rel) + mtime + size + width (edits
+  invalidate naturally), published atomically (temp + rename), served with
+  `Cache-Control: private, max-age=86400`. Row thumbnails (`w=36`) fall back
+  to the inline download URL when the decoder cannot handle a format (SVG).
+  Video frame-grabs remain deferred (ffmpeg follow-up inside D26).
+- **Media preview metadata**: `GET /files/edit` for media files now gathers
+  `media::gather()` and renders a Details box on `file_media.html` with a
+  thumbnail (images/audio) plus every extracted entry; the All Files detail
+  pane shows the same thumbnail for image/audio files.
+- **Real-file parser bugs found and fixed** (test files in
+  `data-test-20261218/users/j2/files/`):
+  - APIC: the picture-type byte after the MIME was not skipped, and UTF-16
+    descriptions (BOM + text) misaligned the image start — fixed with
+    encoding-aware, 2-byte-unit-aligned scanning (`id3_text_end`).
+  - COMM: an *empty UTF-16 description* (BOM + `00 00`) stopped the naive
+    single-zero scan inside the BOM, garbling the comment text — same helper.
+  - mkvmerge pads some tag strings with NULs — `ebml_string` trims NULs +
+    whitespace (TagString, MuxingApp, WritingApp, Title, CodecName).
+  - Added USLT lyrics extraction (real tags carry them).
+- **Keyboard tree navigation** (`templates/files.html`): after any row is
+  clicked, ArrowUp/Down walk the visible tree (scrollIntoView), ArrowRight
+  expands a collapsed dir and selects its first child, ArrowLeft jumps to the
+  parent row, Home/End go first/last, Enter opens like a click. Input fields
+  and open dialogs keep the keys for themselves.
+- **`loadDir` fix**: `/files/tree` `media_kind` was dropped when mapping
+  entries, so row thumbnails never rendered — now preserved.
+- **Tests**: `server_side_thumbnails_and_page_metadata` (tests/web_ui.rs —
+  thumb endpoint JPEG magic + cache hit + one cache file, 404s, width clamp,
+  ID3/RIFF tag surfacing + thumbnail wiring on preview pages); media unit
+  tests extended to 11. **61/61 green, clippy clean, release build clean.**
+- **Verified live** (:8081): mp3 with ID3v2.3 UTF-16 tags + APIC JPEG cover →
+  all tags (title/artist/track/album/lyrics/year/comment/album-artist) listed
+  and a 240×240 cover thumbnail; wav (RIFF INFO), flac (STREAMINFO +
+  duration), mp4 (container + duration), webm/mkv (EBML: codec ids,
+  3759×2160 @ 59 fps, HEVC/EAC3/ASS tracks, NUL-clean tags).
+
+### 2.6m Hotfix round: EXIF SHORT panic + Alpine `init` double-call (2026-12-19)
+
+Two live-usage fixes found while exercising the user's real file tree
+(migrated to `data-test-20261219`):
+
+- **EXIF SHORT-tag panic** (`45c2d22`, `src/media.rs`): `ifd_value()` read
+  every dtype-3 (SHORT) IFD entry as a 32-bit value, running two bytes past
+  the end of the 2-byte value slice and panicking the request — iPhone JPEGs
+  (little-endian TIFF, e.g. `PixelXDimension`) took the whole `/files/edit`
+  preview page down (~120 panics in the test-instance log before the fix).
+  Fixed with width-aware SHORT/SSHORT reads, a bound check on LONG reads, and
+  a bounded `rational_to_f64`. Regression test `tiff_short_entries_do_not_panic`
+  (synthetic little-endian TIFF). Verified live: both iPhone photos
+  (`25-05-*.jpg`) now render Make/Model/Orientation/Date/F-number.
+- **Arrow-key navigation skipping one row** (`2fce801`, `templates/files.html`
+  + `templates/trashbin.html`): Alpine 3 auto-calls a method named `init` on
+  the `x-data` object, and both components also declared `x-init="init(...)"`
+  — so `init()` ran twice, registering the document keydown listener twice;
+  every arrow-key press invoked `treeKeydown` twice and the selection moved
+  two rows ("skipping" one file). Renamed the component methods
+  (`startTree` / `start`) so the auto-call convention cannot collide, with
+  code comments explaining the trap. Headless-Chromium verification: exactly
+  one `treeKeydown` per keypress, selection walks row-by-row in both
+  directions. Side effect also fixed: `/files/tree` (Files page) and the
+  trash list (Trash page) had been double-loaded on every view.
+- **Browser codec limits — accepted behavior**: an EAC3 5.1 / HEVC mkv plays
+  without audio (and often without video) in Firefox, which ships no native
+  EAC3/HEVC decoders. Server streaming verified perfect (206 ranges,
+  ~600 MB/s, correct `video/x-matroska`). The user accepted the behavior for
+  now; a server-side ffmpeg transcode endpoint was considered and deferred —
+  D26's WASM player remains the long-term answer.
+- **Tests**: media parser tests 11 → 12 (+1 regression); **62/62 green**,
+  clippy clean, release build clean.
+
+### 2.6n Media-crate split: `src/media.rs` → `crates/jcloud-media` (2026-12-19)
+
+Mechanical, behavior-preserving extraction of the 2,343-line media module
+into a workspace-member library (`82475a8`, code; docs commit follows):
+
+- **Motivation:** separate format knowledge from the server crate, make the
+  parsers an independently testable unit, and create a seam for D26
+  (seek-based parsing of the 1.1 GB mkv RAM spike, structured metadata
+  results) that lands crate-internally without touching call sites.
+- **Layout:** `crates/jcloud-media` with format-scoped modules — `util`,
+  `exif`, `id3`, `audio`, `mp4`, `ebml` — plus a `lib.rs` holding the entire
+  public API: `MetaEntry`, `media_kind`, `gather`, `cover_art` (four items,
+  nothing more). Code moved verbatim; the only external dep is `image`
+  (header-only dimension reads), now shared via `[workspace.dependencies]`.
+- **`media_kind` moved in** from `src/web/files.rs`: the crate owns all
+  file-format knowledge; `files.rs` keeps UI concerns only. Its five
+  `crate::media::` references became `jcloud_media::` imports; the local
+  extension/mime table was deleted.
+- **Tests:** the 12 white-box parser tests moved into the crate and are
+  colocated per module; distribution is now **12 crate + 50 app = 62**
+  (count unchanged, all green). `cargo test -p jcloud-media` is a
+  sub-second offline loop.
+- **Container:** the dependency-cache layer stubs the member crate's
+  `lib.rs` alongside the app's; the source layer copies `crates/`; the
+  rebuild touches `src crates`. Single-binary output unchanged.
+- **Docs:** new `docs/MEDIA_CRATE.md` (layout, API contract, engineering
+  rationale, D26 seam), `ARCHITECTURE.md` §6 (workspace layout), AGENTS.md
+  workspace-exception rule.
+- **Verification:** `cargo check/clippy/test --workspace` green, release
+  build single ELF, live :8081 spot-check of mp3 tags + cover thumbnail,
+  iPhone-JPEG EXIF, and mkv metadata — byte-identical to before the split.
+
+### 2.6o Optimization sweep: 4-agent review → Tier 0–2 executed (2026-12-19)
+
+A four-agent review (data plane, UI plane, control plane, docs/build hygiene)
+produced `docs/OPTIMIZATION_CANDIDATES.md` (31 tracked candidates across four
+tiers). Tiers 0 (correctness bugs), 1 (quick wins), and 2 (medium effort) were
+executed on `dev` in seven batches; Tier 3/4 deferred. Per-batch gates:
+`cargo test --workspace` + `cargo clippy --all-targets -D warnings` after every
+batch, plus live :8081 spot-checks and a podman build at the end.
+
+- **Batch 1 — build/dependency hygiene:** `[profile.release]` added (thin LTO,
+  `codegen-units = 1`, `strip`); `russh` switched off `aws-lc-rs` to
+  `ring`+`rsa`; `tokio "full"` trimmed to seven features; `base64`/`sha2`/
+  `hmac` deduped with their transitive versions; `zstd` 0.13→0.14; actix
+  `Compress` mounted (gzip only — media is intentionally uncompressed);
+  `.containerignore` cuts the build context from ~39 GB to the six copied
+  paths.
+- **Batch 2 — migration `0004_optimizations.sql`:** `idx_login_flow_expires`
+  (prune no longer scans), `app_passwords.lookup_hash` + composite index
+  (digest-indexed verification), `idx_public_shares_file_id` (share counts
+  index-backed).
+- **Batch 3 — auth:** session resolution collapsed to one LEFT JOIN (revocation
+  watermark + user; zero staleness, TTL cache deferred); app-password verify/
+  create uses the lookup digest (fast path `WHERE lookup_hash = ?`, linear-scan
+  fallback for pre-0004 rows); SSH host key written 0600 with legacy
+  tightening; rsync `Drop` re-index gated on a dirty flag (port-scan
+  connections no longer pay prune-all + full walk).
+- **Batch 4 — WebDAV/data plane:** PROPFIND batched (one `parent_path` query
+  per listing, staging skips DB); MOVE/COPY/restore subtree-scoped
+  (`sync_subtree` + parent-chain etag propagation; COPY charges the subtree
+  delta instead of a full quota recompute); PUT + chunk assembly on tokio::fs
+  with a post-write flush (see findings); `copy_tree`/`remove_dir_all` in
+  `spawn_blocking`; trashbin C2–C4 (rename-first transactional inserts,
+  fresh quota on every mutation, Range support); throttled purge;
+  `resolve_within` canonical-root cache; OCS capabilities memoized +
+  `ocs_user` ETag; `/files/download` + `/s/{token}/download` gained
+  ETag/Last-Modified/304.
+- **Batch 5 — UI plane:** thumb cache checked before the source read,
+  partitioned per user (fixes C1), ETag/304 revalidation, single-flight per
+  key, header-only dimension pre-check, decode/encode on `spawn_blocking`,
+  30-day startup sweep; `/files/tree` queries scoped to the directory level
+  (uses the 0004 indexes); uploads stream to staging temp files with
+  mid-stream quota checks and rename-only commits (O(1) RAM per request);
+  `gather()` results cached as JSON sidecars and the Details box lazy-loads
+  via a new `/files/details` HTMX fragment; admin offboard hashes the archive
+  while writing it (no read-back).
+- **Batch 6 — deploy & experiments:** compose healthcheck for my-jcloud
+  (bash `/dev/tcp` against `/status.php` — no curl in the slim runtime);
+  `run-test-env.sh` SIGKILL-escalates and prints `$USER`; Caddy `encode`
+  deliberately left out (actix gzip is the single compressor — documented in
+  the Caddyfile header); Containerfile `libssl-dev` dropped (ldd proves no
+  libssl/libcrypto; podman build exits 0 without it); image `avif` feature
+  dropped after a probe showed it is encode-only in image 0.25 (the decoder
+  is the never-enabled `avif-native`) — **−47 lockfile packages** (rav1e,
+  rayon, rand trees); AVIF files still list/download/render in-browser, they
+  just get no server thumbnail.
+- **Batch 7 — docs + final gates:** `DATABASE_SCHEMA.md` brought current
+  (trashbin table, `.trash-<nanos>` storage-path semantics, 0004 columns +
+  indexes, purge lifecycle); `MEDIA_CRATE.md` feature list corrected;
+  candidate statuses updated; clippy/test/release/podman/live gates re-run.
+- **Findings worth remembering:**
+  - tokio 1.54.2: `File::write_all().await` can resolve before the write is
+    observable to `metadata()` — always follow with `flush().await` before
+    stat/sync (index briefly saw zero-length files otherwise).
+  - image 0.25's `avif` feature = encoder only (`ravif`); decoding requires
+    the separate `avif-native` feature (mp4parse + dav1d C lib).
+  - Askama: bare `{% if some_string %}` silently fails — compare explicitly.
+- **Deferred (Tier 3/4):** session TTL cache, Tailwind pre-compile + HTMX
+  body fragments, `avif-native` if AVIF thumbnails are ever wanted, authelia
+  config typo, V1/V2 live-client verification runs, push of `main`.
+
+### 2.6p Directory sharing: browsable folder shares + folder zip (2026-12-19)
+
+`create_share` already accepted directory paths; the public page, children,
+and downloads now do too. The filesystem is the source of truth for whether a
+share points at a folder (fs metadata of the share root — no `is_dir` column,
+no stale-index divergence).
+
+- **Folder landing page (`share_folder.html`):** server-rendered first level
+  (folders-first, case-insensitive), one "Download Folder (ZIP)" button.
+  Protected folders show a password form that POSTs to `/s/{token}`; a
+  successful unlock sets an HttpOnly `mj_share_<token>` cookie (percent-encoded
+  plaintext, `Path=/s/<token>`) so every later child request stays unlocked
+  without repeating the password in URLs. `GET ?password=` unlocks too and
+  sets the same cookie. The shared `<head>` was extracted into
+  `share_head.html`; `share_entries.html` serves as both the standalone
+  `/children` fragment and the folder page's include.
+- **`GET /s/{token}/children?dir=<rel>`:** one directory level as a fragment,
+  jail-contained via `storage::resolve_within` (empty `dir` = the share root,
+  escapes rejected). Subfolders lazy-load on first open — a plain-JS
+  capture-phase `toggle` listener (toggle doesn't bubble) + `fetch`; no htmx
+  needed. Locked shares answer with a message fragment, not a bare 403.
+- **`GET /s/{token}/download?path=<rel>`:** folder shares stream one child
+  file (jail-contained; 400 when the path is a folder; 302 → the listing when
+  no `path` is given); file shares ignore `path`. Download counter bumps per
+  child download.
+- **`GET /s/{token}/download.zip`:** the whole tree as a streaming STORE-only
+  zip — `spawn_blocking` walker + bounded mpsc (backpressure keeps memory flat
+  on huge folders) bridged into actix's streaming body via a small
+  `ChannelStream`. Files >4 GiB / folders >65 535 entries get zip64 records;
+  version-made-by 0x0314 + unix external attrs; DOS timestamps from mtime;
+  symlinks skipped; sorted names; an empty folder yields a valid empty
+  archive. Direct deps `crc32fast` + `futures-core` (both already in the
+  lockfile — zero added compilation). Non-ASCII folder names survive via the
+  RFC 5987 `filename*` form.
+- **UI fixes:** the Share… context-menu entry is no longer gated on
+  `!menu.target.is_dir` (folders were always shareable via the dialog; only
+  the button was hidden); `tree_json` now counts shares on directory rows
+  (the `if is_dir { 0 }` gate dropped) so a shared folder shows its link icon.
+- **Tests:** new `share_directory_tree` (landing listing, `/children`
+  fragments, `?path=` child download + traversal clamp, 302 redirect, zip
+  headers + tree names, tree share_count=1 for the folder row, password
+  cookie unlock via query + POST + wrong-password re-show, locked children
+  message, expiry 410 on download and zip). Suite now 63/63.
+
+### 2.6r Shares survive index rebuilds: snapshot + restore (2026-12-19)
+
+Re-indexing a user from the admin console (and the post-rsync re-index,
+renames, and WebDAV MOVEs) used to delete every public share for that user:
+`public_shares.file_id` is `ON DELETE CASCADE`, and each rebuild path deletes
+the `files_metadata` rows before re-syncing — so the shares died with the old
+rows even though the files themselves survived, and the re-sync handed out
+brand-new autoincrement `file_id`s.
+
+- **Fix:** `storage::snapshot_shares` (identity + item path of every share
+  under a prefix) captures the shares before the destructive delete;
+  `storage::restore_shares` re-inserts them after the re-sync, re-pointed at
+  the item's new row — exact matches map `from → to`, descendants get their
+  prefix swapped. Shares whose item genuinely no longer exists are dropped;
+  `ON CONFLICT(token) DO NOTHING` guards against duplicates.
+- **Wired into all four rebuild paths:** admin `POST /admin/reindex`, the
+  post-rsync background re-index (`ssh_rsync`), the files-UI rename (file and
+  directory), and the WebDAV `MOVE` handler (file and directory; cross-user
+  moves drop the share, matching Nextcloud).
+- **Tests:** `reindex_preserves_shares` (web_ui: re-index + file/directory
+  renames keep shares serving, no duplicate rows) and a MOVE extension of
+  `webdav_roundtrip` (share row re-pointed at the moved file's new row).
+  Suite 65/65.
+
+### 2.6s Upload hardening: chunked drops, abort cleanup, staging sweep (2026-12-19)
+
+A 1759-file drop exposed the single-giant-XHR design: the browser streamed
+819 files (4.29GB) in ~5s, then the client-side transfer stalled — the
+progress bar sat at ~100% (Firefox counts bytes handed to the network layer,
+not bytes delivered; whatwg/xhr#361) while the server waited on a request
+that would never finish, with nothing committed and 819 orphaned `.part`
+staging files (which a later admin re-index then indexed as real files).
+
+- **Client batching (`templates/files.html`):** a drop is now sent as a
+  sequence of chunked requests — ≤200 files and ≤1 GiB each, sequential,
+  overall progress across chunks; a chunk that dies on a network error or
+  5xx is retried once (the server commit is rename-based and idempotent, so
+  a lost-response retry is safe). Empty-folder `dname` markers ride with the
+  last chunk.
+- **Abort cleanup (`src/web/files.rs`):** the upload handler tracks every
+  staging file it creates and deletes them all on any error exit —
+  cancelled, stalled (EOF without the closing boundary), or over-quota
+  requests no longer leave `.part` orphans. The three ad-hoc deletion loops
+  folded into the single cleanup.
+- **Staging-directory prune (`src/web/files.rs`, follow-up):** the commit's
+  renames empty the hidden staging directories they came from (`.2025/`
+  and friends), and nothing removed the dirs themselves — a successful
+  upload left an empty `.2025/` behind (observed live after the
+  re-upload). The handler now prunes every directory between the upload
+  target and each staged file (`prune_empty_staging_dirs`, deepest-first,
+  empty-only — a dir still holding content or another in-flight upload's
+  files survives because rmdir fails on ENOTEMPTY), on both the commit and
+  the error paths; the abort path's cleanup covers the dirs too.
+- **Batched ETag propagation (`src/webdav/storage.rs`, `src/web/files.rs`):**
+  the upload commit propagated per file — each file re-read every sibling
+  row of its directory and rewrote the directory ETag (O(files × children)
+  per drop; every file changes the digest, so the unchanged-short-circuit
+  never fired mid-burst), and the per-file rewrites multiplied WAL frames
+  into checkpoint stalls (the source of the `sqlx` slow-statement warnings
+  seen during multi-GB drops). The commit now upserts rows
+  (`sync_entry_row`, no propagation) and runs one bottom-up pass per touched
+  directory (`propagate_dir_etags`, deepest first — later passes find the
+  digests unchanged and stop immediately); `sync_entry` keeps the per-entry
+  behavior for single-write callers. Converges to the same ETags the
+  re-index's bottom-up `sync_subtree` pass produces (regression test).
+- **Staging sweep (`src/webdav/storage.rs`, scheduled in `main`):** a
+  background task at startup and every 6 hours removes orphaned staging
+  files (`<name>.<nanos>.part`, numeric-suffix check spares genuine
+  `.part`-named user files) older than 6 hours, plus empty hidden directories
+  older than that, drops their `files_metadata` rows (the tree UI lists from
+  the index), and recomputes `used_bytes` per affected user.
+- **Tests:** `aborted_upload_leaves_no_orphans` (raw-socket client vanishes
+  mid-body; no `.part` or staging dirs survive), `upload_leaves_no_staging_dirs`
+  (nested relative-path upload commits with no staging dirs behind),
+  `upload_batched_etags_match_reindex` (batched propagation converges to the
+  re-index's ETags), and `sweep_stale_parts_deletes_orphans` (stale file +
+  emptied hidden dir + pre-existing empty hidden dir removed, fresh staging
+  file and user `.part` file kept, rows dropped, quota recomputed). Suite
+  69/69. Live: startup sweep deleted the three planted artifacts
+  (`deleted=3`, quota recompute −10 bytes); sequential chunked uploads + a
+  dname-only chunk committed correctly; a nested-path upload against the new
+  binary left zero hidden dirs; the empty `.2025/` leftover was removed by
+  hand. A real 1759-file / 7.3GB drop against the batched-propagation binary:
+  11 chunks, 28s end-to-end, flat per-chunk timing (the old binary degraded
+  from 2–3s to 5–7s on late chunks under the O(n²) propagation), one
+  slow-statement warning at 1.05s (I/O-contention spike, previously 2.15s).
+
+### 2.6q Share listing panels: admin console + settings (2026-12-19)
+
+A view into public access of the data, for operators and owners alike.
+
+- **Admin console (`/admin`)** — new "Public Share Links" panel listing
+  every share across all users (newest first): owner, item path (folder/file
+  icon), password Set/Open badge, expiry (`expires YYYY-MM-DD` /
+  `expired …` / `Never`), download count, creation date, the `/s/<token>`
+  link, and a Revoke button. Summary line: total / active / password-
+  protected / expired counts. `POST /admin/share-delete` revokes any share
+  (no owner check) and re-renders the dashboard.
+- **Settings (`/settings`)** — new "My Public Share Links" card with the same
+  columns minus the owner, scoped to the viewer; `POST /settings/share-delete`
+  revokes one of the viewer's own shares (owner-scoped delete — a forged
+  token 404s).
+- Shared listing code lives in `src/web/mod.rs`: `ShareListRow`,
+  `share_expiry_display` (date-only rendering from the stored
+  `%Y-%m-%dT%H:%M:%SZ` timestamp), and `load_share_rows` (one query shape,
+  optionally user-scoped, newest first). No new migrations, deps, or
+  endpoints beyond the two revoke posts.
+- **Tests:** new `share_listing_panels` (admin sees all owners/rows; settings
+  shows only the viewer's; non-admin gets 403; both revoke paths work and are
+  scoped correctly; empty states render). Suite now 64/64.
+
+### 2.6t Live stress-test session: 100k-file drop, WebDAV auth, memory probe (2026-12-19)
+
+The user live-tested large uploads against the batched-propagation binary
+(`d20f41a`) on :8081. Result: everything verified at 57× the earlier
+stress-test's file count, plus the first authenticated WebDAV session and
+a blanket Web UI endorsement ("looking and performing fantastic").
+
+- **Batched propagation proven at scale (`e2e-drug-app`):** a
+  100,686-file + 9,625-dir + 5.79 GB project directory dropped in 111.8 s
+  (22:28:57→22:30:49Z) as 504 chunks (503×200 + 86 — exactly the client's
+  ≤200-file batching). Zero WARN/ERROR for the whole burst — not even the
+  1 s slow-statement warnings that fired on drops this size before the
+  fix. Post-hoc audit: DB file rows = disk files = source files (100,686);
+  per-file path+size diff against the source: 100,686/100,686 match, zero
+  paths unique to either side; dir rows 9,625 = source 9,625; quota
+  indexed+trash = `used_bytes` byte-exact; zero `.part`/staging-dir
+  debris; RSS flat at 592 MB. A forced admin re-index (20.1 s over ~101k
+  rows) converged to the identical etag hash before/after — batched
+  propagation provably equals the re-index on this tree. The 204 MB `du`
+  gap vs. the source was 3 hardlinked files (each linked twice): `du`
+  dedupes shared inodes; the upload correctly copies every path
+  individually (all-entries sum = DB = server, exact).
+- **Other drops in the same session:** `nerd-fonts` 8.74 GB / 3,689 files /
+  21 chunks / 58 s with zero warnings (DB==disk byte-exact); small drops
+  (`allegro-sensor-pd`, `Office Document Scans`) clean; trashbin
+  empty/purge arithmetic byte-exact.
+- **WebDAV + app-password auth verified live:** the user created an app
+  password in Settings (22:21:07Z) and mounted the server — first
+  authenticated WebDAV session (OPTIONS 200, PROPFIND 207, MKCOL 201, 6
+  PUTs; a 133-file `Financial` folder then moved by silent rsync over SSH).
+- **DnD "stall" root-caused to the desktop, not the server:** zero drop
+  POSTs after 21:46:35Z while the UI showed an upload in progress; kernel
+  hung-task warnings showed `xdg-document-portal` wedged in
+  `fuse_reverse_inval_entry` with `/run/user/1000/doc` dead (11 queued
+  `stat`s). Aborting the FUSE connection (`echo 1 >
+  /sys/fs/fuse/connections/<n>/abort`) recovered the drop path
+  immediately; systemd auto-restarted the daemon. Recurrence fix: the same
+  one-liner, or `systemctl --user restart xdg-document-portal`. Control
+  upload+delete exonerated the server throughout.
+- **Memory ratchet diagnosed and accepted:** thumbnail full-res decodes +
+  glibc fragmentation grew RSS 13 MB → ~580 MB (HWM 1.87 GB during
+  photo-grid browsing). gdb/`malloc_trim` probes + a `MALLOC_ARENA_MAX=2`
+  A/B showed the retention is glibc arena behavior, not a leak. The user
+  accepted the ~580 MB footprint as-is; no jemalloc/decode-cap work.
+
+### 2.6u Nextcloud desktop-client V1 attempt — connection-check fixes (2026-12-19)
+
+The user finally ran the Nextcloud desktop client (mirall build 43512)
+against :8081. Login Flow v2 worked end-to-end (`POST /index.php/login/v2`
+→ browser approval → poll → app password; OCS user + capabilities +
+PROPFIND all 200/207), but the wizard's connection check failed:
+
+- `HEAD /remote.php/dav/files/j2/` → **404** — `serve()` answered 404
+  "is a directory (use PROPFIND)" for HEAD on a collection. The client's
+  `EntityExistsJob` reads 404 as "root missing" and falls back to MKCOL.
+- `MKCOL /remote.php/dav/files/j2/` → **403** — `mkcol()` answered
+  Forbidden for an existing target; the client treated that as fatal
+  (`ContentAccessDenied`, wizard aborts).
+
+Fixes (`src/webdav/handlers.rs`, `src/error.rs`):
+
+- **HEAD on a collection answers 200** with no body (real-Nextcloud
+  behaviour); GET on a collection stays 404.
+- **MKCOL on an existing resource answers 405 Method Not Allowed** (new
+  `AppError::MethodNotAllowed` variant) — the Sabre convention, completing
+  the MKCOL-exists half of D4.
+- New test `head_on_collection_200_and_mkcol_exists_405` (root HEAD 200 +
+  empty body, root MKCOL 405, subfolder 201/200/405, GET-on-collection
+  still 404). Suite 70/70. Live: HEAD root 200, MKCOL root 405, PROPFIND
+  207, HEAD on files still 200.
+- Not a defect (noted): the client's avatar fetch
+  (`/remote.php/dav/avatars/j2/80.png`) 404s — no avatar support; the
+  client proceeds regardless. A placeholder-avatar endpoint is optional
+  polish.
+
+### 2.6v rsync absolute-path rewrite; machine reboot during a build (2026-12-19/20)
+
+User report while the desktop-client sync was running: `rsync -avz -e 'ssh
+-p 2222' . j2@localhost:/files/` failed with `mkdir "/files" failed:
+Permission denied`, and `rsync ... go j2@localhost:/` failed the same way.
+Root cause: the D24 drift — the SSH server jailed rsync via the child's cwd
+only, so the remote path rsync passes as the last positional argument of
+`rsync --server ... . <path>` resolved against the real filesystem root for
+absolute paths (mkdir at `/` → EACCES).
+
+Fix (`src/ssh_rsync/mod.rs`; implements docs/SSH_RSYNC_SPEC.md §3.3): the
+last positional argument is now rewritten to resolve under the user's files
+root before spawning —
+
+- `~` / `~/...` address the files root (otherwise `sh` would expand `~` to
+  the server process's `$HOME`, outside the jail).
+- A leading `files` component aliases the root, so `/`, `/files/`, and
+  `/files/<x>` address `<root>` and `<root>/<x>` (the Nextcloud-style layout
+  form users reach for); a literal `files` subdirectory stays reachable as
+  `/files/files/<x>`.
+- Paths already absolute under the jail pass through; `..` is resolved
+  lexically and anything popping past the root is rejected with a channel
+  failure (WARN logged).
+- Trailing slashes are preserved (rsync's `dir` vs `dir/` contents-vs-directory
+  rule applies on the remote side); the command is re-quoted for `sh -c`.
+- The cwd jail stays as defense in depth. Push (receiver) and pull
+  (`--sender`) are covered by the same rewrite — the last positional
+  argument is the server-side path in both directions.
+
+Tests: 11 new unit tests (resolver alias/tilde/traversal/already-absolute
+cases, command rewriting, shell tokenizer + quoter) and e2e
+`ssh_rsync_absolute_paths_land_in_files_root` (`/dest/`, `/files/`, and `/`
+pushes land in the files root; absolute-source pull works). Workspace 82/82,
+clippy `-D warnings` clean. Live: `/files/` and `/` pushes land in the jail,
+absolute pull round-trips, `/../etc/hostname` is rejected (WARN + exit 255);
+HEAD/PROPFIND/MKCOL spot-checks still pass on the restarted server.
+
+Build/infra note: the machine rebooted mid-build (23:37 UTC), leaving a
+zero-length release rlib — cargo 1.100 stores per-unit fingerprints under
+`target/release/build/<pkg>/<hash>/`, so `cargo clean -p` did not catch the
+corrupt unit; deleting the unit directory forced a clean recompile (46 s).
+The reboot also took down the test env and the Nextcloud client; the client
+process is no longer running and needs a user restart — its sync resumes
+etag-based (≈14k of 100k files / ≈291 MB of ≈7.96 GB had completed, zero
+errors/warnings, before the reboot). The test env was restarted 23:50 UTC on
+the fixed binary; sampler + watcher were recreated under /tmp/opencode.
+
+Addendum (second crash + real-world verification): the machine crashed again
+23:55 UTC — 18 minutes into the previous boot. The user brought the env back
+up (01:00 local) and re-ran the real push: `rsync -avz -e 'ssh -p 2222' ./go
+j2@localhost:/` — **834 MB / 33,087 files, disk == source exact** (the first
+real-world use of the path rewrite). The crash had killed the previous server
+mid-connection, so the disconnect re-index never ran and `files_metadata`
+lacked the `go/` subtree — but the listings are disk-driven (the tree API
+`read_dir`s and the PROPFIND walk reads the filesystem), so the UI and WebDAV
+clients saw `go/` correctly all along; only the index rows and `used_bytes`
+were stale. `POST /admin/reindex` healed it in 26.6 s: +36,930 rows
+(33,087 files + 3,843 dirs), `used_bytes` +767,358,586 — byte-exact vs. the
+rsync-reported total size. Crash forensics: both crashes left the journal
+ending abruptly (no kernel panic, OOM, thermal, or MCE traces — only benign
+hwmon ACPI-EC race noise); `last -x` shows the same "crash" end-state on two
+earlier Dec 16 sessions, so this points at hardware/power rather than
+my-jcloud (server RSS stayed flat ≈390 MB throughout). Sampler + watcher were
+lost again in the second crash and were recreated.
+
 ### 2.7 Branch/promotion state
 
-- `dev` = working branch (25 commits; includes dev-only `d4f4ca4`).
-- `main` = 24 commits, **21 ahead of `origin/main`** (`fac938c`), unpushed.
+- `dev` = working branch (52 commits; includes dev-only `d4f4ca4`; the
+  optimization sweep §2.6o added eight: `fa347ad` build, `14a6c19` db,
+  `bd17912` auth, `130a0ba` webdav, `0b05b2b` candidates doc, `f496474` web,
+  `f7a9c66` deploy, `fbd7040` docs; directory sharing §2.6p, the share
+  listing panels §2.6q, the share-preserving rebuilds §2.6r, and upload
+  hardening §2.6s (with its staging-dir prune and batched-propagation
+  follow-ups) add six more; the §2.6t status/IRL docs refresh adds one;
+  the §2.6u connection-check fixes and the §2.6v rsync path rewrite add
+  two more; the §2.6v crash-recovery addendum adds one more).
+- `main` = 25 commits (tip `d819d77`, cherry-picked status docs),
+  **22 ahead of `origin/main`** (`fac938c`), unpushed; `dev` is 28 ahead of
+  `main` by patch (43 by SHA) — `main`'s 17 unique commits are 15
+  cherry-picks from `dev` plus two `main`-only (`48ba9a3` test-env
+  procedure, `538d22c` feature-triage baseline).
 - Promotion flow used: `git checkout main && git cherry-pick <sha>` — D6, D2,
   D7, D1 all cherry-picked cleanly (`696a07a`, `dfd05f0`, `7739726`, `e391fcb`).
 
@@ -106,18 +922,45 @@ headless-Chromium walkthrough (two latent bugs fixed en route: Tailwind v4
 
 ## 3. Currently verified state
 
-- **Tests:** 27/27 green on `dev` and `main` — 1 lib unit (`parse_basics`),
-  `auth_flow` 3, `discovery` 3, `ssh_rsync` 3, `web_ui` 6, `webdav` 11.
-- **Live server (:8081, user `jgtaylor`):** spot-checked end of the D-series
-  round — capabilities `undelete=true`, OCS 412 without `OCS-APIRequest`,
+- **Tests:** 82/82 green on `dev` — 32 lib unit (12 in the `jcloud-media`
+  crate + 9 in the app lib, see §2.6n; 11 `ssh_rsync` path-rewrite units,
+  §2.6v), `auth_flow` 4, `discovery` 3, `ssh_rsync` 4, `web_ui` 27,
+  `webdav` 12. Includes the E1 tree-view JSON API
+  tests (§2.6d), the folder-tree upload test (§2.6e), the trashbin/rename
+  tests (§2.6g), the thumbnail/media-metadata tests (§2.6l), the EXIF
+  SHORT-panic regression (§2.6m), the directory-share and share-listing
+  tests (§2.6p/§2.6q), the share-preserving rebuild regression (§2.6r), the
+  upload-hardening tests (§2.6s), the desktop-client connection-check
+  regression (§2.6u), the rsync absolute-path rewrite tests (§2.6v), and
+  the §2.6o sweep adaptations
+  (partitioned thumb cache, lazy `/files/details` fragment, streaming
+  uploads).
+- **Clippy:** `--all-targets -D warnings` clean.
+- **Live stress test (2026-12-19, §2.6t):** a 100,686-file / 9,625-dir /
+  5.79 GB drop committed in 111.8 s as 504 chunks with zero WARN/ERROR;
+  DB = disk = source byte-for-byte (per-file diff 100,686/100,686 match);
+  forced re-index converged to the identical etag hash; quota byte-exact;
+  zero debris; RSS flat at 592 MB. First authenticated WebDAV mount (app
+  password via Settings) verified; the user endorsed the Web UI at scale
+  ("looking and performing fantastic").
+- **Live server (:8081, `data-test-20261219` — user's real file tree):**
+  iPhone-JPEG EXIF previews render all tags after the SHORT-panic fix;
+  keyboard tree navigation verified row-by-row in headless Chromium (§2.6m);
+  EAC3/HEVC mkv streams perfectly but needs browser-side EAC3/HEVC decoders
+  (accepted behavior, §2.6m). Sweep spot-checks (§2.6o): thumb 200 + ETag then
+  304 on revalidation, partitioned cache layout under `thumbs/<user-hash>/`,
+  gather sidecars under `thumbs/gather/`, details fragment serving ID3
+  metadata, compose healthcheck command verified against `/status.php`.
+  Earlier D-series round (user `jgtaylor`):
+  capabilities `undelete=true`, OCS 412 without `OCS-APIRequest`,
   DAV ranges 206/416, web-UI range 206, `If-None-Match` → 304, full trashbin
   flow (soft delete → quota retained → list → download → restore/409 →
   permanent delete → quota freed).
 - **IRL:** Dolphin mount verified; bulk-transfer + CPU analyses in
   `docs/IRL_TESTS.md` with graphs.
-- **Known deferred warnings:** 4 unused deps (`actix-files`, `dav-server`,
-  `quick-xml`, `rust-embed`) + pre-existing `ShareTemplate` never-read
-  fields. Addressed by D15 housekeeping (todo).
+- **Warnings:** none — the four unused deps (`actix-files`, `dav-server`,
+  `quick-xml`, `rust-embed`, plus `walkdir`) were removed in the A1 commit;
+  clippy `--all-targets -D warnings` is clean.
 
 ---
 
@@ -127,66 +970,152 @@ headless-Chromium walkthrough (two latent bugs fixed en route: Tailwind v4
 
 | # | Item | Status |
 | --- | --- | --- |
-| V1 | Live desktop-client sync session | **Unblocked** (all D-items landed) — not yet run |
+| V1 | Live desktop-client sync session | **Partial** — first session (2026-12-19 22:58 UTC) transferred ≈14k/100k files / ≈291 MB of ≈7.96 GB with zero errors before a machine reboot (§2.6u/§2.6v); the client process did not survive and needs a user restart — sync resumes etag-based |
 | V2 | Android Login Flow without spurious alert (M9) | Not yet run |
 | V3 | UNVERIFIED-items list (extendedSupport readers, Android capability-parse failure semantics, `webdav-root` consumers, `files.locking` origin, 424 semantics) | Carried; none block MVP |
 
-### 4.2 Remaining protocol hardening (11 of D1–D15)
+### 4.2 Remaining protocol hardening (8 of D1–D15)
 
 | Item | One-liner | Impact |
 | --- | --- | --- |
-| D3 | Quota exceeded → 507 (currently 403) | Low — clients treat both alike |
-| D4 | Sabre error-code alignment (PUT-on-dir 409, MKCOL-exists 405, etc.) | Low — clients don't branch |
-| D5 | `WWW-Authenticate: Basic realm` on 401s | Low — masked by Login Flow today |
-| D8 | Upload staging cleanup (72 h TTL) | Medium — orphans accumulate once chunked uploads are exercised live |
+| ~~D3~~ | ~~Quota exceeded → 507 (currently 403)~~ ✅ (§2.6i — Web UI uploads + editor saves enforce quota) | Done |
+| D4 | Sabre error-code alignment (~~MKCOL-exists 405~~ ✅ §2.6u; PUT-on-dir 409, MKCOL-parent-missing 409, MOVE/COPY dest-parent 409/415 remain) | Low — clients don't branch |
+| ~~D5~~ | ~~`WWW-Authenticate: Basic realm` on 401s~~ ✅ (§2.6h — unblocks KIO/Dolphin) | Done |
+| ~~D8~~ | ~~Upload staging cleanup (72 h TTL)~~ ✅ (§2.6s — 6 h lazy sweep + abort cleanup + staging-dir prune; live-verified zero-debris across a 504-chunk drop) | Done |
 | D9 | ETag granularity (same-second same-size rewrite collision) | Medium — known correctness limit; change counter or ctime |
 | D10 | `Depth: infinity` recursion | Low-Medium — desktop uses Depth: 1; third-party tools may need it |
 | D11 | Login Flow niceties (TTL 1200 s, 128-char tokens, path-style URLs) | Very low — byte-parity only |
 | D12 | More OCS user fields (groups, language, timezone, quota %) | Low |
 | D13 | `oc:checksums`, `oc:quota-*` PROPFIND properties | Low — client tolerates absence |
 | D14 | `Overwrite` header on MOVE/COPY (412 semantics) | Low — rare sync edge |
-| D15 | Housekeeping: drop unused deps, create `docs/API_SPEC.md`, align AGENTS.md | Hygiene |
+| D15 | ~~Housekeeping: drop unused deps, create `docs/API_SPEC.md`~~ ✅ (2026-12-18); remaining: align AGENTS.md tech-stack claims | Hygiene |
 
 ### 4.3 Product features (D16–D25, none started except D1-class work)
 
 D16 versioning · D17 file drop · D18 favorites · D19 external-storage mounts ·
 D20 activity feed · D21 file locking · D22 encryption at rest ·
 D23 complete offboarding lifecycle (state machine, wipe-after-archive, purge
-path — archiving itself works) · D24 SSH/rsync spec alignment (argv parsing,
-`--safe-links`, quota pre-check; `last_used_at` never updated) · D25
-`app_passwords.last_used_at` hygiene.
+path — archiving itself works) · D24 SSH/rsync spec alignment (~~remote-path
+rewriting~~ ✅ §2.6v; `--safe-links`, quota pre-check, dangerous-flag
+rejection remain) · D25 `app_passwords.last_used_at` hygiene.
 
 ### 4.4 UI gaps (design ↔ backend, deliberately omitted during the Stitch round)
 
-- No "Shared Links" nav item / page; no trashbin page (D1 follow-up — DAV-only restore for now).
-- No modified-date column in the file browser.
-- Admin: no per-user re-index / purge / quota-edit / role-select controls.
+- No dedicated "Shared Links" page — listing panels live in the admin
+  console + Settings (§2.6q); ~~no trashbin page~~ (done: §2.6g).
+- No modified-date column in the tree view (the detail pane shows Modified; a sortable column would need list-level mtimes — already in `/files/tree`).
+- Admin: ~~no per-user actions~~ (done: edit user + password reset §2.6b, share revoke §2.6q); per-user re-index / purge / quota-edit controls still missing (re-index exists as a POST-only admin API).
 - App passwords: no revoke UI.
-- Files: no rename/move in the web UI (DAV MOVE exists).
+- Files: no rename/move in the web UI (DAV MOVE exists). **Done since:** tree view + detail pane + context menu (Download/Edit/Share/Delete) + drag-and-drop upload + in-browser text editor (§2.6d).
 
 ### 4.5 Repo hygiene
 
-- No `README.md` at repo root (vision lives in `AGENTS.md`/`docs/`).
-- `docs/API_SPEC.md` referenced by `AGENTS.md` but missing (seed content is
-  the triage doc — see D15).
+- ~~No `README.md` at repo root~~ — exists (vision, auth modes, config table).
+- ~~`docs/API_SPEC.md` referenced by `AGENTS.md` but missing~~ — created
+  (§2.6d); full HTTP inventory + JSON contracts for the web file API.
 - 21 unpushed commits on `main`; push decision pending (suggest after V1).
 
 ---
 
 ## 5. Todo list
 
+> Performance/correctness sweep status lives in
+> `docs/OPTIMIZATION_CANDIDATES.md` (§2.6o): Tiers 0–2 executed on `dev`;
+> Tier 3/4 deferred.
+
+### P0 — A1: Authelia-optional auth with local login fallback (new requirement)
+- [x] **A1** Decouple the project from Authelia: keep header-auth support, but fall back to
+  a Nextcloud-style local login (username + password, Argon2id hash in the DB) when
+  `Remote-User` headers are absent. Every web-UI page requires header auth OR local auth;
+  otherwise 302 → `/login`. Detailed execution plan:
+  `~/.opencode/plan/authelia-optional-local-login.md`.
+  - [x] A1.1 Migration `0003_user_password.sql`: nullable `password_hash TEXT` (+
+    `password_updated_at TEXT`) on `users`; `set_password` / `verify_user_password` /
+    `get_password_hash` in `src/auth/users.rs`; argon2 round-trip unit tests.
+  - [x] A1.2 Shared `src/auth/passwords.rs` (argon2 hash/verify) used by app passwords
+    and local passwords (refactor out of `app_passwords.rs`).
+  - [x] A1.3 `actix-session` cookie-session + `auth.session_secret` config (auto-generate,
+    persist to `<data_dir>/db/session_secret`); `src/auth/sessions.rs` (issue/read/delete).
+  - [x] A1.4 `templates/login.html` (Nextcloud-style card) + `src/web/login.rs`:
+    `GET /login` (form; `?redirect=`; already-authed redirect), `POST /login`, `/logout`;
+    register routes in `src/main.rs`.
+  - [x] A1.5 UI gate: `web_context` in `src/web/{files,settings,admin}.rs` resolves
+    headers-then-session; `None` → 302 `/login?redirect=<current>` (incl. HTMX POSTs).
+    `authenticate_dav` (WebDAV/OCS/Basic) unchanged.
+  - [x] A1.6 `login_v2_browser`: no `Remote-User` → approve via session cookie, else
+    redirect to `/login?redirect=/index.php/login/v2?loginToken=…`.
+  - [x] A1.7 Password admin: admin UI set/reset, Settings change-password, cold-start
+    bootstrap admin-creation form (audit-log row).
+  - [x] A1.8 Tests: extend `tests/web_ui.rs` + `tests/auth_flow.rs`; all green.
+  - [x] A1.9 Docs: root `README.md` (new), `deploy/README.md`, `docs/CONFIG_AND_PODMAN.md`,
+    `docs/ARCHITECTURE.md`, `docs/DATABASE_SCHEMA.md`.
+
+### P1 — Admin user management + hygiene (completed 2026-12-18)
+- [x] **B1** Status enforcement across auth channels (verified: login POST,
+  header auth, Basic/app passwords, session cookie, and SSH keys all reject
+  non-`active` users; no code change needed).
+- [x] **B2** `users::audit_user_edit` (`USER_EDIT` audit rows with old→new diff).
+- [x] **B3** `GET/POST /admin/edit` handlers (RBAC via `require_admin`; email
+  uniqueness; role/status validation; last-active-admin protection; blank
+  quota = unlimited; suspend revokes sessions; self-edit allowed).
+- [x] **B4** `templates/admin_edit.html` pre-filled edit form.
+- [x] **B5** Per-row Edit button in `templates/admin.html`.
+- [x] **B6** Routes registered in `src/main.rs` and the `tests/web_ui.rs` harness.
+- [x] **B7** `admin_edit_flow` integration test (39/39 green).
+- [x] **B8** Docs: `docs/DATABASE_SCHEMA.md` drift fixed, root `README.md`.
+- [x] **C** Settings self-profile edit (`POST /settings/profile`, any role).
+- [x] **A** Zero clippy/compiler warnings: `--fix` batch + manual fixes; 5
+  MSRV `set_times` rewrites (rust-version stays 1.89); 5 unused deps removed.
+  Detailed plan: `~/.opencode/plan/edit-user-and-warnings.md`.
+
 ### P0 — declare MVP done (blocking)
 - [ ] **V1** Run the live desktop-client sync session against :8081 (verification plan item 1).
+  (2026-12-19: WebDAV mount + app-password auth live-verified, §2.6t; the
+  client's Login Flow v2 works and the connection-check blockers —
+  HEAD-on-collection 404, MKCOL-exists 403 — are fixed, §2.6u. Awaiting a
+  successful retry.)
 - [ ] **V2** Confirm Android completes Login Flow without the spurious alert.
 - [ ] After V1/V2: `git push origin main` (and `dev`) — 21+ commits staged.
 
 ### P1 — cheap, high-value hardening
-- [ ] **D15** Housekeeping: remove unused deps (`actix-files`, `dav-server`, `quick-xml`, `rust-embed`), create `docs/API_SPEC.md` from triage findings, align AGENTS.md tech-stack claims, add a root `README.md`.
-- [ ] **D3** Quota exceeded → 507 `InsufficientStorage` (variant already exists from D2 work).
-- [ ] **D5** `WWW-Authenticate: Basic realm="Nextcloud"` on 401 responses.
+- [x] **E1** Files tree view + detail pane + context menu + drag-and-drop
+  upload + in-browser text editor + JSON file API (2026-12-18, §2.6d).
+  44/44 tests, clippy clean, documented (API_SPEC, PROJECT_STATUS, README,
+  IRL_TESTS, ARCHITECTURE). Manual UI verification checklist added to
+  `docs/IRL_TESTS.md`.
+- [x] **E1.1** Drag-and-drop accepts whole folder trees and recreates them
+  faithfully (2026-12-18, §2.6e): entry-API tree walk client-side, relative
+  paths + `dname` empty-folder markers server-side, jail-safe path
+  sanitization. 45/45 tests, clippy clean.
+- [x] **E1.2** Trashbin management page (sidebar, tree view, restore /
+  permanent delete / empty) + All Files rename + create/rename/delete flow
+  verified end-to-end (2026-12-18, §2.6g). 47/47 tests, clippy clean.
+- [x] **E1.3** Media preview: images render inline, video/audio get HTML5
+  players (no autoplay) (2026-12-18, §2.6k). `media_kind` on meta/tree
+  JSON, `inline=1` download mode, Preview buttons + image row thumbnails.
+  49/49 tests, clippy clean.
+- [x] **E1.4** Media metadata + thumbnails + keyboard navigation (2026-12-19,
+  §2.6l): EXIF/ID3/MP4/EBML/RIFF/FLAC tag display on the preview page,
+  cached server-side thumbnails (D26 partial), arrow-key tree navigation.
+  61/61 tests, clippy clean.
+- [x] **Hotfix round** (2026-12-19, §2.6m): EXIF SHORT-tag panic that killed
+  iPhone-JPEG previews (`45c2d22`); Alpine `init` double-call that made
+  arrow-key navigation skip a row and double-load tree/trash lists
+  (`2fce801`). 62/62 tests, clippy clean.
+- [x] **D15** Housekeeping (partially done 2026-12-18): ~~remove unused deps~~
+  done (`actix-files`, `dav-server`, `quick-xml`, `rust-embed`, `walkdir`);
+  ~~root `README.md`~~ done; ~~create `docs/API_SPEC.md`~~ done (§2.6d —
+  full endpoint inventory + JSON contracts). Remaining: align AGENTS.md
+  tech-stack claims.
+- [x] **D3** Quota exceeded → 507 `InsufficientStorage` (variant already exists from D2 work).
+  (done 2026-12-18, §2.6i — Web UI uploads + editor saves now enforce quota; DAV PUT already did.)
+- [x] **D5** `WWW-Authenticate: Basic realm="Nextcloud"` on 401 responses
+  (done 2026-12-18, §2.6h — unblocks KIO/Dolphin WebDAV clients).
 
 ### P2 — robustness / correctness
-- [ ] **D8** Upload staging cleanup: 72 h TTL sweep on staging access (lazy, like trashbin purge).
+- [x] **D8** Upload staging cleanup (done 2026-12-19, §2.6s — 6 h lazy sweep
+  + abort cleanup + staging-dir prune; live-verified zero debris across a
+  504-chunk / 100k-file drop).
 - [ ] **D9** ETag granularity: fix same-second same-size collisions (content-change counter or ctime-based etag).
 - [ ] **D4** Sabre error-code alignment (PUT-on-dir 409, MKCOL-exists 405, MKCOL-parent-missing 409, MOVE/COPY dest-parent 409/415).
 - [ ] **D10** `Depth: infinity` recursion in PROPFIND.
@@ -197,13 +1126,32 @@ path — archiving itself works) · D24 SSH/rsync spec alignment (argv parsing,
 
 ### P3 — product features (nice-to-haves, pick by value)
 - [ ] **D23** Complete offboarding lifecycle (offboarding → archived → purged state machine; wipe-after-archive; `retain_until`; checksum manifest; audit rows).
-- [ ] **D24 + D25** SSH/rsync spec alignment + `last_used_at` hygiene (same touch surface).
+- [ ] **D24 + D25** SSH/rsync spec alignment (~~remote-path rewriting~~ ✅
+  §2.6v; `--safe-links`, quota pre-check, dangerous-flag rejection remain) +
+  `last_used_at` hygiene (same touch surface).
 - [ ] **D16** File versioning (retention patterns, 50 %-free-space cap).
+- **D26** WASM universal media player: embed a WebAssembly player
+  (e.g. ffmpeg.wasm / mpv.wasm) so containers/codecs browsers cannot play
+  natively (HEVC, some MKV/AV1 variants, DTS…) get software decoding +
+  transcoding fallback in the viewer, with server-side thumbnail
+  generation for large images. Native HTML5 playback stays the fast path.
+  - [x] Server-side thumbnails for images + audio cover art, cached JPEG
+    endpoint (2026-12-19, §2.6l).
+  - [ ] Video frame-grab thumbnails (ffmpeg-based; the test box has
+    `/usr/bin/ffmpeg` 7.1.6).
+  - [ ] WASM player for non-HTML5-native codecs.
+  - Live finding (2026-12-19, §2.6m): an EAC3 5.1 / HEVC mkv streams perfectly
+    but Firefox has no native EAC3/HEVC decoders — user accepted the
+    silent/no-video behavior for now; a server-side ffmpeg transcode endpoint
+    was considered and deferred.
+  - [ ] `media::gather()` currently reads whole files into memory — a 1.1 GB
+    mkv spikes RAM; seek-based parsing (or tail-read for MKV tags, which
+    usually live at EOF) would remove the spike.
 - [ ] **D17** File Drop (upload-only public shares flag).
 - [ ] **D18** Favorites (`oc:favorite` + PROPPATCH — requires adding PROPPATCH to dispatch).
 - [ ] **D20** Activity feed from `lifecycle_audit_log`.
 - [ ] **D19** External-storage mounts · **D21** file locking · **D22** encryption at rest (largest lifts; defer until demanded).
-- [ ] UI: trashbin page (restore/empty), shared-links page, modified-date column, admin per-user actions, app-password revoke, file rename/move.
+- [ ] UI: ~~trashbin page (restore/empty)~~ (done: §2.6g), shared-links page, modified-date column, ~~admin per-user actions~~ (done: edit user + password reset), app-password revoke, ~~file rename~~ (done: §2.6g; move = DAV MOVE only), ~~create/rename/delete directories from the UI~~ (done: §2.6g).
 
 ### Deferred (user decision pending)
 - [ ] kioworker fd-exhaustion (client-side; user collecting data — server work only if data implicates us).
@@ -216,18 +1164,19 @@ path — archiving itself works) · D24 SSH/rsync spec alignment (argv parsing,
 | --- | --- | --- |
 | Roadmap phases 1–6 | ~100% | All phases implemented and running |
 | MVP protocol parity (M1–M11) | 100% | Source-verified; **live client verification pending (V1/V2)** |
-| Web UI | ~90% | Stitch redesign complete; trash page, rename/move, admin actions missing (§4.4) |
-| rsync-over-SSH | ~95% | Working + indexed on disconnect; D24 spec-alignment pending |
+| Web UI | ~97% | Tree view/detail/context menu/DnD upload/editor (§2.6d); trashbin (§2.6g); shared-links panels (§2.6q); live-verified at 100k-file scale by the user 2026-12-19 (§2.6t); move missing (§4.4) |
+| rsync-over-SSH | ~97% | Working + indexed on disconnect; absolute/`~` remote paths rewritten into the jail (§2.6v); D24 remainder (`--safe-links`, quota pre-check) pending |
 | Deployment (Caddy/Authelia/Podman) | ~100% | Templates + Containerfile + compose; no known gaps |
-| Protocol hardening (D1–D15) | ~27% | D1, D2, D6, D7 done; 11 items remain, mostly low-impact |
-| Product features (D16–D25) | ~5% | Only trashbin (D1) landed; 9.5 items remain |
-| Verification plan | 0/3 | V1 unblocked and ready to run |
+| Protocol hardening (D1–D15) | ~53% | D1–D3, D5–D8 done (+D15 mostly); 7 items remain, mostly low-impact |
+| Product features (D16–D25) | ~7% | Trashbin (D1) + upload staging (D8) landed; 8 items remain |
+| Verification plan | 0/3 | V1 unblocked — client login flow works, connection-check blockers fixed (§2.6u); awaiting a successful sync-session retry |
 
 **Bottom line:** the app is functionally complete as an MVP — every roadmap
-phase and every M-item is implemented and unit/integration-tested; the only
-thing standing between it and "MVP done" is the live desktop-client sync
-session (V1) and the Android check (V2). Including all nice-to-haves, roughly
-**75–80%** of the remaining surface is optional polish (D3–D5, D8–D15) and
-optional product features (D16–D25); none of it blocks official-client sync.
-Recommended path: run V1/V2 → push → D15/D3/D5/D8 (a week of cheap wins) →
-then pick P3 features by demand.
+phase and every M-item is implemented and unit/integration-tested, and the
+build now has a live 100k-file stress test plus first-authenticated-WebDAV
+verification behind it (§2.6t); the only things standing between it and
+"MVP done" are the live desktop-client sync session (V1) and the Android
+check (V2). Including all nice-to-haves, roughly **75–80%** of the remaining
+surface is optional polish (D9–D15) and optional product features
+(D16–D25); none of it blocks official-client sync. Recommended path: run
+V1/V2 → push → D9 (a week of cheap wins) → then pick P3 features by demand.

@@ -96,7 +96,8 @@ async fn spawn_server_with(data_dir: PathBuf, version: Option<&str>) -> TestServ
     let pool = db::init_pool(&data_dir).await.expect("init pool");
 
     let server = HttpServer::new(move || {
-        let app = App::new()
+        
+        App::new()
             .app_data(web::Data::new(pool.clone()))
             .app_data(web::Data::new(cfg.clone()))
             .service(my_jcloud::api::status::healthz)
@@ -144,8 +145,7 @@ async fn spawn_server_with(data_dir: PathBuf, version: Option<&str>) -> TestServ
             .service(
                 web::resource("/ocs/v1.php/cloud/user")
                     .route(web::get().to(my_jcloud::api::ocs::ocs_user)),
-            );
-        app
+            )
     })
     .bind("127.0.0.1:0")
     .expect("bind");
@@ -168,9 +168,14 @@ async fn seed_user(server: &TestServer, username: &str) -> (String, String, Stri
     let user = auth::users::create_user(&pool, &cfg, username, &format!("{username}@example.com"), "user")
         .await
         .expect("create user");
-    let (_id, plain) = auth::app_passwords::create_app_password(&pool, &user.id, "Test Client")
-        .await
-        .expect("app password");
+    let (_id, plain) = auth::app_passwords::create_app_password(
+        &pool,
+        &user.id,
+        "Test Client",
+        &cfg.auth.session_secret,
+    )
+    .await
+    .expect("app password");
     (username.to_string(), plain, user.id)
 }
 
@@ -335,6 +340,52 @@ async fn webdav_roundtrip() {
     .await
     .expect("count");
     assert_eq!(count, 0, "metadata removed");
+
+    // Share preservation across MOVE: a share row pointing at the moved
+    // file must survive another MOVE, re-pointed at the item's new index
+    // row (the old row cascade-deletes, so restore must re-insert it).
+    let moved_id: i64 = sqlx::query_scalar(
+        "SELECT file_id FROM files_metadata WHERE user_id = ? AND rel_path = ?",
+    )
+    .bind(&user_id)
+    .bind("Documents/notes2.md")
+    .fetch_one(&pool)
+    .await
+    .expect("moved row id");
+    sqlx::query(
+        "INSERT INTO public_shares (id, token, user_id, file_id, password_hash, \
+         expires_at, download_count, created_at) \
+         VALUES (?, ?, ?, ?, NULL, NULL, 0, ?)",
+    )
+    .bind("share-move-test")
+    .bind("movesurvive")
+    .bind(&user_id)
+    .bind(moved_id)
+    .bind(crate::auth::users::now_utc())
+    .execute(&pool)
+    .await
+    .expect("share row");
+    let (status, _) = http(
+        server.addr,
+        "MOVE",
+        "/remote.php/dav/files/walter/Documents/notes2.md",
+        &[(auth.0.as_str(), auth.1.as_str()), ("Destination", "/remote.php/dav/files/walter/Documents/notes4.md")],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 201, "MOVE for share test");
+    let share_row: Option<(i64, String)> = sqlx::query_as(
+        "SELECT ps.file_id, fm.rel_path FROM public_shares ps \
+         JOIN files_metadata fm ON fm.file_id = ps.file_id \
+         WHERE ps.token = ?",
+    )
+    .bind("movesurvive")
+    .fetch_optional(&pool)
+    .await
+    .expect("share lookup");
+    let (file_id, rel_path) = share_row.expect("share survived the MOVE");
+    assert_eq!(rel_path, "Documents/notes4.md", "share follows the move");
+    assert_ne!(file_id, moved_id, "share re-pointed at the new row");
 
     server._handle.abort();
     std::fs::remove_dir_all(&data_dir).ok();
@@ -575,8 +626,10 @@ async fn auth_and_ocs() {
     let (username, password, _user_id) = seed_user(&server, "ocsuser").await;
     let auth = basic(&username, &password);
 
-    // No credentials -> 401
-    let (status, _) = http(
+    // No credentials -> 401 carrying the Basic challenge (WebDAV clients
+    // like KIO/Dolphin need `WWW-Authenticate` to know to resend their
+    // credentials; without it they never retry and report a bare failure).
+    let (status, headers, _) = http_with_headers(
         server.addr,
         "GET",
         "/remote.php/dav/files/ocsuser/",
@@ -585,6 +638,12 @@ async fn auth_and_ocs() {
     )
     .await;
     assert_eq!(status, 401, "unauthenticated -> 401");
+    assert!(
+        headers
+            .to_lowercase()
+            .contains("www-authenticate: basic realm=\"nextcloud\""),
+        "401 advertises the Basic challenge: {headers}"
+    );
 
     // Wrong password -> 401
     let wrong = basic("ocsuser", "WRONG");
@@ -1801,6 +1860,86 @@ async fn trashbin_soft_delete_and_restore() {
     .await
     .expect("docs row kept");
     assert!(doc_left >= 1, "unexpired entries survive the purge");
+
+    server._handle.abort();
+    std::fs::remove_dir_all(&data_dir).ok();
+}
+
+/// The Nextcloud desktop client's connection check HEADs the user root and,
+/// on 404, falls back to MKCOL'ing it — and treats a 403 from that MKCOL as
+/// fatal. HEAD on a collection must answer 200 (real-Nextcloud behaviour) so
+/// the client sees the root as present, and MKCOL on an existing path must
+/// answer 405 (Sabre convention, D4 partial).
+#[actix_web::test]
+async fn head_on_collection_200_and_mkcol_exists_405() {
+    let data_dir = temp_data_dir("head-collection");
+    let server = spawn_server(data_dir.clone()).await;
+    let (username, password, _user_id) = seed_user(&server, "headroot").await;
+    let auth = basic(&username, &password);
+    let auth_slice: [(String, String); 1] = [(auth.0.clone(), auth.1.clone())];
+
+    // The user root exists from the start: HEAD on it answers 200, no body.
+    let (status, body) = http(
+        server.addr,
+        "HEAD",
+        "/remote.php/dav/files/headroot/",
+        &auth_slice,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200, "HEAD on collection");
+    assert!(body.is_empty(), "HEAD on collection body empty");
+
+    // MKCOL on the existing root answers 405 (not 403).
+    let (status, _) = http(
+        server.addr,
+        "MKCOL",
+        "/remote.php/dav/files/headroot/",
+        &auth_slice,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 405, "MKCOL exists");
+
+    // A freshly created subfolder: HEAD 200, MKCOL-exists 405.
+    let (status, _) = http(
+        server.addr,
+        "MKCOL",
+        "/remote.php/dav/files/headroot/sub",
+        &auth_slice,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 201, "MKCOL sub");
+    let (status, _) = http(
+        server.addr,
+        "HEAD",
+        "/remote.php/dav/files/headroot/sub",
+        &auth_slice,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200, "HEAD on subfolder");
+    let (status, _) = http(
+        server.addr,
+        "MKCOL",
+        "/remote.php/dav/files/headroot/sub",
+        &auth_slice,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 405, "MKCOL sub exists");
+
+    // GET on a collection stays 404 (unchanged behaviour).
+    let (status, _) = http(
+        server.addr,
+        "GET",
+        "/remote.php/dav/files/headroot/sub",
+        &auth_slice,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 404, "GET on collection");
 
     server._handle.abort();
     std::fs::remove_dir_all(&data_dir).ok();

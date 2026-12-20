@@ -1,0 +1,9 @@
+[package]
+name = "jcloud-media"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+description = "Media metadata extraction for my-jcloud: hand-rolled EXIF/ID3/MP4/EBML/RIFF/FLAC parsers, no ffmpeg."
+
+[dependencies]
+image = { workspace = true }

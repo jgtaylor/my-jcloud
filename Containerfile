@@ -6,31 +6,36 @@ FROM docker.io/library/rust:1.99-slim-bookworm AS builder
 WORKDIR /app
 
 # Install build dependencies for the C parts of the dependency tree
-# (ring/sqlite/zstd via cc, OpenSSL for TLS-free native builds).
+# (ring/sqlite/zstd via cc). No OpenSSL: the build is TLS-free — russh uses
+# ring, sqlite3 links its bundled amalgamation, and `ldd` on the finished
+# binary shows no libssl/libcrypto (verified 2026-12-19).
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential \
     pkg-config \
-    libssl-dev \
     && rm -rf /var/lib/apt/lists/*
 
 # Cache dependency compilation (stub sources; real sources land below).
-# The crate has both a lib and a bin target, so both must be stubbed.
+# The workspace root has a lib and a bin target, and the jcloud-media member
+# crate has a lib target; all three stubs must exist for `cargo build` to run.
 COPY Cargo.toml Cargo.lock ./
-RUN mkdir -p src templates migrations && \
+COPY crates/jcloud-media/Cargo.toml ./crates/jcloud-media/Cargo.toml
+RUN mkdir -p src templates migrations crates/jcloud-media/src && \
     echo "fn main() {}" > src/main.rs && \
-    touch src/lib.rs && \
+    touch src/lib.rs crates/jcloud-media/src/lib.rs && \
     cargo build --release --locked && \
-    rm -rf src
+    rm -rf src crates/jcloud-media/src
 
-# Copy actual source, embedded templates, and SQLite migrations
+# Copy actual source, embedded templates, SQLite migrations, and workspace
+# member crates
 COPY src ./src
+COPY crates ./crates
 COPY templates ./templates
 COPY migrations ./migrations
 
-# Rebuild the application crate. `COPY` preserves source mtimes, which can
-# be older than the cached dependency build, so touch every .rs file to
-# force cargo to treat them as changed.
-RUN find src -name '*.rs' -exec touch {} + && cargo build --release --locked
+# Rebuild the workspace. `COPY` preserves source mtimes, which can be older
+# than the cached dependency build, so touch every .rs file to force cargo to
+# treat them as changed.
+RUN find src crates -name '*.rs' -exec touch {} + && cargo build --release --locked
 
 # --- Stage 2: Minimal Runtime Image ---
 FROM docker.io/library/debian:bookworm-slim

@@ -32,9 +32,14 @@ Because all users share the single container UID (1000), my-jcloud acts as a str
 	• Verify argv[0] == "rsync" and argv[1] == "--server". Reject any other binary.
 	• Reject dangerous flags if passed by a malicious client (e.g., --daemon, --config, --rsh, -e, --rsync-path, --temp-dir pointing outside user space).
 3. Path Rewriting & Traversal Protection:
-	• Standard rsync --server passes . followed by the remote path as the final argument(s).
-	• Resolve the requested remote path relative to /data/users/<username>/files/.
-	• Canonicalize and verify the resolved path starts with /data/users/<username>/files/ (preventing ../ directory traversal into other users' directories or /data/db/).
+	• Standard rsync --server invocations pass `.` followed by the remote path as the final positional argument (push: the destination; pull with `--sender`: the source). The last positional argument is always the server-side path, so that is what gets rewritten.
+	• The requested remote path is resolved relative to /data/users/<username>/files/ before the child is spawned:
+		- `~` and `~/...` address the files root (left unrewritten, `sh` would expand `~` to the server process's $HOME — outside the jail).
+		- A leading `files` component aliases the files root, so `/`, `/files/`, and `/files/<x>` address `<root>` and `<root>/<x>` (the Nextcloud-style layout form users reach for). A literal `files` subdirectory stays reachable one level deeper (`/files/files/<x>`).
+		- Paths already absolute under the jail are accepted as-is.
+	• Canonicalize lexically and verify the resolved path starts with /data/users/<username>/files/ (`..` pops that exceed the root are rejected with a channel failure, preventing ../ directory traversal into other users' directories or /data/db/).
+	• Trailing slashes are preserved: rsync distinguishes `dir` (the directory itself) from `dir/` (its contents) and that rule applies on the remote side.
+	• The spawned rsync also runs with its cwd set to the files root — defense in depth beneath the rewrite.
 	• Pass --safe-links (or --munge-links) to the spawned rsync server process so symlinks uploaded by a user cannot escape their jail directory.
 
 ## 4. Quota Enforcement & Post-Sync Reconciliation

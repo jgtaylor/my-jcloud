@@ -1,9 +1,12 @@
 pub mod admin;
 pub mod files;
+pub mod login;
 pub mod settings;
 pub mod share;
+pub mod trashbin;
 
 use actix_web::{HttpResponse, ResponseError};
+use actix_web::HttpRequest;
 use askama::Template;
 
 use crate::auth::users::UserRow;
@@ -47,6 +50,13 @@ pub fn quota_percent(used_bytes: i64, quota_bytes: i64) -> i64 {
     }
 }
 
+/// True when a finite quota is strictly exceeded. `quota_percent` clamps at
+/// 100%, so the UI needs this flag to render over-quota users distinctly
+/// (red bar) instead of looking identical to a user exactly at the limit.
+pub fn quota_over(used_bytes: i64, quota_bytes: i64) -> bool {
+    quota_bytes >= 0 && used_bytes.max(0) > quota_bytes
+}
+
 /// Human-readable space remaining on the quota; empty when unlimited.
 pub fn quota_available_display(used_bytes: i64, quota_bytes: i64) -> String {
     if quota_bytes < 0 {
@@ -75,6 +85,52 @@ pub fn url_encode_path(rel: &str) -> String {
     out
 }
 
+/// Percent-encode a single query-string component (RFC 3986 unreserved set).
+pub fn url_encode_component(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(byte as char)
+            }
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
+/// `302` redirect to the login page, preserving the originally requested URL
+/// in `?redirect=` so the user lands back where they were after signing in.
+pub fn login_redirect(req: &HttpRequest) -> HttpResponse {
+    let uri = req.uri().to_string();
+    HttpResponse::Found()
+        .insert_header(("Location", format!("/login?redirect={}", url_encode_component(&uri))))
+        .finish()
+}
+
+/// Map an auth failure of a browser-UI request to the login redirect.
+///
+/// `Unauthorized` (no Authelia headers and no valid local session) becomes a
+/// `302` to `/login?redirect=<uri>`; requests that carry explicit
+/// `Authorization` credentials keep the plain `401` so scripted clients are
+/// not bounced to an HTML page. Every other error renders as usual.
+pub fn ui_auth_error(err: AppError, req: &HttpRequest) -> HttpResponse {
+    match &err {
+        AppError::Unauthorized(_)
+            if req
+                .headers()
+                .get("Authorization")
+                .and_then(|v| v.to_str().ok())
+                .map(|s| !s.is_empty())
+                .unwrap_or(false) =>
+        {
+            err.error_response()
+        }
+        AppError::Unauthorized(_) => login_redirect(req),
+        _ => err.error_response(),
+    }
+}
+
 /// Shared context fields for authenticated pages.
 pub struct PageContext {
     pub user_name: String,
@@ -90,4 +146,96 @@ impl PageContext {
             is_admin: user.role == "admin",
         }
     }
+}
+
+/// One row of the public-share listings: everything an operator (admin
+/// console) or the owner (settings page) needs to see about public access —
+/// who owns the link, what it points at, whether a password protects it,
+/// when it expires, and how often it has been downloaded.
+pub struct ShareListRow {
+    pub token: String,
+    pub owner: String,
+    /// Path of the shared item relative to the owner's root.
+    pub path: String,
+    pub is_dir: bool,
+    pub password_set: bool,
+    /// Human-readable expiry: `Never`, `expires YYYY-MM-DD`, or
+    /// `expired YYYY-MM-DD`.
+    pub expiry_display: String,
+    pub expired: bool,
+    pub downloads: i64,
+    /// Creation date (`YYYY-MM-DD`).
+    pub created_display: String,
+}
+
+/// Format a share's expiry for the listing panels. Stored values are
+/// `%Y-%m-%dT%H:%M:%SZ`, so the date is the first ten characters; comparing
+/// the full timestamp against now decides `expired`.
+pub fn share_expiry_display(expires_at: Option<&str>) -> (String, bool) {
+    match expires_at {
+        None => ("Never".to_string(), false),
+        Some(value) => {
+            let date = value.get(..10).unwrap_or(value);
+            let expired = value < crate::auth::users::now_utc().as_str();
+            if expired {
+                (format!("expired {date}"), true)
+            } else {
+                (format!("expires {date}"), false)
+            }
+        }
+    }
+}
+
+/// Load share rows for the listing panels: `Some(user_id)` scopes to one
+/// user's shares (the settings page), `None` loads every share (the admin
+/// console). Newest first.
+pub async fn load_share_rows(
+    pool: &sqlx::SqlitePool,
+    user_id: Option<&str>,
+) -> Result<Vec<ShareListRow>, sqlx::Error> {
+    type Row = (String, String, String, bool, bool, Option<String>, i64, String);
+    let rows: Vec<Row> = match user_id {
+        Some(id) => sqlx::query_as::<_, Row>(
+            "SELECT ps.token, u.username, fm.rel_path, fm.is_dir, \
+             (ps.password_hash IS NOT NULL) AS password_set, \
+             ps.expires_at, ps.download_count, ps.created_at \
+             FROM public_shares ps \
+             JOIN users u ON u.id = ps.user_id \
+             JOIN files_metadata fm ON fm.file_id = ps.file_id \
+             WHERE ps.user_id = ? ORDER BY ps.created_at DESC",
+        )
+        .bind(id)
+        .fetch_all(pool)
+        .await?,
+        None => sqlx::query_as::<_, Row>(
+            "SELECT ps.token, u.username, fm.rel_path, fm.is_dir, \
+             (ps.password_hash IS NOT NULL) AS password_set, \
+             ps.expires_at, ps.download_count, ps.created_at \
+             FROM public_shares ps \
+             JOIN users u ON u.id = ps.user_id \
+             JOIN files_metadata fm ON fm.file_id = ps.file_id \
+             ORDER BY ps.created_at DESC",
+        )
+        .fetch_all(pool)
+        .await?,
+    };
+    Ok(rows
+        .into_iter()
+        .map(
+            |(token, owner, path, is_dir, password_set, expires_at, downloads, created_at)| {
+                let (expiry_display, expired) = share_expiry_display(expires_at.as_deref());
+                ShareListRow {
+                    token,
+                    owner,
+                    path,
+                    is_dir,
+                    password_set,
+                    expiry_display,
+                    expired,
+                    downloads,
+                    created_display: created_at.get(..10).unwrap_or(&created_at).to_string(),
+                }
+            },
+        )
+        .collect())
 }

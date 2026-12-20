@@ -3,6 +3,7 @@ use std::path::PathBuf;
 
 use actix_web::{App, HttpResponse, HttpServer, Responder, web};
 use my_jcloud::auth::extractor::AuthenticatedUser;
+use my_jcloud::web as ui;
 use my_jcloud::{auth, config, db};
 use serde_json::json;
 
@@ -260,27 +261,207 @@ async fn basic_auth_against_app_passwords() {
         .await
         .expect("create carol");
 
-    let (_id, plain) = auth::app_passwords::create_app_password(&pool, &user.id, "Test Device")
-        .await
-        .expect("create app password");
+    let secret = cfg.auth.session_secret.clone();
+    let (_id, plain) = auth::app_passwords::create_app_password(
+        &pool, &user.id, "Test Device", &secret,
+    )
+    .await
+    .expect("create app password");
 
     // Correct credentials resolve to the user id.
-    let verified = auth::app_passwords::verify_basic_auth(&pool, "carol", &plain)
+    let verified = auth::app_passwords::verify_basic_auth(&pool, "carol", &plain, &secret)
         .await
         .expect("verify basic auth");
-    assert_eq!(verified, user.id);
+    assert_eq!(verified.id, user.id);
 
     // Wrong password rejected.
-    let err = auth::app_passwords::verify_basic_auth(&pool, "carol", "WRONG-PASSWORD")
+    let err = auth::app_passwords::verify_basic_auth(&pool, "carol", "WRONG-PASSWORD", &secret)
         .await
         .expect_err("wrong password must fail");
     assert!(matches!(err, my_jcloud::error::AppError::Unauthorized(_)));
 
     // Unknown user rejected.
-    let err = auth::app_passwords::verify_basic_auth(&pool, "dave", &plain)
+    let err = auth::app_passwords::verify_basic_auth(&pool, "dave", &plain, &secret)
         .await
         .expect_err("unknown user must fail");
     assert!(matches!(err, my_jcloud::error::AppError::Unauthorized(_)));
 
+    std::fs::remove_dir_all(&data_dir).ok();
+}
+/// Raw TCP client that keeps the full response (headers included).
+async fn http_raw(
+    addr: SocketAddr,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: &str,
+) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpStream;
+
+    let mut stream = TcpStream::connect(addr).await.expect("connect");
+    let mut request = format!("{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n");
+    for (name, value) in headers {
+        request.push_str(&format!("{name}: {value}\r\n"));
+    }
+    if !body.is_empty() {
+        request.push_str(&format!("Content-Length: {}\r\n", body.len()));
+    }
+    request.push_str("\r\n");
+    request.push_str(body);
+    stream.write_all(request.as_bytes()).await.expect("write request");
+
+    let mut response = Vec::new();
+    stream.read_to_end(&mut response).await.expect("read response");
+    String::from_utf8_lossy(&response).into_owned()
+}
+
+fn status_of(raw: &str) -> u16 {
+    raw.split("\r\n")
+        .next()
+        .expect("status line")
+        .split_whitespace()
+        .nth(1)
+        .unwrap_or("0")
+        .parse::<u16>()
+        .unwrap_or(0)
+}
+
+fn header_value(raw: &str, name: &str) -> Option<String> {
+    raw.lines()
+        .find(|line| line.to_lowercase().starts_with(&format!("{name}:")))?
+        .split_once(':')
+        .map(|(_, v)| v.trim().to_string())
+}
+
+/// Login Flow v2 browser step **without** Authelia headers: the request is
+/// bounced to the local login page, signing in (bootstrap mode) approves the
+/// handshake on return, and the client receives its app password.
+#[actix_web::test]
+async fn login_flow_v2_local_login_fallback() {
+    let data_dir = temp_data_dir("login-flow-local");
+    let mut cfg = test_config(data_dir.clone());
+    auth::sessions::ensure_secret(&mut cfg).expect("session secret");
+    let pool = db::init_pool(&data_dir).await.expect("init pool");
+    let pool_for_checks = pool.clone();
+
+    let server = HttpServer::new(move || {
+        App::new()
+            .app_data(web::Data::new(pool.clone()))
+            .app_data(web::Data::new(cfg.clone()))
+            .service(auth::login_flow::login_v2_start)
+            .service(auth::login_flow::login_v2_browser)
+            .service(auth::login_flow::login_v2_poll)
+            .service(
+                web::resource("/login")
+                    .route(web::get().to(ui::login::show))
+                    .route(web::post().to(ui::login::submit)),
+            )
+    })
+    .bind("127.0.0.1:0")
+    .expect("bind");
+    let addr = *server.addrs().first().expect("addr");
+    let handle = actix_web::rt::spawn(server.run());
+    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+
+    // 1. Client starts the flow.
+    let (status, body) = http_request(
+        addr,
+        "POST",
+        "/index.php/login/v2",
+        &[("User-Agent", "Nextcloud Desktop Test")],
+        "",
+    )
+    .await;
+    assert_eq!(status, 200);
+    let start: serde_json::Value = serde_json::from_str(&body).expect("start json");
+    let login_url = start["login"].as_str().expect("login url").to_string();
+    let poll_token = start["poll"]["token"].as_str().expect("poll token").to_string();
+    // Path portion of the browser login URL (the redirect target).
+    let login_path = {
+        let after_scheme = login_url.split_once("://").map(|(_, rest)| rest).unwrap_or("");
+        let slash = after_scheme.find('/').expect("login url has a path");
+        format!("/{}", &after_scheme[slash + 1..])
+    };
+    assert!(login_path.starts_with("/index.php/login/v2?loginToken="));
+
+    // 2. Browser opens the login URL with no SSO headers -> redirected to
+    //    the local login page, preserving the target.
+    let raw = http_raw(
+        addr,
+        "GET",
+        &login_path,
+        &[],
+        "",
+    )
+    .await;
+    assert_eq!(status_of(&raw), 302, "no headers -> redirect to /login");
+    let location = header_value(&raw, "location").expect("Location header");
+    assert!(
+        location.starts_with("/login?redirect="),
+        "redirect target preserved: {location}"
+    );
+
+    // 3. Sign in through the local login page (bootstrap creates the admin),
+    //    redirecting back to the login-flow URL.
+    let raw = http_raw(
+        addr,
+        "POST",
+        "/login",
+        &[("Content-Type", "application/x-www-form-urlencoded")],
+        &format!(
+            "username=flow-admin&email=flow-admin%40example.com&password=flow-password&redirect={}",
+            login_path.replace('?', "%3F").replace('&', "%26").replace('=', "%3D")
+        ),
+    )
+    .await;
+    assert_eq!(status_of(&raw), 302, "login redirects back");
+    assert_eq!(header_value(&raw, "location").as_deref(), Some(login_path.as_str()));
+    let cookie = header_value(&raw, "set-cookie").expect("session cookie");
+    let cookie_pair = cookie.split(';').next().unwrap().to_string();
+
+    // 4. Reopening the login URL with the session cookie approves the flow.
+    let raw = http_raw(
+        addr,
+        "GET",
+        &login_path,
+        &[("Cookie", &cookie_pair)],
+        "",
+    )
+    .await;
+    assert_eq!(status_of(&raw), 200, "approval page with session");
+    assert!(raw.contains("Signed in as"), "approval confirmed");
+
+    // 5. The client polls and receives its app password.
+    let (status, body) = http_request(
+        addr,
+        "POST",
+        "/index.php/login/v2/poll",
+        &[("Content-Type", "application/json")],
+        &format!(r#"{{"token":"{poll_token}"}}"#),
+    )
+    .await;
+    assert_eq!(status, 200, "final poll");
+    let result: serde_json::Value = serde_json::from_str(&body).expect("final json");
+    assert_eq!(result["loginName"], "flow-admin");
+    let app_password = result["appPassword"].as_str().expect("app password");
+    assert!(app_password.matches('-').count() == 4);
+
+    // 6. The bootstrap account is an admin with a stored local password.
+    let user = auth::users::get_user_by_username(&pool_for_checks, "flow-admin")
+        .await
+        .expect("query")
+        .expect("flow-admin exists");
+    assert_eq!(user.role, "admin");
+    let hashed: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM users WHERE id = ? AND password_hash IS NOT NULL",
+    )
+    .bind(&user.id)
+    .fetch_one(&pool_for_checks)
+    .await
+    .expect("count");
+    assert_eq!(hashed, 1);
+
+    handle.abort();
     std::fs::remove_dir_all(&data_dir).ok();
 }

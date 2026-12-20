@@ -1,0 +1,29 @@
+{% if !message.is_empty() %}
+<p class="rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low px-gutter-lg py-gutter-md font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">{{ message }}</p>
+{% else %}
+<ul class="flex flex-col rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest divide-y divide-light-outline-variant dark:divide-dark-outline-variant overflow-hidden">
+    {% for e in entries %}
+    <li>
+        {% if e.is_dir %}
+        <!-- Subfolder: lazy-loads one directory level on first open (the
+             page script fetches `data-kids` and swaps it into .kids). -->
+        <details data-kids="/s/{{ token }}/children?dir={{ e.rel_enc }}">
+            <summary class="flex items-center gap-gutter-md px-gutter-lg py-gutter-md cursor-pointer select-none hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low transition-colors duration-[100ms] ease-state-change">
+                <span class="material-symbols-outlined text-[18px] text-light-on-surface-variant dark:text-dark-on-surface-variant" aria-hidden="true">folder</span>
+                <span class="font-body text-body-md truncate flex-1" title="{{ e.name }}">{{ e.name }}</span>
+                <span class="chevron material-symbols-outlined text-[18px] text-light-on-surface-variant dark:text-dark-on-surface-variant transition-transform duration-[100ms]" aria-hidden="true">chevron_right</span>
+            </summary>
+            <div class="kids px-gutter-lg pb-gutter-md font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Loading…</div>
+        </details>
+        {% else %}
+        <a href="/s/{{ token }}/download?path={{ e.rel_enc }}" class="flex items-center gap-gutter-md px-gutter-lg py-gutter-md hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low transition-colors duration-[100ms] ease-state-change">
+            <span class="material-symbols-outlined text-[18px] text-light-on-surface-variant dark:text-dark-on-surface-variant" aria-hidden="true">description</span>
+            <span class="font-body text-body-md truncate flex-1" title="{{ e.name }}">{{ e.name }}</span>
+            <span class="font-mono text-mono-sm tabular-nums text-light-on-surface-variant dark:text-dark-on-surface-variant">{{ e.size_display }}</span>
+            <span class="material-symbols-outlined text-[18px] text-light-primary dark:text-dark-primary" aria-hidden="true">download</span>
+        </a>
+        {% endif %}
+    </li>
+    {% endfor %}
+</ul>
+{% endif %}

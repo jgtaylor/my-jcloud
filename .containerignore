@@ -1,0 +1,13 @@
+# Build-context hygiene: the Containerfile only COPYs Cargo.toml, Cargo.lock,
+# crates/, src/, templates/ and migrations/. Everything else below is dead
+# weight in the context tarball (target/ alone was ~39 GB before this file).
+target
+data-*
+data-dev
+.git
+design
+docs
+deploy
+tests
+scripts
+*.md

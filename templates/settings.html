@@ -23,8 +23,90 @@
 <!-- Page header -->
 <div class="flex flex-col gap-gutter-xs">
     <h1 class="font-headline text-headline-lg text-light-on-surface dark:text-dark-on-surface text-balance">User Settings</h1>
-    <p class="font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant text-pretty">Manage Nextcloud client app passwords and Rsync-over-SSH public keys for your self-hosted account.</p>
+    <p class="font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant text-pretty">Manage Nextcloud client app passwords, Rsync-over-SSH public keys, and your public share links for your self-hosted account.</p>
 </div>
+
+<!-- Card: Profile (self-edit) -->
+<section aria-labelledby="card-profile-title" class="rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest p-gutter-xl flex flex-col gap-gutter-xl">
+    <div class="flex flex-col gap-gutter-xs">
+        <div class="flex items-center gap-gutter-sm">
+            <span class="material-symbols-outlined text-[20px] text-light-primary dark:text-dark-primary" aria-hidden="true">badge</span>
+            <h2 id="card-profile-title" class="font-headline text-headline-md text-light-on-surface dark:text-dark-on-surface">Profile</h2>
+        </div>
+        <p class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant text-pretty">Update your display name and email address. Role and quota are managed by an administrator.</p>
+    </div>
+
+    {% if !profile_message.is_empty() %}
+    <div role="status" class="rounded border border-light-primary dark:border-dark-primary bg-light-secondary-container dark:bg-dark-secondary-container px-gutter-lg py-gutter-md flex items-center gap-gutter-sm">
+        <span class="material-symbols-outlined text-[18px] text-light-on-secondary-container dark:text-dark-on-secondary-container" aria-hidden="true">check_circle</span>
+        <span class="font-body text-body-sm text-light-on-secondary-container dark:text-dark-on-secondary-container">{{ profile_message }}</span>
+    </div>
+    {% endif %}
+
+    <form hx-target="body" hx-post="/settings/profile" class="grid grid-cols-1 sm:grid-cols-2 gap-gutter-md items-end">
+        <div class="flex flex-col gap-gutter-xs">
+            <label for="profile-display-name" class="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">Display name</label>
+            <input id="profile-display-name" type="text" name="display_name" value="{{ user_display }}" required maxlength="128"
+                   class="w-full px-gutter-md py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest text-body-md font-body text-light-on-surface dark:text-dark-on-surface focus:border-light-primary dark:focus:border-dark-primary focus:ring-1 focus:ring-light-primary dark:focus:ring-dark-primary focus:outline-none">
+        </div>
+        <div class="flex flex-col gap-gutter-xs">
+            <label for="profile-email" class="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">Email</label>
+            <input id="profile-email" type="email" name="email" value="{{ user_email }}" required maxlength="254"
+                   class="w-full px-gutter-md py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest text-body-md font-body text-light-on-surface dark:text-dark-on-surface focus:border-light-primary dark:focus:border-dark-primary focus:ring-1 focus:ring-light-primary dark:focus:ring-dark-primary focus:outline-none">
+        </div>
+        <div class="sm:col-span-2 flex justify-end">
+            <button type="submit" class="inline-flex items-center justify-center gap-gutter-sm px-gutter-lg py-gutter-sm rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary hover:opacity-90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-light-primary dark:focus-visible:outline-dark-primary transition-opacity duration-[100ms] ease-state-change">
+                <span class="material-symbols-outlined text-[18px]" aria-hidden="true">save</span>
+                <span class="font-label text-label-lg whitespace-nowrap">Save profile</span>
+            </button>
+        </div>
+    </form>
+</section>
+
+<!-- Card: Login & Password (local auth fallback) -->
+<section aria-labelledby="card-password-title" class="rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest p-gutter-xl flex flex-col gap-gutter-xl">
+    <div class="flex flex-col gap-gutter-xs">
+        <div class="flex items-center gap-gutter-sm">
+            <span class="material-symbols-outlined text-[20px] text-light-primary dark:text-dark-primary" aria-hidden="true">lock</span>
+            <h2 id="card-password-title" class="font-headline text-headline-md text-light-on-surface dark:text-dark-on-surface">Login &amp; Password</h2>
+        </div>
+        <p class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant text-pretty">
+            {% if has_password %}
+            Change the local password used when signing in directly (without the SSO portal).
+            {% else %}
+            No local password is set yet — signing in directly requires one. Set it here; it is stored as an Argon2id hash.
+            {% endif %}
+        </p>
+    </div>
+
+    {% if !password_message.is_empty() %}
+    <div role="status" class="rounded border border-light-primary dark:border-dark-primary bg-light-secondary-container dark:bg-dark-secondary-container px-gutter-lg py-gutter-md flex items-center gap-gutter-sm">
+        <span class="material-symbols-outlined text-[18px] text-light-on-secondary-container dark:text-dark-on-secondary-container" aria-hidden="true">check_circle</span>
+        <span class="font-body text-body-sm text-light-on-secondary-container dark:text-dark-on-secondary-container">{{ password_message }}</span>
+    </div>
+    {% endif %}
+
+    <form hx-target="body" hx-post="/settings/password" class="flex flex-col gap-gutter-md rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low p-gutter-lg">
+        {% if has_password %}
+        <div class="flex flex-col gap-gutter-xs">
+            <label for="current-password" class="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">Current password</label>
+            <input id="current-password" type="password" name="current" autocomplete="current-password" required
+                   class="w-full px-gutter-md py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest text-body-md font-body text-light-on-surface dark:text-dark-on-surface focus:border-light-primary dark:focus:border-dark-primary focus:ring-1 focus:ring-light-primary dark:focus:ring-dark-primary focus:outline-none">
+        </div>
+        {% endif %}
+        <div class="flex flex-col gap-gutter-xs">
+            <label for="new-password" class="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">New password</label>
+            <input id="new-password" type="password" name="password" autocomplete="{% if has_password %}new-password{% else %}current-password{% endif %}" required
+                   class="w-full px-gutter-md py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest text-body-md font-body text-light-on-surface dark:text-dark-on-surface focus:border-light-primary dark:focus:border-dark-primary focus:ring-1 focus:ring-light-primary dark:focus:ring-dark-primary focus:outline-none">
+        </div>
+        <div class="flex justify-end">
+            <button type="submit" class="inline-flex items-center justify-center gap-gutter-sm px-gutter-lg py-gutter-sm rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary hover:opacity-90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-light-primary dark:focus-visible:outline-dark-primary transition-opacity duration-[100ms] ease-state-change">
+                <span class="material-symbols-outlined text-[18px]" aria-hidden="true">password</span>
+                <span class="font-label text-label-lg whitespace-nowrap">{% if has_password %}Change password{% else %}Set password{% endif %}</span>
+            </button>
+        </div>
+    </form>
+</section>
 
 <!-- Card: Connected Devices & App Passwords -->
 <section aria-labelledby="card-devices-title" class="rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest p-gutter-xl flex flex-col gap-gutter-xl">
@@ -190,6 +272,100 @@
             {% endif %}
         </ul>
     </div>
+</section>
+
+<!-- Card: My public share links -->
+<section aria-labelledby="card-shares-title" class="rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest p-gutter-xl flex flex-col gap-gutter-xl">
+    <div class="flex flex-col gap-gutter-xs">
+        <div class="flex items-center gap-gutter-sm">
+            <span class="material-symbols-outlined text-[20px] text-light-primary dark:text-dark-primary" aria-hidden="true">public</span>
+            <h2 id="card-shares-title" class="font-headline text-headline-md text-light-on-surface dark:text-dark-on-surface">My Public Share Links</h2>
+        </div>
+        <p class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant text-pretty">Links you have published to the public internet. Anyone with a link can access the item — create links from the file browser via the Share… action.</p>
+    </div>
+
+    {% if !shares_message.is_empty() %}
+    <div role="status" class="rounded border border-light-primary dark:border-dark-primary bg-light-secondary-container dark:bg-dark-secondary-container px-gutter-lg py-gutter-md flex items-center gap-gutter-sm">
+        <span class="material-symbols-outlined text-[18px] text-light-on-secondary-container dark:text-dark-on-secondary-container" aria-hidden="true">check_circle</span>
+        <span class="font-body text-body-sm text-light-on-secondary-container dark:text-dark-on-secondary-container">{{ shares_message }}</span>
+    </div>
+    {% endif %}
+
+    {% if shares.is_empty() %}
+    <p class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">No public share links yet.</p>
+    {% else %}
+    <div class="w-full overflow-x-auto rounded-md border border-light-outline-variant dark:border-dark-outline-variant">
+        <table class="w-full text-left border-collapse">
+            <thead>
+                <tr class="bg-light-surface-container-low dark:bg-dark-surface-container-low">
+                    <th scope="col" class="px-gutter-lg py-gutter-md whitespace-nowrap"><span class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Item</span></th>
+                    <th scope="col" class="px-gutter-lg py-gutter-md whitespace-nowrap"><span class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Password</span></th>
+                    <th scope="col" class="px-gutter-lg py-gutter-md whitespace-nowrap"><span class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Expiry</span></th>
+                    <th scope="col" class="px-gutter-lg py-gutter-md whitespace-nowrap"><span class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Downloads</span></th>
+                    <th scope="col" class="px-gutter-lg py-gutter-md whitespace-nowrap"><span class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Created</span></th>
+                    <th scope="col" class="px-gutter-lg py-gutter-md whitespace-nowrap"><span class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Link</span></th>
+                    <th scope="col" class="px-gutter-lg py-gutter-md text-right whitespace-nowrap"><span class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Actions</span></th>
+                </tr>
+            </thead>
+            <tbody class="divide-y divide-light-outline-variant dark:divide-dark-outline-variant">
+                {% for row in shares %}
+                <tr class="hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low transition-colors duration-[100ms] ease-state-change">
+                    <td class="px-gutter-lg py-gutter-md">
+                        <div class="flex items-center gap-gutter-sm min-w-0">
+                            <span class="material-symbols-outlined text-[18px] text-light-on-surface-variant dark:text-dark-on-surface-variant shrink-0" aria-hidden="true">{% if row.is_dir %}folder{% else %}description{% endif %}</span>
+                            <span class="font-body text-body-sm text-light-on-surface dark:text-dark-on-surface truncate max-w-[16rem]" title="{{ row.path }}">{{ row.path }}</span>
+                        </div>
+                    </td>
+                    <td class="px-gutter-lg py-gutter-md whitespace-nowrap">
+                        {% if row.password_set %}
+                        <span class="inline-flex items-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded-sm bg-light-secondary-container dark:bg-dark-secondary-container text-light-on-secondary-container dark:text-dark-on-secondary-container">
+                            <span class="material-symbols-outlined text-[14px]" aria-hidden="true">lock</span>
+                            <span class="font-label text-label-md">Set</span>
+                        </span>
+                        {% else %}
+                        <span class="inline-flex items-center px-gutter-sm py-gutter-xs rounded-sm bg-light-surface-container-high dark:bg-dark-surface-container-high text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                            <span class="font-label text-label-md">Open</span>
+                        </span>
+                        {% endif %}
+                    </td>
+                    <td class="px-gutter-lg py-gutter-md whitespace-nowrap">
+                        {% if row.expired %}
+                        <span class="inline-flex items-center px-gutter-sm py-gutter-xs rounded-full bg-light-error-container dark:bg-dark-error-container text-light-on-error-container dark:text-dark-on-error-container">
+                            <span class="font-label text-label-md">{{ row.expiry_display }}</span>
+                        </span>
+                        {% elif row.expiry_display == "Never" %}
+                        <span class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Never</span>
+                        {% else %}
+                        <span class="font-body text-body-sm text-light-on-surface dark:text-dark-on-surface">{{ row.expiry_display }}</span>
+                        {% endif %}
+                    </td>
+                    <td class="px-gutter-lg py-gutter-md whitespace-nowrap">
+                        <span class="font-mono text-mono-sm tabular-nums text-light-on-surface dark:text-dark-on-surface">{{ row.downloads }}</span>
+                    </td>
+                    <td class="px-gutter-lg py-gutter-md whitespace-nowrap">
+                        <span class="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">{{ row.created_display }}</span>
+                    </td>
+                    <td class="px-gutter-lg py-gutter-md whitespace-nowrap">
+                        <a href="/s/{{ row.token }}" target="_blank" rel="noopener" title="Open the public share page"
+                           class="inline-flex items-center gap-gutter-xs font-mono text-mono-sm text-light-primary dark:text-dark-primary hover:underline">
+                            <span>/s/{{ row.token }}</span>
+                        </a>
+                    </td>
+                    <td class="px-gutter-lg py-gutter-md whitespace-nowrap text-right">
+                        <form hx-target="body" hx-post="/settings/share-delete" class="inline-flex">
+                            <input type="hidden" name="token" value="{{ row.token }}">
+                            <button type="submit" title="Revoke this share link" aria-label="Revoke share {{ row.token }}"
+                                    class="inline-flex items-center justify-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-error-container dark:hover:bg-dark-error-container hover:text-light-error dark:hover:text-dark-error transition-colors duration-[100ms] ease-state-change">
+                                <span class="material-symbols-outlined text-[16px]" aria-hidden="true">link_off</span>
+                            </button>
+                        </form>
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% endif %}
 </section>
 {% endblock %}
 

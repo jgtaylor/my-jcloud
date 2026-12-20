@@ -16,6 +16,7 @@
 - Before writing new endpoints, check `docs/API_SPEC.md` for required Nextcloud XML/JSON schemas.
 - Run `cargo check` and `cargo test` after implementing each module.
 - Keep modules cleanly separated under `src/`: `api/`, `webdav/`, `admin/`, `auth/`, `db/`, `ssh_rsync/`, `config/`.
+- **Workspace exception:** `crates/jcloud-media/` is a workspace member library that owns all media file-format knowledge (EXIF/ID3/MP4/EBML/RIFF/FLAC parsing, media-kind classification). Format logic belongs there — not in `src/` — and is consumed only through its four public items (`MetaEntry`, `media_kind`, `gather`, `cover_art`). See `docs/MEDIA_CRATE.md`. The single-binary delivery rule still holds: workspace members link statically into `target/release/my-jcloud`.
 
 ## Current Stable Tech Stack
 - **Language:** Rust (Edition 2024)

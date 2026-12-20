@@ -71,10 +71,14 @@ pub async fn login_v2_start(
 
 /// `GET /index.php/login/v2?loginToken=...` — browser approval step.
 ///
-/// The user arrives here through Caddy + Authelia (headers already
-/// injected). On a valid `Remote-User`, the session is approved, a
-/// plaintext app password is generated and stored (hash persisted,
-/// plaintext held until polled once), and a confirmation page is shown.
+/// The user arrives here either through Caddy + Authelia (`Remote-User`
+/// headers already injected) or, when no SSO identity is provided, through
+/// the local login page: without a resolvable identity the request is
+/// redirected to `/login?redirect=<this url>`, and the local-login session
+/// cookie issued there approves the handshake on return. On a resolved
+/// identity the session is approved, a plaintext app password is generated
+/// and stored (hash persisted, plaintext held until polled once), and a
+/// confirmation page is shown.
 #[actix_web::get("/index.php/login/v2")]
 pub async fn login_v2_browser(
     req: HttpRequest,
@@ -104,48 +108,48 @@ pub async fn login_v2_browser(
         )));
     };
 
-    // Identity comes from the reverse proxy (Caddy + Authelia).
-    let headers = req.headers();
-    let remote_user = header(headers, "Remote-User");
-    let remote_email = header(headers, "Remote-Email");
-    let remote_groups = headers
-        .get_all("Remote-Groups")
-        .into_iter()
-        .map(|v| v.to_str().unwrap_or_default().to_string())
-        .collect::<Vec<_>>();
-
-    let user = match users::authenticate_from_headers(
+    // Identity: reverse-proxy headers (Caddy + Authelia) or a local-login
+    // session cookie. Without either, bounce to the login page and come back
+    // here after sign-in.
+    let user = match crate::auth::extractor::authenticate_ui(
+        req.headers(),
         pool.get_ref(),
         &config,
-        remote_user.as_deref(),
-        remote_email.as_deref(),
-        &remote_groups,
     )
     .await
     {
-        Ok(user) => user,
-        Err(AppError::Unauthorized(msg)) => {
-            return Ok(HttpResponse::Unauthorized().body(render_page(
-                "Sign in required",
-                &format!("Please authenticate through your portal ({msg})."),
-            )));
+        Ok(Some(user)) => user,
+        Ok(None) => {
+            let uri = req.uri().to_string();
+            return Ok(HttpResponse::Found()
+                .insert_header((
+                    "Location",
+                    format!(
+                        "/login?redirect={}",
+                        crate::web::url_encode_component(&uri)
+                    ),
+                ))
+                .finish());
         }
         Err(other) => return Err(other),
     };
 
-    // Generate the app password once; persist hash + temporary plaintext.
+    // Generate the app password once; persist hash + lookup digest + temporary
+    // plaintext (consumed exactly once by the poll endpoint).
     let plain = app_passwords::generate_app_password();
     let hash = app_passwords::hash_app_password(&plain)?;
+    let lookup_hash = app_passwords::lookup_digest(config.auth.session_secret.trim(), &plain);
     let ap_id = uuid::Uuid::now_v7().to_string();
     sqlx::query(
-        "INSERT INTO app_passwords (id, user_id, device_name, token_hash, created_at) \
-         VALUES (?, ?, ?, ?, ?)",
+        "INSERT INTO app_passwords (id, user_id, device_name, token_hash, lookup_hash, \
+         created_at) VALUES (?, ?, ?, ?, ?, ?)",
     )
     .bind(&ap_id)
     .bind(&user.id)
     .bind(&device_name)
     .bind(&hash)
-    .bind(&users::now_utc())
+    .bind(&lookup_hash)
+    .bind(users::now_utc())
     .execute(pool.get_ref())
     .await?;
 
@@ -268,14 +272,6 @@ pub struct LoginBrowserQuery {
     /// field name itself and also accepted.
     #[serde(alias = "loginToken", default)]
     pub login_token: String,
-}
-
-fn header(headers: &actix_web::http::header::HeaderMap, name: &str) -> Option<String> {
-    headers
-        .get(name)
-        .and_then(|v| v.to_str().ok())
-        .map(|s| s.to_string())
-        .filter(|s| !s.is_empty())
 }
 
 fn render_page(title: &str, message: &str) -> String {

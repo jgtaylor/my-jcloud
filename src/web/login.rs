@@ -1,0 +1,268 @@
+//! Local login page and handlers — the Authelia-less fallback auth channel.
+//!
+//! Whenever a browser-UI request carries neither reverse-proxy headers nor a
+//! valid session cookie, the UI gate (`web::ui_auth_error`) redirects here.
+//! On success a signed session cookie is issued (`auth::sessions`); the user
+//! then has access to every page exactly as with Authelia headers.
+//!
+//! While no user has a local password yet, the login page runs in bootstrap
+//! mode: the first successful submission claims/creates an admin account
+//! (see `auth::users::any_password_configured`).
+
+use actix_web::{HttpRequest, HttpResponse, ResponseError, web};
+use askama::Template;
+use serde::Deserialize;
+
+use crate::auth::extractor::authenticate_ui;
+use crate::auth::{passwords, sessions, users};
+use crate::config::AppConfig;
+use crate::error::AppError;
+
+#[derive(Template)]
+#[template(path = "login.html")]
+struct LoginTemplate {
+    error: String,
+    redirect: String,
+    bootstrap: bool,
+    username: String,
+}
+
+fn render_login(error: String, redirect: String, bootstrap: bool, username: String) -> HttpResponse {
+    HttpResponse::Ok().body(
+        LoginTemplate {
+            error,
+            redirect,
+            bootstrap,
+            username,
+        }
+        .render()
+        .unwrap_or_else(|err| format!("<p>template error: {err}</p>")),
+    )
+}
+
+/// Only allow same-site relative redirects (open-redirect guard).
+fn sanitize_redirect(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.starts_with('/') && !trimmed.starts_with("//") {
+        Some(trimmed.to_string())
+    } else {
+        None
+    }
+}
+
+fn target_from(redirect: &str) -> String {
+    sanitize_redirect(redirect).unwrap_or_else(|| "/files".to_string())
+}
+
+/// `GET /login`
+///
+/// Shows the Nextcloud-style login form; already-authenticated visitors
+/// (valid Authelia headers or session cookie) are sent straight to the
+/// original target instead.
+pub async fn show(
+    req: HttpRequest,
+    pool: web::Data<sqlx::SqlitePool>,
+    config: web::Data<AppConfig>,
+    query: web::Query<RedirectQuery>,
+) -> HttpResponse {
+    let redirect = sanitize_redirect(&query.redirect).unwrap_or_default();
+    match authenticate_ui(req.headers(), pool.get_ref(), &config).await {
+        Ok(Some(_)) => HttpResponse::Found()
+            .insert_header((
+                "Location",
+                if redirect.is_empty() { "/files".to_string() } else { redirect },
+            ))
+            .finish(),
+        Ok(None) => {
+            let bootstrap = match users::any_password_configured(pool.get_ref()).await {
+                Ok(v) => !v,
+                Err(err) => return err.error_response(),
+            };
+            render_login(String::new(), redirect, bootstrap, String::new())
+        }
+        Err(err) => err.error_response(),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct RedirectQuery {
+    #[serde(default)]
+    pub redirect: String,
+}
+
+#[derive(Deserialize)]
+pub struct LoginForm {
+    username: String,
+    #[serde(default)]
+    email: String,
+    password: String,
+    #[serde(default)]
+    redirect: String,
+}
+
+fn issued_session_response(
+    user: &users::UserRow,
+    config: &AppConfig,
+    target: &str,
+) -> HttpResponse {
+    let mut response = HttpResponse::Found();
+    response.insert_header(("Location", target.to_string()));
+    response.insert_header((
+        "Set-Cookie",
+        sessions::set_cookie_value(
+            &user.id,
+            config.auth.session_secret.trim(),
+            sessions::cookies_should_be_secure(config),
+        ),
+    ));
+    response.finish()
+}
+
+/// `POST /login`
+///
+/// Verifies `username`/`password` against `users.password_hash` (Argon2id).
+///
+/// - Existing user with a hash: standard verification.
+/// - Existing user without a hash: allowed only while *no* user has a local
+///   password yet (bootstrap); the password is stored and the account is
+///   claimed as admin.
+/// - Unknown user: allowed only in bootstrap mode, creating an admin account.
+pub async fn submit(
+    _req: HttpRequest,
+    pool: web::Data<sqlx::SqlitePool>,
+    config: web::Data<AppConfig>,
+    form: web::Form<LoginForm>,
+) -> HttpResponse {
+    let pool = pool.get_ref();
+    let username = form.username.trim().to_string();
+    let password = form.password.trim();
+    let redirect = sanitize_redirect(&form.redirect).unwrap_or_default();
+    let target = target_from(&form.redirect);
+
+    if username.is_empty() || password.is_empty() {
+        let bootstrap = users::any_password_configured(pool).await.unwrap_or(false);
+        return render_login(
+            "Username and password are required.".to_string(),
+            redirect,
+            !bootstrap,
+            username,
+        );
+    }
+
+    let result: Result<users::UserRow, AppError> = async {
+        match users::get_user_by_username(pool, &username).await? {
+            Some(user) => {
+                if !user.is_active() {
+                    return Err(AppError::Forbidden(format!(
+                        "account '{username}' is not active (status: {})",
+                        user.status
+                    )));
+                }
+                match users::get_password_hash(pool, &user.id).await? {
+                    Some(hash) => {
+                        if !passwords::verify_password(password, &hash) {
+                            return Err(AppError::Unauthorized(
+                                "invalid credentials".to_string(),
+                            ));
+                        }
+                        Ok(user)
+                    }
+                    None => {
+                        // Bootstrap: claim the first local password.
+                        if users::any_password_configured(pool).await? {
+                            return Err(AppError::Unauthorized(
+                                "invalid credentials".to_string(),
+                            ));
+                        }
+                        let hash = passwords::hash_password(password)?;
+                        users::set_password(pool, &user.id, &hash).await?;
+                        // The first local login claims the admin account: a
+                        // header-provisioned user that predates the first
+                        // password becomes admin too, so an existing install
+                        // is not locked out of the Admin Console.
+                        let mut user = user;
+                        if user.role != "admin" {
+                            sqlx::query(
+                                "UPDATE users SET role = 'admin', updated_at = ? WHERE id = ?",
+                            )
+                            .bind(users::now_utc())
+                            .bind(&user.id)
+                            .execute(pool)
+                            .await?;
+                            user.role = "admin".to_string();
+                        }
+                        users::audit_password_set(pool, &username, &username).await?;
+                        Ok(user)
+                    }
+                }
+            }
+            None => {
+                // Bootstrap: first account ever becomes the admin.
+                if users::any_password_configured(pool).await? {
+                    return Err(AppError::Unauthorized("invalid credentials".to_string()));
+                }
+                let email = if form.email.trim().is_empty() {
+                    format!("{username}@users.local")
+                } else {
+                    form.email.trim().to_string()
+                };
+                let user = users::create_user(pool, &config, &username, &email, "admin").await?;
+                let hash = passwords::hash_password(password)?;
+                users::set_password(pool, &user.id, &hash).await?;
+                users::audit_password_set(pool, &username, &username).await?;
+                Ok(user)
+            }
+        }
+    }
+    .await;
+
+    match result {
+        Ok(user) => issued_session_response(&user, &config, &target),
+        Err(AppError::Unauthorized(_)) => {
+            let bootstrap = users::any_password_configured(pool).await.unwrap_or(false);
+            render_login(
+                "Invalid username or password.".to_string(),
+                redirect,
+                !bootstrap,
+                username,
+            )
+        }
+        Err(err) => err.error_response(),
+    }
+}
+
+/// `GET|POST /logout` — drop the session cookie and show the login page.
+///
+/// All of the user's previously issued session tokens are revoked as well,
+/// so a copied/stolen cookie stops working immediately.
+pub async fn logout(
+    req: HttpRequest,
+    pool: web::Data<sqlx::SqlitePool>,
+    config: web::Data<AppConfig>,
+) -> HttpResponse {
+    if let Some(user_id) = current_session_user(&req, &config) {
+        let _ = sessions::revoke_sessions_before(
+            pool.get_ref(),
+            &user_id,
+            chrono::Utc::now().timestamp(),
+        )
+        .await;
+    }
+    let mut response = HttpResponse::Found();
+    response.insert_header(("Location", "/login"));
+    response.insert_header(("Set-Cookie", sessions::clear_cookie_value()));
+    response.finish()
+}
+
+/// The user id carried by the request's session cookie, if valid.
+fn current_session_user(req: &HttpRequest, config: &AppConfig) -> Option<String> {
+    let cookie_value = req
+        .headers()
+        .get("Cookie")
+        .and_then(|v| v.to_str().ok())?;
+    let secret = config.auth.session_secret.trim();
+    if secret.is_empty() {
+        return None;
+    }
+    sessions::cookie_claims(cookie_value, secret).map(|(user_id, _)| user_id)
+}

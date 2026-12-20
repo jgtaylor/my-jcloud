@@ -1,3 +1,29 @@
+[workspace]
+members = [".", "crates/jcloud-media"]
+resolver = "3"
+
+[workspace.dependencies]
+# Media: server-side thumbnails and metadata extraction. `image` only
+# carries the decoders/encoders we need (jpeg/png/gif/webp/bmp/tiff/avif/ico
+# in, jpeg out). It is shared by my-jcloud (thumb endpoint) and the
+# jcloud-media crate (header-only `dimensions()` reads); metadata extraction
+# itself is hand-rolled in crates/jcloud-media to avoid a codec stack.
+# NOTE: `avif` was dropped 2026-12-19 — in image 0.25 it is encode-ONLY
+# (ravif/rav1e tree; the decoder is a separate `avif-native` feature that we
+# never enabled), so AVIF thumbnails/dimension reads never worked and the
+# ~70-package encoder tree was dead weight. AVIF files still list, download,
+# and render in-browser; they get no server thumbnail. Re-add `avif-native`
+# (plus libdav1d-dev at build, libdav1d7 at runtime) if that changes.
+image = { version = "0.25", default-features = false, features = [
+    "jpeg",
+    "png",
+    "gif",
+    "webp",
+    "bmp",
+    "tiff",
+    "ico",
+] }
+
 [package]
 name = "my-jcloud"
 version = "0.1.0"
@@ -11,31 +37,65 @@ rust-version = "1.89"
 # dev builds competitive with release for benchmarking.
 opt-level = 2
 
+[profile.release]
+# Single-binary delivery: shrink the shipped artifact and enable cross-crate
+# inlining (actix-web + russh + sqlx + image all link statically). strip=true
+# drops debug symbols; rebuild with
+# `cargo build --release --config profile.release.strip=false` when a
+# post-mortem backtrace is needed.
+lto = "thin"
+codegen-units = 1
+strip = true
+
 [dependencies]
-# Web & Async Runtime
-actix-web = "4.23.0"
-actix-files = "0.7.8"
+# Web & Async Runtime. brotli/zstd compress features are dropped (the server
+# mounts `middleware::Compress` with gzip only — video and raster images are
+# skipped by its built-in predicate, so audio/raster CPU waste and the brotli
+# dep both disappear; zstd is taken as a direct dep for offboard archives).
+actix-web = { version = "4.23.0", default-features = false, features = ["macros", "compress-gzip"] }
 actix-multipart = "0.8.11"
-tokio = { version = "1.54.2", features = ["full"] }
+tokio = { version = "1.54.2", features = [
+    "rt-multi-thread",
+    "macros",
+    "net",
+    "io-util",
+    "process",
+    "sync",
+    "time",
+] }
 tokio-util = "0.7"
 futures-util = "0.3"
+# Zip folder downloads (share `download.zip`): `futures-core` supplies the
+# `Stream` trait for the mpsc-backed streaming body actix consumes; both
+# crates were already compiled in the tree (flate2 pulls crc32fast, tokio
+# pulls futures-core), so neither adds build time.
+futures-core = "0.3"
+crc32fast = "1.4"
 
-# WebDAV & XML
-dav-server = "0.12.0"
-quick-xml = { version = "0.37", features = ["serialize"] }
+# WebDAV
 mime_guess = "2.0"
+
+# Media: server-side thumbnails. The metadata-extraction half moved to the
+# `jcloud-media` crate (crates/jcloud-media); `image` is shared via
+# [workspace.dependencies] (see above).
+image = { workspace = true }
+jcloud-media = { path = "crates/jcloud-media" }
 
 # Database (SQLite)
 sqlx = { version = "0.9.1", features = ["runtime-tokio", "sqlite", "uuid", "chrono", "migrate"] }
 
-# Embedded SSH for Rsync
-russh = "0.65.4"
+# Embedded SSH for Rsync. `ring` instead of the default `aws-lc-rs`: ring is
+# smaller and builds without a C toolchain step for the BoringSSL fork; SSH
+# key parsing is backend-agnostic (ssh-key). flate2 dropped: SSH-transport
+# zlib is unused because `rsync -z` compresses at the rsync layer.
+russh = { version = "0.65.4", default-features = false, features = ["ring", "rsa"] }
 
 # Security & Auth
 argon2 = "0.6.0"
+hmac = "0.13"
 rand = "0.10"
-base64 = "0.22"
-sha2 = "0.10"
+base64 = "0.23"
+sha2 = "0.11"
 hex = "0.4"
 
 # Configuration & Serialization
@@ -44,9 +104,8 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 serde_urlencoded = "0.7"
 
-# Frontend Templating & Asset Embedding
+# Frontend Templating
 askama = "0.16.1"
-rust-embed = { version = "8.14.0", features = ["compression", "mime-guess"] }
 
 # Utilities & Observability
 uuid = { version = "1.16", features = ["v7", "serde"] }
@@ -55,7 +114,7 @@ thiserror = "2.0"
 anyhow = "1.0"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-walkdir = "2.5"
-zstd = "0.13"
+tracing-log = "0.2"
+zstd = "0.14"
 tar = "0.4"
 
