@@ -1,3 +1,4 @@
+use chrono::{Duration, Utc};
 use rand::distr::{Alphanumeric, SampleString};
 use rand::rng;
 use sqlx::SqlitePool;
@@ -71,6 +72,77 @@ pub async fn create_app_password(
     Ok((id, plain))
 }
 
+/// Rotate a device's app password in place: a fresh token is generated, the
+/// stored Argon2id hash and lookup digest are replaced, and the new plaintext
+/// is returned once (the old token stops working immediately — clients
+/// re-pair through Login Flow v2 or manual re-entry). The device row keeps
+/// its id, name, and creation time, so revocation history stays meaningful.
+pub async fn rotate_app_password(
+    pool: &SqlitePool,
+    user_id: &str,
+    id: &str,
+    secret: &str,
+) -> Result<String, AppError> {
+    let plain = generate_app_password();
+    let hash = hash_app_password(&plain)?;
+    let lookup_hash = lookup_digest(secret, &plain);
+    let rows = sqlx::query(
+        "UPDATE app_passwords SET token_hash = ?, lookup_hash = ? \
+         WHERE id = ? AND user_id = ?",
+    )
+    .bind(&hash)
+    .bind(&lookup_hash)
+    .bind(id)
+    .bind(user_id)
+    .execute(pool)
+    .await?
+    .rows_affected();
+    if rows == 0 {
+        return Err(AppError::NotFound(format!(
+            "app password '{id}' not found"
+        )));
+    }
+    Ok(plain)
+}
+
+/// Revoke one device's app password: the row is deleted, so its token stops
+/// working immediately. Scoped to the user — a forged id from another
+/// account 404s.
+pub async fn delete_app_password(pool: &SqlitePool, user_id: &str, id: &str) -> Result<(), AppError> {
+    let rows = sqlx::query("DELETE FROM app_passwords WHERE id = ? AND user_id = ?")
+        .bind(id)
+        .bind(user_id)
+        .execute(pool)
+        .await?
+        .rows_affected();
+    if rows == 0 {
+        return Err(AppError::NotFound(format!(
+            "app password '{id}' not found"
+        )));
+    }
+    Ok(())
+}
+
+/// Best-effort `last_used_at` refresh, throttled to at most once per hour so
+/// bulk transfers (one WebDAV request per file) never write on every request.
+/// Timestamps are `%Y-%m-%dT%H:%M:%SZ` throughout, so the string comparison
+/// against the one-hour-ago bound is exact. Failures are swallowed: usage
+/// bookkeeping must never break authentication.
+async fn touch_last_used(pool: &SqlitePool, id: &str) {
+    let hour_ago = (Utc::now() - Duration::hours(1))
+        .format("%Y-%m-%dT%H:%M:%SZ")
+        .to_string();
+    let _ = sqlx::query(
+        "UPDATE app_passwords SET last_used_at = ? WHERE id = ? \
+         AND (last_used_at IS NULL OR last_used_at < ?)",
+    )
+    .bind(now_utc())
+    .bind(id)
+    .bind(&hour_ago)
+    .execute(pool)
+    .await;
+}
+
 /// Verify a Basic-Auth credential (`username:app_password`) against the
 /// `app_passwords` table. Returns the authenticated user row on success.
 ///
@@ -78,6 +150,9 @@ pub async fn create_app_password(
 /// (migration 0004). Rows created after that migration verify with a single
 /// Argon2 check; rows created before it (NULL `lookup_hash`) fall back to
 /// the linear scan over the user's device hashes.
+///
+/// A successful verification refreshes the device row's `last_used_at`
+/// (throttled), which is what the settings page's "Last Used" column reports.
 pub async fn verify_basic_auth(
     pool: &SqlitePool,
     username: &str,
@@ -98,8 +173,8 @@ pub async fn verify_basic_auth(
     // Fast path: the lookup digest narrows verification to the single device
     // row whose plaintext matches.
     let digest = lookup_digest(secret, password);
-    if let Some(hash) = sqlx::query_scalar::<_, String>(
-        "SELECT token_hash FROM app_passwords WHERE user_id = ? AND lookup_hash = ?",
+    if let Some((id, hash)) = sqlx::query_as::<_, (String, String)>(
+        "SELECT id, token_hash FROM app_passwords WHERE user_id = ? AND lookup_hash = ?",
     )
     .bind(&user.id)
     .bind(&digest)
@@ -107,17 +182,19 @@ pub async fn verify_basic_auth(
     .await?
         && verify_app_password(password, &hash)
     {
+        touch_last_used(pool, &id).await;
         return Ok(user);
     }
 
     // Slow path: rows predating migration 0004 have no lookup digest.
-    let hashes: Vec<String> =
-        sqlx::query_scalar("SELECT token_hash FROM app_passwords WHERE user_id = ?")
+    let rows: Vec<(String, String)> =
+        sqlx::query_as::<_, (String, String)>("SELECT id, token_hash FROM app_passwords WHERE user_id = ?")
             .bind(&user.id)
             .fetch_all(pool)
             .await?;
-    for hash in &hashes {
+    for (id, hash) in &rows {
         if verify_app_password(password, hash) {
+            touch_last_used(pool, id).await;
             return Ok(user);
         }
     }

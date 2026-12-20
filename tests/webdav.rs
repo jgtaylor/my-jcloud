@@ -111,6 +111,25 @@ async fn spawn_server_with(data_dir: PathBuf, version: Option<&str>) -> TestServ
                     .route(web::route().to(webdav::handlers::files_path)),
             )
             .service(
+                web::resource("/remote.php/dav")
+                    .route(web::route().to(webdav::handlers::dav_root)),
+            )
+            .service(
+                web::resource("/remote.php/dav/")
+                    .route(web::route().to(webdav::handlers::dav_root)),
+            )
+            .service(
+                web::resource("/remote.php/dav/files")
+                    .route(web::route().to(webdav::handlers::dav_root)),
+            )
+            .service(
+                web::resource("/remote.php/dav/files/")
+                    .route(web::route().to(webdav::handlers::dav_root)),
+            )
+            .service(
+                web::resource("/").route(web::route().to(webdav::handlers::site_root)),
+            )
+            .service(
                 web::resource("/remote.php/dav/uploads/{username}")
                     .route(web::route().to(webdav::handlers::uploads_root)),
             )
@@ -145,6 +164,10 @@ async fn spawn_server_with(data_dir: PathBuf, version: Option<&str>) -> TestServ
             .service(
                 web::resource("/ocs/v1.php/cloud/user")
                     .route(web::get().to(my_jcloud::api::ocs::ocs_user)),
+            )
+            .service(
+                web::resource("/{path:.*}")
+                    .route(web::route().to(webdav::handlers::path_fallback)),
             )
     })
     .bind("127.0.0.1:0")
@@ -1940,6 +1963,189 @@ async fn head_on_collection_200_and_mkcol_exists_405() {
     )
     .await;
     assert_eq!(status, 404, "GET on collection");
+
+    server._handle.abort();
+    std::fs::remove_dir_all(&data_dir).ok();
+}
+
+/// DAV-root discovery: `/` and the `/remote.php/dav[/files[/]]` anchors answer
+/// DAV methods as the authenticated user's files root (anonymous → 401 +
+/// Basic challenge, so KIO/Dolphin's credential prompt fires), and storage
+/// methods on any other path resolve into the user's tree — the way a stock
+/// Nextcloud front controller folds them in. GET `/` keeps the UI redirect.
+#[actix_web::test]
+async fn dav_root_discovery() {
+    let data_dir = temp_data_dir("davroot");
+    let server = spawn_server(data_dir.clone()).await;
+    let (username, password, _user_id) = seed_user(&server, "davroot").await;
+    let auth = basic(&username, &password);
+    let auth_slice: Vec<(String, String)> = vec![(auth.0.clone(), auth.1.clone())];
+
+    // Anonymous DAV methods on every discovery anchor -> 401 carrying the
+    // Basic challenge (without it KIO never retries with credentials).
+    for path in [
+        "/",
+        "/remote.php/dav",
+        "/remote.php/dav/",
+        "/remote.php/dav/files",
+        "/remote.php/dav/files/",
+    ] {
+        let (status, headers, _) = http_with_headers(
+            server.addr,
+            "PROPFIND",
+            path,
+            &[("Depth", "0")],
+            b"",
+        )
+        .await;
+        assert_eq!(status, 401, "anon PROPFIND {path} -> 401");
+        assert!(
+            headers
+                .to_lowercase()
+                .contains("www-authenticate: basic realm=\"nextcloud\""),
+            "401 on {path} advertises the Basic challenge: {headers}"
+        );
+    }
+
+    // Authenticated PROPFIND on every anchor -> 207 multistatus whose hrefs
+    // point at the real per-user DAV root, so clients that follow hrefs land
+    // on working URLs.
+    for path in [
+        "/",
+        "/remote.php/dav",
+        "/remote.php/dav/",
+        "/remote.php/dav/files",
+        "/remote.php/dav/files/",
+    ] {
+        let mut headers: Vec<(String, String)> = auth_slice.clone();
+        headers.push(("Depth".to_string(), "0".to_string()));
+        let (status, body) = http(server.addr, "PROPFIND", path, &headers, b"").await;
+        assert_eq!(status, 207, "PROPFIND {path} authed -> 207");
+        let xml = String::from_utf8_lossy(&body);
+        assert!(
+            xml.contains("multistatus"),
+            "{path} returns a DAV multistatus: {xml}"
+        );
+        assert!(
+            xml.contains(&format!("/remote.php/dav/files/{username}")),
+            "{path} hrefs point at the per-user DAV root: {xml}"
+        );
+    }
+
+    // GET `/` keeps redirecting to the web UI (unchanged behaviour).
+    let (status, headers, _) = http_with_headers(server.addr, "GET", "/", &[] as &[(&str, &str)], b"").await;
+    assert_eq!(status, 307, "GET / redirects");
+    assert!(
+        headers.to_lowercase().contains("location: /files"),
+        "GET / Location: {headers}"
+    );
+
+    // OPTIONS `/` authed advertises WebDAV capability.
+    let (status, headers, _) =
+        http_with_headers(server.addr, "OPTIONS", "/", &auth_slice, b"").await;
+    assert_eq!(status, 200, "OPTIONS / authed");
+    assert!(
+        headers.to_lowercase().contains("dav: 1, 2"),
+        "OPTIONS advertises DAV: {headers}"
+    );
+
+    // Root-mounted writes: a client mounted at `webdav://host/` creates
+    // children directly against the host root. MKCOL + PUT + GET + DELETE
+    // through the catch-all all resolve into the user's tree.
+    let (status, _) = http(server.addr, "MKCOL", "/davdir", &auth_slice, b"").await;
+    assert_eq!(status, 201, "MKCOL via root mount");
+    let (status, _) = http(
+        server.addr,
+        "PUT",
+        "/davdir/file.txt",
+        &auth_slice,
+        b"root-mounted",
+    )
+    .await;
+    assert_eq!(status, 201, "PUT via root mount");
+    let (status, _) = http(
+        server.addr,
+        "GET",
+        "/davdir/file.txt",
+        &auth_slice,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200, "GET via root mount");
+
+    // The root-mounted entries show up in the tree listing (one level per
+    // PROPFIND, as with Nextcloud): the dir from the root, the file from
+    // inside it, both with indexed file ids.
+    let mut depth: Vec<(String, String)> = auth_slice.clone();
+    depth.push(("Depth".to_string(), "infinity".to_string()));
+    let (status, body) = http(
+        server.addr,
+        "PROPFIND",
+        &format!("/remote.php/dav/files/{username}/"),
+        &depth,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 207, "PROPFIND user root");
+    let xml = String::from_utf8_lossy(&body);
+    assert!(xml.contains("davdir"), "root-mounted dir listed: {xml}");
+
+    let (status, body) = http(
+        server.addr,
+        "PROPFIND",
+        &format!("/remote.php/dav/files/{username}/davdir"),
+        &depth,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 207, "PROPFIND root-mounted dir");
+    let xml = String::from_utf8_lossy(&body);
+    assert!(xml.contains("file.txt"), "root-mounted file indexed: {xml}");
+    assert!(xml.contains("<oc:fileid>"), "indexed file id: {xml}");
+
+    // Cross-user isolation on the path-less anchors: another user's `/`
+    // shows their own (empty) tree, not this one's.
+    let (other, other_pw, _oid) = seed_user(&server, "otherroot").await;
+    let other_auth = basic(&other, &other_pw);
+    let other_slice: Vec<(String, String)> = vec![(other_auth.0.clone(), other_auth.1.clone())];
+    let mut depth2: Vec<(String, String)> = other_slice.clone();
+    depth2.push(("Depth".to_string(), "infinity".to_string()));
+    let (status, body) = http(server.addr, "PROPFIND", "/", &depth2, b"").await;
+    assert_eq!(status, 207, "other user PROPFIND /");
+    let xml = String::from_utf8_lossy(&body);
+    assert!(!xml.contains("davdir"), "other user sees their own tree: {xml}");
+
+    // DELETE via the catch-all cleans up.
+    let (status, _) = http(
+        server.addr,
+        "DELETE",
+        "/davdir/file.txt",
+        &auth_slice,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 204, "DELETE file via root mount");
+    let (status, _) = http(server.addr, "DELETE", "/davdir", &auth_slice, b"").await;
+    assert_eq!(status, 204, "DELETE dir via root mount");
+
+    // Unknown GET on the storage surface behaves like the rest of it:
+    // anonymous -> 401 challenge (the server is auth-walled), authenticated
+    // -> 404 (no such file). Non-storage methods (POST/…) on unknown paths
+    // keep the plain empty 404 the default router gives, so the web UI's
+    // unknown-URL behaviour is unchanged.
+    let (status, headers, _) =
+        http_with_headers(server.addr, "GET", "/no-such-page", &[] as &[(&str, &str)], b"").await;
+    assert_eq!(status, 401, "anon unknown GET -> 401");
+    assert!(
+        headers.to_lowercase().contains("www-authenticate"),
+        "401 carries the Basic challenge: {headers}"
+    );
+    let (status, _) = http(server.addr, "GET", "/no-such-page", &auth_slice, b"").await;
+    assert_eq!(status, 404, "authed unknown GET -> 404");
+    let (status, _, body) =
+        http_with_headers(server.addr, "POST", "/no-such-page", &[] as &[(&str, &str)], b"x").await;
+    assert_eq!(status, 404, "unknown POST -> 404");
+    assert!(body.is_empty(), "unknown POST keeps the empty 404 body");
 
     server._handle.abort();
     std::fs::remove_dir_all(&data_dir).ok();

@@ -899,6 +899,84 @@ earlier Dec 16 sessions, so this points at hardware/power rather than
 my-jcloud (server RSS stayed flat ≈390 MB throughout). Sampler + watcher were
 lost again in the second crash and were recreated.
 
+### 2.6w KIO `webdav://` root mount: DAV-root anchors + storage catch-all (2026-12-20)
+
+**Diagnosis (from the user's live KIO-vs-gvfs session, `data-test-20261219`
+logs):** Nautilus/gvfs has Nextcloud path discovery built in (OPTIONS ladder
+`/remote.php/files[/j2]` → `/remote.php/dav/files/j2` → 401 → credentials →
+200 → full CRUD). The KF6 KIO worker (`src/kioworkers/http/http.cpp`, checked
+against master for 6.13) has **zero** `remote.php`/Nextcloud logic — it
+PROPFINDs exactly the path typed. Against this server, `PROPFIND /` → 405
+(the GET-only UI route) and `/remote.php[/da[v[/files[/j2]]]]` → 404, so the
+logged KIO session never reached a 2xx (145×404, 120×401 pairs ~100 ms apart
+— cached-credential retries, 45×405, zero 2xx). The one successful mount was
+a direct deep-path URL where the 401→prompt→credentials→207 handshake
+completed.
+
+**Fix (this batch, on `dev`):**
+- `/` answers DAV methods as the authenticated user's files root
+  (`site_root`); `GET /` still 307s to `/files` (UI unchanged). Anonymous →
+  401 + `WWW-Authenticate: Basic realm="Nextcloud"`, so KIO's credential
+  prompt fires — the same handshake the per-user paths use.
+- `/remote.php/dav[/]` and `/remote.php/dav/files[/]` answer the same way
+  (`dav_root`) — stock Nextcloud answers these anchors, giving clients a
+  recognizable ladder to climb.
+- Storage catch-all (`path_fallback`, registered last): PROPFIND/PUT/DELETE/
+  MKCOL/MOVE/COPY/OPTIONS/HEAD/GET on any unmatched path resolve into the
+  authenticated user's files tree — KIO issues child operations against the
+  mount base directly (`PUT /<name>`), and a stock Nextcloud front controller
+  folds them into the DAV root the same way. Non-storage methods (POST/…) on
+  unknown paths keep the default empty 404.
+- 207 hrefs from the anchors point at the registered per-user paths
+  (`/remote.php/dav/files/<user>/…`), so clients that follow hrefs land on
+  working URLs; cross-user isolation holds on the path-less anchors.
+
+**Tests:** new `dav_root_discovery` — every anchor anon/authed, root-mount
+writes (MKCOL/PUT/GET/DELETE through `/`), per-user listings show the
+root-mounted entries with indexed file ids, cross-user isolation on `/`,
+unknown GET anon 401 / authed 404, unknown POST keeps the empty 404. WebDAV
+suite 12→13; workspace 82→83 green.
+
+**Gates:** `cargo check`/`cargo test --workspace`/clippy `-D warnings`/
+release build ✓; podman `localhost/my-jcloud:kio-dav-roots` ✓; live :8081
+probes ✓ (anchors anon 401 + challenge / authed 207, root-mount CRUD
+201/200/204, per-user routes + HEAD connection check + status.php
+unregressed).
+
+**Client note:** KIO keys its credential cache on the realm ("Nextcloud")
+alone, so a stale KWallet entry for *any* "Nextcloud" realm gets reused here;
+if the prompt does not appear, clear the entry or embed credentials in the
+URL (`webdav://j2:…@localhost:8081/`).
+
+### 2.6x App-password management: revoke + rotate + live "Last Used" (2026-12-20)
+
+The settings "Connected Devices & App Passwords" card was list-only — tokens
+accumulated with no way to retire them (the user's security concern). Fixed
+with the card's own action column, mirroring the SSH-key delete button
+pattern (HTMX `hx-vals` + full re-render):
+
+- `POST /settings/app-password-delete` / `POST /settings/app-password-rotate`
+  (domain functions `delete_app_password` / `rotate_app_password` in
+  `auth::app_passwords`): revoke deletes the row; rotate swaps the Argon2id
+  hash + lookup digest **in place** — the new plaintext is shown once in the
+  existing one-time token banner, and the row keeps its device name and
+  creation time, so re-pairing history stays meaningful. Both are
+  owner-scoped (a foreign or forged id 404s). A rotated/revoked token stops
+  working at once; Nextcloud desktop clients re-pair through Login Flow v2,
+  so no client-side change is needed.
+- The card's "Last Used" column was dead — nothing ever wrote
+  `last_used_at` on app passwords (only ssh keys were touched).
+  `verify_basic_auth` now refreshes it, throttled to at most one write per
+  hour via a conditional UPDATE (`last_used_at IS NULL OR last_used_at <
+  one-hour-ago`): a bulk transfer's per-request auth writes nothing after
+  the first hour's first use, and an UPDATE matching zero rows is a WAL
+  no-op. Timestamps are `%Y-%m-%dT%H:%M:%SZ` throughout, so the string
+  comparison is exact.
+- Tests: `app_password_revoke_rotate` (auth_flow — throttle, in-place
+  rotation semantics incl. preserved `created_at`, foreign-owner/forged-id
+  404s) and `app_password_management` (web_ui — action buttons, rotation
+  banner + swapped hash, revoke scoping). Workspace 83→85.
+
 ### 2.7 Branch/promotion state
 
 - `dev` = working branch (52 commits; includes dev-only `d4f4ca4`; the
@@ -932,10 +1010,12 @@ lost again in the second crash and were recreated.
 
 ## 3. Currently verified state
 
-- **Tests:** 82/82 green on `dev` — 32 lib unit (12 in the `jcloud-media`
+- **Tests:** 85/85 green on `dev` — 32 lib unit (12 in the `jcloud-media`
   crate + 9 in the app lib, see §2.6n; 11 `ssh_rsync` path-rewrite units,
-  §2.6v), `auth_flow` 4, `discovery` 3, `ssh_rsync` 4, `web_ui` 27,
-  `webdav` 12. Includes the E1 tree-view JSON API
+  §2.6v), `auth_flow` 5 (incl. the §2.6x app-password lifecycle),
+  `discovery` 3, `ssh_rsync` 4, `web_ui` 28 (incl. the §2.6x app-password
+  management test), `webdav` 13 (incl. the §2.6w KIO root-mount discovery
+  test). Includes the E1 tree-view JSON API
   tests (§2.6d), the folder-tree upload test (§2.6e), the trashbin/rename
   tests (§2.6g), the thumbnail/media-metadata tests (§2.6l), the EXIF
   SHORT-panic regression (§2.6m), the directory-share and share-listing

@@ -107,6 +107,28 @@ async fn run() -> anyhow::Result<()> {
                 web::resource("/remote.php/dav/files/{username}/{path:.*}")
                     .route(web::route().to(webdav::handlers::files_path)),
             )
+            // DAV-root discovery anchors: `/remote.php/dav[/]` and
+            // `/remote.php/dav/files[/]` — clients probe these to find the
+            // WebDAV root (a stock Nextcloud answers them). Anonymous → 401 +
+            // challenge, authenticated → the user's files root as a
+            // collection. These literals don't overlap the `{username}`
+            // routes: a missing or empty username segment never matches.
+            .service(
+                web::resource("/remote.php/dav")
+                    .route(web::route().to(webdav::handlers::dav_root)),
+            )
+            .service(
+                web::resource("/remote.php/dav/")
+                    .route(web::route().to(webdav::handlers::dav_root)),
+            )
+            .service(
+                web::resource("/remote.php/dav/files")
+                    .route(web::route().to(webdav::handlers::dav_root)),
+            )
+            .service(
+                web::resource("/remote.php/dav/files/")
+                    .route(web::route().to(webdav::handlers::dav_root)),
+            )
             .service(
                 web::resource("/remote.php/dav/uploads/{username}")
                     .route(web::route().to(webdav::handlers::uploads_root)),
@@ -148,8 +170,13 @@ async fn run() -> anyhow::Result<()> {
             )
             // Web UI (HTMX + askama)
             .service(
+                // `/` is the UI front door (GET → /files) and the DAV root
+                // alias: KIO mounts `webdav://host/` by PROPFINDing exactly
+                // this path, and a stock Nextcloud answers its DAV root here.
+                // DAV methods resolve to the authenticated user's files root;
+                // anonymous → 401 + Basic challenge so clients prompt.
                 web::resource("/")
-                    .route(web::get().to(|| async { web::Redirect::to("/files") })),
+                    .route(web::route().to(webdav::handlers::site_root)),
             )
             // Local login (Authelia-less fallback channel)
             .service(
@@ -284,6 +311,14 @@ async fn run() -> anyhow::Result<()> {
                     .route(web::post().to(ui::settings::share_delete)),
             )
             .service(
+                web::resource("/settings/app-password-delete")
+                    .route(web::post().to(ui::settings::delete_app_password)),
+            )
+            .service(
+                web::resource("/settings/app-password-rotate")
+                    .route(web::post().to(ui::settings::rotate_app_password)),
+            )
+            .service(
                 web::resource("/admin")
                     .route(web::get().to(ui::admin::dashboard)),
             )
@@ -315,6 +350,14 @@ async fn run() -> anyhow::Result<()> {
             .service(
                 web::resource("/admin/share-delete")
                     .route(web::post().to(ui::admin::share_delete)),
+            )
+            // Catch-all: DAV methods on any other path resolve into the
+            // authenticated user's files tree, so a client mounted at
+            // `webdav://host/` can write children directly. Non-DAV methods
+            // keep the default 404. Must stay last — every route above wins.
+            .service(
+                web::resource("/{path:.*}")
+                    .route(web::route().to(webdav::handlers::path_fallback)),
             )
     })
     .bind(&bind)?

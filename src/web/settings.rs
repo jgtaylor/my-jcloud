@@ -33,6 +33,8 @@ struct SettingsTemplate {
     /// Public Share Links" card.
     shares: Vec<crate::web::ShareListRow>,
     shares_message: String,
+    /// Confirmation banner for the Connected Devices card (revoke/rotate).
+    app_password_message: String,
 }
 
 /// Resolve the identity for a settings request; `None` from the UI gate
@@ -50,6 +52,7 @@ async fn authenticate_settings(
 
 #[derive(sqlx::FromRow)]
 struct AppPasswordRow {
+    id: String,
     device_name: String,
     created_at: String,
     last_used_at: String,
@@ -71,6 +74,30 @@ async fn load_and_render(
     profile_message: String,
     shares_message: String,
 ) -> HttpResponse {
+    load_and_render_with(
+        req,
+        pool,
+        config,
+        new_app_password,
+        password_message,
+        profile_message,
+        shares_message,
+        String::new(),
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn load_and_render_with(
+    req: &HttpRequest,
+    pool: &sqlx::SqlitePool,
+    config: &AppConfig,
+    new_app_password: String,
+    password_message: String,
+    profile_message: String,
+    shares_message: String,
+    app_password_message: String,
+) -> HttpResponse {
     let user = match authenticate_settings(req, pool, config).await {
         Ok(user) => user,
         Err(err) => return ui_auth_error(err, req),
@@ -80,7 +107,7 @@ async fn load_and_render(
         .map(|h| h.is_some())
         .unwrap_or(false);
     let app_passwords = sqlx::query_as::<_, AppPasswordRow>(
-        "SELECT device_name, created_at, COALESCE(last_used_at, '') AS last_used_at FROM app_passwords WHERE user_id = ? ORDER BY created_at",
+        "SELECT id, device_name, created_at, COALESCE(last_used_at, '') AS last_used_at FROM app_passwords WHERE user_id = ? ORDER BY created_at",
     )
     .bind(&user.id)
     .fetch_all(pool)
@@ -125,6 +152,7 @@ async fn load_and_render(
             profile_message,
             shares,
             shares_message,
+            app_password_message,
         }),
         (Err(e), _) | (_, Err(e)) => AppError::Database(e).error_response(),
     }
@@ -188,6 +216,117 @@ pub async fn create_app_password(
             )
             .await
         }
+        Err(err) => err.error_response(),
+    }
+}
+
+#[derive(serde::Deserialize)]
+pub struct AppPasswordIdForm {
+    id: String,
+}
+
+/// `POST /settings/app-password-delete` — revoke one device's app password.
+///
+/// Scoped to the authenticated user, so a forged id from another account
+/// 404s. The confirmation message names the device (fetched before the
+/// delete), because with several devices registered it matters which token
+/// just stopped working.
+pub async fn delete_app_password(
+    req: HttpRequest,
+    pool: web::Data<sqlx::SqlitePool>,
+    config: web::Data<AppConfig>,
+    form: web::Form<AppPasswordIdForm>,
+) -> HttpResponse {
+    let user = match authenticate_settings(&req, pool.get_ref(), &config).await {
+        Ok(user) => user,
+        Err(err) => return ui_auth_error(err, &req),
+    };
+    let id = form.id.trim();
+    if id.is_empty() {
+        return AppError::BadRequest("'id' is required".to_string()).error_response();
+    }
+    let result: Result<String, AppError> = async {
+        let device_name: Option<String> =
+            sqlx::query_scalar("SELECT device_name FROM app_passwords WHERE id = ? AND user_id = ?")
+                .bind(id)
+                .bind(&user.id)
+                .fetch_optional(pool.get_ref())
+                .await?;
+        let device_name =
+            device_name.ok_or_else(|| AppError::NotFound(format!("app password '{id}' not found")))?;
+        crate::auth::app_passwords::delete_app_password(pool.get_ref(), &user.id, id).await?;
+        Ok(device_name)
+    }
+    .await;
+    match result {
+        Ok(device_name) => load_and_render_with(
+            &req,
+            pool.get_ref(),
+            &config,
+            String::new(),
+            String::new(),
+            String::new(),
+            String::new(),
+            format!("app password for '{device_name}' revoked"),
+        )
+        .await,
+        Err(err) => err.error_response(),
+    }
+}
+
+/// `POST /settings/app-password-rotate` — rotate one device's app password
+/// in place.
+///
+/// The old token stops working immediately; the new plaintext is shown once
+/// in the token banner (same one-time display as generation). The device
+/// entry keeps its name and creation time, so the re-pairing history stays
+/// meaningful — this is the "lost or stale token" fix that doesn't require
+/// revoke-and-recreate.
+pub async fn rotate_app_password(
+    req: HttpRequest,
+    pool: web::Data<sqlx::SqlitePool>,
+    config: web::Data<AppConfig>,
+    form: web::Form<AppPasswordIdForm>,
+) -> HttpResponse {
+    let user = match authenticate_settings(&req, pool.get_ref(), &config).await {
+        Ok(user) => user,
+        Err(err) => return ui_auth_error(err, &req),
+    };
+    let id = form.id.trim();
+    if id.is_empty() {
+        return AppError::BadRequest("'id' is required".to_string()).error_response();
+    }
+    let result: Result<(String, String), AppError> = async {
+        let device_name: Option<String> =
+            sqlx::query_scalar("SELECT device_name FROM app_passwords WHERE id = ? AND user_id = ?")
+                .bind(id)
+                .bind(&user.id)
+                .fetch_optional(pool.get_ref())
+                .await?;
+        let device_name =
+            device_name.ok_or_else(|| AppError::NotFound(format!("app password '{id}' not found")))?;
+        let plain = crate::auth::app_passwords::rotate_app_password(
+            pool.get_ref(),
+            &user.id,
+            id,
+            config.auth.session_secret.trim(),
+        )
+        .await?;
+        Ok((device_name, plain))
+    }
+    .await;
+    match result {
+        Ok((device_name, plain)) => load_and_render_with(
+            &req,
+            pool.get_ref(),
+            &config,
+            plain,
+            String::new(),
+            String::new(),
+            String::new(),
+            format!("password for '{device_name}' rotated — the old token no longer works"),
+        )
+        .await,
         Err(err) => err.error_response(),
     }
 }

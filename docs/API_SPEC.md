@@ -22,7 +22,11 @@ All authenticated endpoints accept **any** of the following channels
 
 1. **Proxy headers** — `Remote-User` + optional `Remote-Email` /
    `Remote-Groups`, trusted when `auth.proxy_mode = true` (Caddy + Authelia).
-2. **Basic auth** — username + app password (Nextcloud clients).
+2. **Basic auth** — username + app password (Nextcloud clients). A successful
+   verification refreshes the device row's `last_used_at` (throttled to at
+   most one write per hour), which feeds the settings page's "Last Used"
+   column. App passwords can be revoked or rotated in place from
+   `GET /settings` (§5); a revoked/rotated token stops working immediately.
 3. **Session cookie** — the HMAC-signed `jcloud_session` cookie issued by
    `POST /login` (web UI).
 
@@ -263,6 +267,16 @@ A download (root file, child file, or folder zip) increments the share's
 - `/remote.php/dav/files/{username}/**` — files tree (PROPFIND/GET/PUT/HEAD/
   DELETE/MKCOL/MOVE/COPY/POST file-moves, ranges, `If`/`If-Match`/
   `If-None-Match`, ETag + `oc:fileid` properties).
+- `/` and `/remote.php/dav[/files[/]]` — DAV-root discovery anchors: DAV
+  methods answer as the authenticated user's files root (anonymous → 401 +
+  Basic challenge, so clients prompt); `GET /` keeps 307-redirecting to
+  `/files` for the web UI. KIO mounts `webdav://host/` by PROPFINDing `/`
+  exactly, with no Nextcloud path discovery of its own.
+- Storage catch-all: PROPFIND/PUT/DELETE/MKCOL/MOVE/COPY/OPTIONS/HEAD/GET on
+  any unmatched path resolve into the authenticated user's files tree, so a
+  client mounted at `webdav://host/` can act on children against that base
+  (a stock Nextcloud folds them into the DAV root the same way). Other
+  methods on unknown paths keep the default empty 404.
 - `/remote.php/dav/uploads/{username}/{upload_id}/**` — chunked-upload
   protocol (OCA `X-OC-File-Id`, `OC-Total-Length` quota pre-check).
 - `/remote.php/dav/trashbin/{username}/**` — trashbin listing/restore/delete.
@@ -282,6 +296,7 @@ A download (root file, child file, or folder zip) increments the share's
 | `POST /settings/password` | Change own password (current required when one exists). |
 | `POST /settings/profile` | Edit own display name / email (uniqueness-checked, audited `USER_EDIT`). |
 | `POST /settings/app-password`, `/settings/ssh-key`, `/settings/ssh-key-delete` | Credential management. |
+| `POST /settings/app-password-delete`, `/settings/app-password-rotate` | Revoke one device's app password, or rotate it in place (fresh token shown once in the token banner; the old token stops working at once; the row keeps its name/creation time). Both scoped to the authenticated user — a foreign id 404s. |
 | `POST /settings/share-delete` | Revoke one of the viewer's own shares by `token` (owner-scoped; re-renders settings with a confirmation). |
 | `GET /admin`, `GET/POST /admin/edit?id=<uuid>` | Admin console (user lifecycle + "Public Share Links" panel: every share across all users with owner, item, password state, expiry, downloads, link, revoke); per-user edit form. |
 | `POST /admin/user`, `/admin/offboard`, `/admin/onboard`, `/admin/reindex`, `/admin/password` | User lifecycle, re-index (public shares survive — re-pointed at the rebuilt index rows), password set/reset. |

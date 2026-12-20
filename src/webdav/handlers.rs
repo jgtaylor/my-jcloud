@@ -66,6 +66,76 @@ pub async fn files_path(
     dispatch(req, payload, pool, config, username, rel, DavTree::Files).await
 }
 
+/// `/` — the web UI's front door and the DAV root alias.
+///
+/// GET keeps redirecting to `/files` as before. DAV methods resolve to the
+/// authenticated user's files root: KIO mounts `webdav://host/` by
+/// PROPFINDing exactly this path, and a stock Nextcloud answers its DAV
+/// root here. Anonymous → 401 + Basic challenge, so the client's credential
+/// prompt fires — the same handshake the per-user paths use.
+pub async fn site_root(
+    req: HttpRequest,
+    payload: actix_web::web::Payload,
+    pool: web::Data<sqlx::SqlitePool>,
+    config: web::Data<AppConfig>,
+) -> HttpResponse {
+    if req.method() == actix_web::http::Method::GET {
+        let mut response = HttpResponse::TemporaryRedirect();
+        response.insert_header(("Location", "/files"));
+        return response.finish();
+    }
+    dispatch_authed(req, payload, pool, config, String::new(), DavTree::Files).await
+}
+
+/// `/remote.php/dav`, `/remote.php/dav/`, `/remote.php/dav/files`,
+/// `/remote.php/dav/files/` — the DAV-root discovery anchors clients probe
+/// (a stock Nextcloud answers them). Same handshake as [`site_root`]'s DAV
+/// branch: anonymous → 401 + challenge, authenticated → the user's files
+/// root as a collection.
+pub async fn dav_root(
+    req: HttpRequest,
+    payload: actix_web::web::Payload,
+    pool: web::Data<sqlx::SqlitePool>,
+    config: web::Data<AppConfig>,
+) -> HttpResponse {
+    dispatch_authed(req, payload, pool, config, String::new(), DavTree::Files).await
+}
+
+/// Catch-all for storage methods on paths outside the web UI and the
+/// registered API routes. KIO mounts `webdav://host/` and issues child
+/// operations against that base directly (`PUT /<name>`), so arbitrary
+/// storage paths must resolve into the authenticated user's files tree — the
+/// way a stock Nextcloud's front controller folds them into the DAV root.
+/// GET joins the set so downloads work from constructed URLs, not only from
+/// the PROPFIND hrefs. On this surface anonymous requests get the same 401 +
+/// challenge as everywhere else on the DAV tree; an authenticated request
+/// for a path that matches no file gets its 404. Other non-storage methods
+/// (POST/…) keep the plain empty 404 the default router gives, so the web
+/// UI's unknown-URL behavior is unchanged.
+///
+/// Registered last, so every literal and parameterized route wins first.
+pub async fn path_fallback(
+    req: HttpRequest,
+    payload: actix_web::web::Payload,
+    pool: web::Data<sqlx::SqlitePool>,
+    config: web::Data<AppConfig>,
+) -> HttpResponse {
+    // Match on the string form: `http` 1.x's `Method` enum only carries the
+    // standard methods, so DAV extensions (PROPFIND, MKCOL, …) are only
+    // reachable via `as_str()` — the same trick `run()` uses. GET joins the
+    // set so downloads work from constructed URLs, not just from the
+    // PROPFIND hrefs; an unknown GET that matches no file keeps its 404.
+    let is_dav = matches!(
+        req.method().as_str(),
+        "PROPFIND" | "PUT" | "DELETE" | "MKCOL" | "MOVE" | "COPY" | "OPTIONS" | "HEAD" | "GET"
+    );
+    if !is_dav {
+        return HttpResponse::NotFound().finish();
+    }
+    let rel = req.path().trim_start_matches('/').to_string();
+    dispatch_authed(req, payload, pool, config, rel, DavTree::Files).await
+}
+
 /// `/remote.php/dav/uploads/{username}` (staging root)
 pub async fn uploads_root(
     req: HttpRequest,
@@ -112,7 +182,8 @@ pub async fn uploads_path(
 }
 
 /// Shared entry point: authenticate, authorize path ownership, and route
-/// by HTTP method. `rel_path` is relative to the tree selected by `tree`.
+/// by HTTP method. `rel_path` is relative to the tree selected by `tree`;
+/// `username` must match the authenticated user (the path carries it).
 pub async fn dispatch(
     req: HttpRequest,
     payload: actix_web::web::Payload,
@@ -127,7 +198,34 @@ pub async fn dispatch(
         payload,
         pool.get_ref(),
         &config,
-        &username,
+        Some(username.as_str()),
+        &rel_path_raw,
+        tree,
+    )
+    .await;
+    match result {
+        Ok(response) => response,
+        Err(err) => err.error_response(),
+    }
+}
+
+/// Like [`dispatch`], but the user comes from the credentials instead of a
+/// `{username}` path segment — for the path-less DAV roots (`/` and the
+/// `/remote.php/dav[/files]` aliases), which have no user segment.
+pub async fn dispatch_authed(
+    req: HttpRequest,
+    payload: actix_web::web::Payload,
+    pool: web::Data<sqlx::SqlitePool>,
+    config: web::Data<AppConfig>,
+    rel_path_raw: String,
+    tree: DavTree,
+) -> HttpResponse {
+    let result = run(
+        req,
+        payload,
+        pool.get_ref(),
+        &config,
+        None,
         &rel_path_raw,
         tree,
     )
@@ -143,18 +241,23 @@ async fn run(
     payload: actix_web::web::Payload,
     pool: &sqlx::SqlitePool,
     config: &AppConfig,
-    username: &str,
+    // `None` takes the user from the credentials instead of a `{username}`
+    // path segment — the path-less DAV roots have no user segment.
+    username: Option<&str>,
     rel_path_raw: &str,
     tree: DavTree,
 ) -> Result<HttpResponse, AppError> {
     let headers = req.headers().clone();
     let user = authenticate_dav(&headers, pool, config).await?;
-    if user.username != username {
+    if let Some(want) = username
+        && user.username != want
+    {
         return Err(AppError::Forbidden(format!(
-            "path belongs to '{}' but authenticated as '{}'",
-            username, user.username
+            "path belongs to '{want}' but authenticated as '{}'",
+            user.username
         )));
     }
+    let username = username.unwrap_or(&user.username);
 
     let rel = storage::percent_decode(rel_path_raw)
         .trim_matches('/')
