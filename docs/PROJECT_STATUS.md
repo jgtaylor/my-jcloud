@@ -910,13 +910,23 @@ lost again in the second crash and were recreated.
   follow-ups) add six more; the §2.6t status/IRL docs refresh adds one;
   the §2.6u connection-check fixes and the §2.6v rsync path rewrite add
   two more; the §2.6v crash-recovery addendum adds one more).
-- `main` = 25 commits (tip `d819d77`, cherry-picked status docs),
-  **22 ahead of `origin/main`** (`fac938c`), unpushed; `dev` is 28 ahead of
-  `main` by patch (43 by SHA) — `main`'s 17 unique commits are 15
-  cherry-picks from `dev` plus two `main`-only (`48ba9a3` test-env
-  procedure, `538d22c` feature-triage baseline).
-- Promotion flow used: `git checkout main && git cherry-pick <sha>` — D6, D2,
-  D7, D1 all cherry-picked cleanly (`696a07a`, `dfd05f0`, `7739726`, `e391fcb`).
+- `main` = 70 commits, tip `f4f14a7` — a merge of `dev` (`8a6e9b1`) that
+  promoted all 52 dev commits at once; **pushed to `origin/main`** (was
+  `fac938c`, 22 behind pre-merge). The merge resolved 22 conflicted files
+  by taking dev wholesale (cherry-pick phantom conflicts: `main` carried
+  cherry-picked copies of dev commits it had since evolved past; `main`'s
+  tree was an older state of dev's). The merged tree is byte-identical to
+  dev's tip (`git diff` empty). `main`-only history kept: `48ba9a3`
+  (test-env procedure — superseded in dev by `scripts/run-test-env.sh` +
+  the IRL_TESTS script-based section) and `538d22c` (feature-triage
+  baseline — byte-identical to dev's `72483dc`).
+- `dev` = 52 commits, tip `8a6e9b1`, now an ancestor of `main` via the
+  merge; continues as the working branch for the next batch.
+- Promotion flow: earlier promotions used `git checkout main && git
+  cherry-pick <sha>` (D6, D2, D7, D1 — `696a07a`, `dfd05f0`, `7739726`,
+  `e391fcb`); this promotion switched to a full `git merge dev` after the
+  divergence made per-commit cherry-picking impractical (dev had evolved
+  past main's cherry-picked copies in 22 files).
 
 ---
 
