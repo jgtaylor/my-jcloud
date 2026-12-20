@@ -115,8 +115,15 @@
             <span class="material-symbols-outlined text-[20px] text-light-primary dark:text-dark-primary" aria-hidden="true">devices</span>
             <h2 id="card-devices-title" class="font-headline text-headline-md text-light-on-surface dark:text-dark-on-surface">Connected Devices &amp; App Passwords</h2>
         </div>
-        <p class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant text-pretty">Generate dedicated app tokens for Nextcloud Desktop and Mobile clients instead of using your primary account password.</p>
+        <p class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant text-pretty">Generate dedicated app tokens for Nextcloud Desktop and Mobile clients instead of using your primary account password. Revoke a token when a device is retired, or rotate one you've lost — the old token stops working immediately.</p>
     </div>
+
+    {% if !app_password_message.is_empty() %}
+    <div role="status" class="rounded border border-light-primary dark:border-dark-primary bg-light-secondary-container dark:bg-dark-secondary-container px-gutter-lg py-gutter-md flex items-center gap-gutter-sm">
+        <span class="material-symbols-outlined text-[18px] text-light-on-secondary-container dark:text-dark-on-secondary-container" aria-hidden="true">check_circle</span>
+        <span class="font-body text-body-sm text-light-on-secondary-container dark:text-dark-on-secondary-container">{{ app_password_message }}</span>
+    </div>
+    {% endif %}
 
     {% if !new_app_password.is_empty() %}
     <!-- One-time token banner -->
@@ -170,6 +177,7 @@
                     <th scope="col" class="px-gutter-lg py-gutter-md whitespace-nowrap">
                         <span class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Last Used</span>
                     </th>
+                    <th scope="col" class="px-gutter-lg py-gutter-md" aria-label="Actions"></th>
                 </tr>
             </thead>
             <tbody class="divide-y divide-light-outline-variant dark:divide-dark-outline-variant">
@@ -187,11 +195,25 @@
                     <td class="px-gutter-lg py-gutter-md whitespace-nowrap">
                         <span class="font-body text-body-sm tabular-nums text-light-on-surface-variant dark:text-dark-on-surface-variant">{% if ap.last_used_at.is_empty() %}Never{% else %}{{ ap.last_used_at }}{% endif %}</span>
                     </td>
+                    <td class="px-gutter-lg py-gutter-md whitespace-nowrap">
+                        <div class="flex items-center justify-end gap-gutter-xs">
+                            <button type="button" hx-target="body" hx-post="/settings/app-password-rotate" hx-vals='{"id": "{{ ap.id }}"}'
+                                    aria-label="Rotate the app password for {{ ap.device_name }}" title="Rotate password — the old token stops working"
+                                    class="inline-flex items-center justify-center w-8 h-8 shrink-0 rounded text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high hover:text-light-primary dark:hover:text-dark-primary transition-colors duration-[100ms] ease-state-change">
+                                <span class="material-symbols-outlined text-[18px]" aria-hidden="true">sync</span>
+                            </button>
+                            <button type="button" hx-target="body" hx-post="/settings/app-password-delete" hx-vals='{"id": "{{ ap.id }}"}'
+                                    aria-label="Revoke the app password for {{ ap.device_name }}" title="Revoke app password"
+                                    class="inline-flex items-center justify-center w-8 h-8 shrink-0 rounded text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-error-container dark:hover:bg-dark-error-container hover:text-light-error dark:hover:text-dark-error transition-colors duration-[100ms] ease-state-change">
+                                <span class="material-symbols-outlined text-[18px]" aria-hidden="true">delete</span>
+                            </button>
+                        </div>
+                    </td>
                 </tr>
                 {% endfor %}
                 {% if app_passwords.is_empty() %}
                 <tr>
-                    <td colspan="3" class="px-gutter-lg py-gutter-md">
+                    <td colspan="4" class="px-gutter-lg py-gutter-md">
                         <span class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">No devices connected yet.</span>
                     </td>
                 </tr>

@@ -22,7 +22,11 @@ All authenticated endpoints accept **any** of the following channels
 
 1. **Proxy headers** — `Remote-User` + optional `Remote-Email` /
    `Remote-Groups`, trusted when `auth.proxy_mode = true` (Caddy + Authelia).
-2. **Basic auth** — username + app password (Nextcloud clients).
+2. **Basic auth** — username + app password (Nextcloud clients). A successful
+   verification refreshes the device row's `last_used_at` (throttled to at
+   most one write per hour), which feeds the settings page's "Last Used"
+   column. App passwords can be revoked or rotated in place from
+   `GET /settings` (§5); a revoked/rotated token stops working immediately.
 3. **Session cookie** — the HMAC-signed `jcloud_session` cookie issued by
    `POST /login` (web UI).
 
@@ -292,6 +296,7 @@ A download (root file, child file, or folder zip) increments the share's
 | `POST /settings/password` | Change own password (current required when one exists). |
 | `POST /settings/profile` | Edit own display name / email (uniqueness-checked, audited `USER_EDIT`). |
 | `POST /settings/app-password`, `/settings/ssh-key`, `/settings/ssh-key-delete` | Credential management. |
+| `POST /settings/app-password-delete`, `/settings/app-password-rotate` | Revoke one device's app password, or rotate it in place (fresh token shown once in the token banner; the old token stops working at once; the row keeps its name/creation time). Both scoped to the authenticated user — a foreign id 404s. |
 | `POST /settings/share-delete` | Revoke one of the viewer's own shares by `token` (owner-scoped; re-renders settings with a confirmation). |
 | `GET /admin`, `GET/POST /admin/edit?id=<uuid>` | Admin console (user lifecycle + "Public Share Links" panel: every share across all users with owner, item, password state, expiry, downloads, link, revoke); per-user edit form. |
 | `POST /admin/user`, `/admin/offboard`, `/admin/onboard`, `/admin/reindex`, `/admin/password` | User lifecycle, re-index (public shares survive — re-pointed at the rebuilt index rows), password set/reset. |

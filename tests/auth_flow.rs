@@ -465,3 +465,112 @@ async fn login_flow_v2_local_login_fallback() {
     handle.abort();
     std::fs::remove_dir_all(&data_dir).ok();
 }
+
+/// App-password lifecycle at the domain level (what the settings card's
+/// revoke/rotate actions drive): verification refreshes `last_used_at` and
+/// the refresh is throttled, rotation swaps the token in place (the old one
+/// dies at once while the row keeps its identity), revocation deletes it,
+/// and a foreign owner or forged id 404s.
+#[actix_web::test]
+async fn app_password_revoke_rotate() {
+    let data_dir = temp_data_dir("apwlifecycle");
+    let cfg = test_config(data_dir.clone());
+    let pool = db::init_pool(&data_dir).await.expect("init pool");
+    let secret = cfg.auth.session_secret.clone();
+
+    let carol = auth::users::create_user(&pool, &cfg, "carol", "carol@example.com", "user")
+        .await
+        .expect("create carol");
+    let dave = auth::users::create_user(&pool, &cfg, "dave", "dave@example.com", "user")
+        .await
+        .expect("create dave");
+
+    let (id, plain) =
+        auth::app_passwords::create_app_password(&pool, &carol.id, "Laptop", &secret)
+            .await
+            .expect("create app password");
+    auth::app_passwords::verify_basic_auth(&pool, "carol", &plain, &secret)
+        .await
+        .expect("original token verifies");
+
+    // Verification recorded `last_used_at`...
+    let used: String = sqlx::query_scalar("SELECT last_used_at FROM app_passwords WHERE id = ?")
+        .bind(&id)
+        .fetch_one(&pool)
+        .await
+        .expect("last used");
+    assert!(!used.is_empty(), "verification recorded last_used_at");
+
+    // ...and the refresh is throttled: another verification a second later
+    // must not move the timestamp (the bound is one hour).
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    auth::app_passwords::verify_basic_auth(&pool, "carol", &plain, &secret)
+        .await
+        .expect("token still verifies");
+    let used2: String = sqlx::query_scalar("SELECT last_used_at FROM app_passwords WHERE id = ?")
+        .bind(&id)
+        .fetch_one(&pool)
+        .await
+        .expect("last used again");
+    assert_eq!(used, used2, "last_used_at refresh is throttled");
+
+    // Rotation swaps the token in place: the old one dies at once, the new
+    // one works, and the row keeps its device identity and creation time.
+    let created_before: String =
+        sqlx::query_scalar("SELECT created_at FROM app_passwords WHERE id = ?")
+            .bind(&id)
+            .fetch_one(&pool)
+            .await
+            .expect("created_at");
+    let plain2 = auth::app_passwords::rotate_app_password(&pool, &carol.id, &id, &secret)
+        .await
+        .expect("rotate");
+    assert_ne!(plain2, plain, "rotation produces a fresh token");
+    auth::app_passwords::verify_basic_auth(&pool, "carol", &plain, &secret)
+        .await
+        .expect_err("old token stops working");
+    auth::app_passwords::verify_basic_auth(&pool, "carol", &plain2, &secret)
+        .await
+        .expect("new token works");
+    let (name, created_after): (String, String) =
+        sqlx::query_as::<_, (String, String)>(
+            "SELECT device_name, created_at FROM app_passwords WHERE id = ?",
+        )
+        .bind(&id)
+        .fetch_one(&pool)
+        .await
+        .expect("row intact");
+    assert_eq!(name, "Laptop", "rotation keeps the device identity");
+    assert_eq!(created_after, created_before, "rotation keeps created_at");
+
+    // A foreign owner cannot rotate or revoke someone else's password.
+    let err = auth::app_passwords::rotate_app_password(&pool, &dave.id, &id, &secret)
+        .await
+        .expect_err("dave cannot rotate carol's password");
+    assert!(matches!(err, my_jcloud::error::AppError::NotFound(_)));
+    let err = auth::app_passwords::delete_app_password(&pool, &dave.id, &id)
+        .await
+        .expect_err("dave cannot revoke carol's password");
+    assert!(matches!(err, my_jcloud::error::AppError::NotFound(_)));
+
+    // Revocation deletes the row and the token dies with it.
+    auth::app_passwords::delete_app_password(&pool, &carol.id, &id)
+        .await
+        .expect("revoke");
+    auth::app_passwords::verify_basic_auth(&pool, "carol", &plain2, &secret)
+        .await
+        .expect_err("revoked token stops working");
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM app_passwords")
+        .fetch_one(&pool)
+        .await
+        .expect("count");
+    assert_eq!(count, 0, "row deleted");
+
+    // A forged id 404s too.
+    let err = auth::app_passwords::delete_app_password(&pool, &carol.id, "no-such-id")
+        .await
+        .expect_err("forged id");
+    assert!(matches!(err, my_jcloud::error::AppError::NotFound(_)));
+
+    std::fs::remove_dir_all(&data_dir).ok();
+}

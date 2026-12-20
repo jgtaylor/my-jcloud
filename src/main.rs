@@ -311,6 +311,14 @@ async fn run() -> anyhow::Result<()> {
                     .route(web::post().to(ui::settings::share_delete)),
             )
             .service(
+                web::resource("/settings/app-password-delete")
+                    .route(web::post().to(ui::settings::delete_app_password)),
+            )
+            .service(
+                web::resource("/settings/app-password-rotate")
+                    .route(web::post().to(ui::settings::rotate_app_password)),
+            )
+            .service(
                 web::resource("/admin")
                     .route(web::get().to(ui::admin::dashboard)),
             )

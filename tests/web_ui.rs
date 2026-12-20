@@ -147,6 +147,8 @@ async fn spawn_server(data_dir: PathBuf) -> TestServer {
             .service(web::resource("/settings/ssh-key").route(web::post().to(ui::settings::add_ssh_key)))
             .service(web::resource("/settings/ssh-key-delete").route(web::post().to(ui::settings::delete_ssh_key)))
             .service(web::resource("/settings/share-delete").route(web::post().to(ui::settings::share_delete)))
+            .service(web::resource("/settings/app-password-delete").route(web::post().to(ui::settings::delete_app_password)))
+            .service(web::resource("/settings/app-password-rotate").route(web::post().to(ui::settings::rotate_app_password)))
             .service(web::resource("/admin").route(web::get().to(ui::admin::dashboard)))
             .service(web::resource("/admin/edit").route(web::get().to(ui::admin::edit_user_form)).route(web::post().to(ui::admin::edit_user_save)))
             .service(web::resource("/admin/user").route(web::post().to(ui::admin::create_user)))
@@ -2076,6 +2078,148 @@ async fn settings_flow() {
         .await
         .expect("count");
     assert_eq!(count, 1, "ssh key stored");
+
+    server._handle.abort();
+    std::fs::remove_dir_all(&data_dir).ok();
+}
+
+/// The Connected Devices card manages app passwords end to end: the page
+/// offers per-row rotate/revoke actions, rotation swaps the stored token in
+/// place (shown once, old hash replaced), revocation deletes the row — both
+/// scoped to the owner, so a foreign id 404s.
+#[actix_web::test]
+async fn app_password_management() {
+    let data_dir = temp_data_dir("appmgmt");
+    let server = spawn_server(data_dir.clone()).await;
+    let h = headers("deviceman", "deviceman@example.com");
+    let other = headers("outsider", "outsider@example.com");
+
+    let (status, _) = http(
+        server.addr,
+        "POST",
+        "/settings/app-password",
+        &h,
+        &form_body(&[("device_name", "Laptop")]),
+    )
+    .await;
+    assert_eq!(status, 200, "first app password generated");
+    let (status, _) = http(
+        server.addr,
+        "POST",
+        "/settings/app-password",
+        &h,
+        &form_body(&[("device_name", "Phone")]),
+    )
+    .await;
+    assert_eq!(status, 200, "second app password generated");
+
+    // The page lists both devices with per-row action buttons.
+    let (status, body) = http(server.addr, "GET", "/settings", &h, b"").await;
+    assert_eq!(status, 200);
+    let html = String::from_utf8_lossy(&body).to_string();
+    assert!(
+        html.contains("Laptop") && html.contains("Phone"),
+        "both devices listed"
+    );
+    assert!(
+        html.contains("/settings/app-password-rotate"),
+        "rotate action offered"
+    );
+    assert!(
+        html.contains("/settings/app-password-delete"),
+        "revoke action offered"
+    );
+
+    let pool = db::init_pool(&server.data_dir).await.expect("pool");
+    let laptop_id: String =
+        sqlx::query_scalar("SELECT id FROM app_passwords WHERE device_name = 'Laptop'")
+            .fetch_one(&pool)
+            .await
+            .expect("laptop row");
+    let phone_id: String =
+        sqlx::query_scalar("SELECT id FROM app_passwords WHERE device_name = 'Phone'")
+            .fetch_one(&pool)
+            .await
+            .expect("phone row");
+    let laptop_hash: String =
+        sqlx::query_scalar("SELECT token_hash FROM app_passwords WHERE id = ?")
+            .bind(&laptop_id)
+            .fetch_one(&pool)
+            .await
+            .expect("hash before rotate");
+
+    // Rotate: confirmation banner, new token shown once, stored hash swapped.
+    let (status, body) = http(
+        server.addr,
+        "POST",
+        "/settings/app-password-rotate",
+        &h,
+        &form_body(&[("id", laptop_id.as_str())]),
+    )
+    .await;
+    assert_eq!(status, 200, "rotate");
+    let html = String::from_utf8_lossy(&body).to_string();
+    assert!(html.contains("rotated"), "rotation confirmation");
+    assert!(
+        html.contains("generated-password-code"),
+        "new token shown once"
+    );
+    let laptop_hash2: String =
+        sqlx::query_scalar("SELECT token_hash FROM app_passwords WHERE id = ?")
+            .bind(&laptop_id)
+            .fetch_one(&pool)
+            .await
+            .expect("hash after rotate");
+    assert_ne!(laptop_hash2, laptop_hash, "stored token swapped");
+    assert!(
+        laptop_hash2.starts_with("$argon2"),
+        "stored as an argon2 hash"
+    );
+
+    // A foreign owner cannot rotate.
+    let (status, _) = http(
+        server.addr,
+        "POST",
+        "/settings/app-password-rotate",
+        &other,
+        &form_body(&[("id", laptop_id.as_str())]),
+    )
+    .await;
+    assert_eq!(status, 404, "foreign id not rotatable");
+
+    // Revoke the Phone row: confirmation, row gone, sibling untouched.
+    let (status, body) = http(
+        server.addr,
+        "POST",
+        "/settings/app-password-delete",
+        &h,
+        &form_body(&[("id", phone_id.as_str())]),
+    )
+    .await;
+    assert_eq!(status, 200, "revoke");
+    let html = String::from_utf8_lossy(&body).to_string();
+    assert!(html.contains("revoked"), "revoke confirmation");
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM app_passwords")
+        .fetch_one(&pool)
+        .await
+        .expect("count");
+    assert_eq!(count, 1, "only the laptop remains");
+    let (status, body) = http(server.addr, "GET", "/settings", &h, b"").await;
+    assert_eq!(status, 200);
+    let html = String::from_utf8_lossy(&body).to_string();
+    assert!(!html.contains("Phone"), "revoked device gone");
+    assert!(html.contains("Laptop"), "sibling device remains");
+
+    // A foreign owner cannot revoke either.
+    let (status, _) = http(
+        server.addr,
+        "POST",
+        "/settings/app-password-delete",
+        &other,
+        &form_body(&[("id", phone_id.as_str())]),
+    )
+    .await;
+    assert_eq!(status, 404, "foreign id not revocable");
 
     server._handle.abort();
     std::fs::remove_dir_all(&data_dir).ok();

@@ -948,6 +948,35 @@ alone, so a stale KWallet entry for *any* "Nextcloud" realm gets reused here;
 if the prompt does not appear, clear the entry or embed credentials in the
 URL (`webdav://j2:…@localhost:8081/`).
 
+### 2.6x App-password management: revoke + rotate + live "Last Used" (2026-12-20)
+
+The settings "Connected Devices & App Passwords" card was list-only — tokens
+accumulated with no way to retire them (the user's security concern). Fixed
+with the card's own action column, mirroring the SSH-key delete button
+pattern (HTMX `hx-vals` + full re-render):
+
+- `POST /settings/app-password-delete` / `POST /settings/app-password-rotate`
+  (domain functions `delete_app_password` / `rotate_app_password` in
+  `auth::app_passwords`): revoke deletes the row; rotate swaps the Argon2id
+  hash + lookup digest **in place** — the new plaintext is shown once in the
+  existing one-time token banner, and the row keeps its device name and
+  creation time, so re-pairing history stays meaningful. Both are
+  owner-scoped (a foreign or forged id 404s). A rotated/revoked token stops
+  working at once; Nextcloud desktop clients re-pair through Login Flow v2,
+  so no client-side change is needed.
+- The card's "Last Used" column was dead — nothing ever wrote
+  `last_used_at` on app passwords (only ssh keys were touched).
+  `verify_basic_auth` now refreshes it, throttled to at most one write per
+  hour via a conditional UPDATE (`last_used_at IS NULL OR last_used_at <
+  one-hour-ago`): a bulk transfer's per-request auth writes nothing after
+  the first hour's first use, and an UPDATE matching zero rows is a WAL
+  no-op. Timestamps are `%Y-%m-%dT%H:%M:%SZ` throughout, so the string
+  comparison is exact.
+- Tests: `app_password_revoke_rotate` (auth_flow — throttle, in-place
+  rotation semantics incl. preserved `created_at`, foreign-owner/forged-id
+  404s) and `app_password_management` (web_ui — action buttons, rotation
+  banner + swapped hash, revoke scoping). Workspace 83→85.
+
 ### 2.7 Branch/promotion state
 
 - `dev` = working branch (52 commits; includes dev-only `d4f4ca4`; the
@@ -971,10 +1000,12 @@ URL (`webdav://j2:…@localhost:8081/`).
 
 ## 3. Currently verified state
 
-- **Tests:** 83/83 green on `dev` — 32 lib unit (12 in the `jcloud-media`
+- **Tests:** 85/85 green on `dev` — 32 lib unit (12 in the `jcloud-media`
   crate + 9 in the app lib, see §2.6n; 11 `ssh_rsync` path-rewrite units,
-  §2.6v), `auth_flow` 4, `discovery` 3, `ssh_rsync` 4, `web_ui` 27,
-  `webdav` 13 (incl. the §2.6w KIO root-mount discovery test). Includes the E1 tree-view JSON API
+  §2.6v), `auth_flow` 5 (incl. the §2.6x app-password lifecycle),
+  `discovery` 3, `ssh_rsync` 4, `web_ui` 28 (incl. the §2.6x app-password
+  management test), `webdav` 13 (incl. the §2.6w KIO root-mount discovery
+  test). Includes the E1 tree-view JSON API
   tests (§2.6d), the folder-tree upload test (§2.6e), the trashbin/rename
   tests (§2.6g), the thumbnail/media-metadata tests (§2.6l), the EXIF
   SHORT-panic regression (§2.6m), the directory-share and share-listing
