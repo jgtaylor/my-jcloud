@@ -1,5 +1,9 @@
 # System Architecture: my-jcloud
 
+> **Status:** REFERENCE · edit in place, keep in sync with code.
+> **Authoritative for:** how the system is wired together (topology, protocols, data flow).
+> **Last verified:** 2026-12-21 · commit `4318c63` (main).
+
 ## 1. High-Level Topology
 `my-jcloud` runs as a single rootless Podman container behind Caddy and Authelia.
 
@@ -22,7 +26,7 @@
 Rather than compiling external plugins into Caddy or Authelia, `my-jcloud` integrates cleanly via standard reverse-proxy patterns and ships ready-to-use configuration modules (`deploy/caddy/` and `deploy/authelia/`):
 - **Web UI (`/` and `/admin/*`):** Protected by Caddy's `forward_auth` pointing to Authelia. Authelia injects `Remote-User`, `Remote-Email`, and `Remote-Groups`. `my-jcloud` auto-provisions or maps the user on login.
 - **Authelia-optional fallback:** Authelia is supported but not required. When no `Remote-User` headers arrive (Authelia down, or a direct connection), the web UI serves its own Nextcloud-style login page at `/login`: passwords are Argon2id-hashed on the `users` row (`password_hash`), and successful logins issue an HMAC-signed session cookie (`auth.session_secret`, persisted under `<data_dir>/db/session_secret`). All pages require SSO headers *or* a local session; otherwise they redirect to `/login`. While no local password exists, the first login bootstraps the admin account.
-- **Files browser JSON API:** the All Files page is a client-rendered shell; its tree view, detail pane, context menu, drag-and-drop upload, and in-browser editor talk to a small JSON API under `/files/*` (`/files/tree`, `/files/meta`, `/files/edit`, `/files/share`, `/files/share-delete`, plus JSON-mode responses from the existing mkdir/delete/upload/share forms via `Accept: application/json`) — full contracts in `docs/API_SPEC.md`.
+- **Files browser JSON API:** the All Files page is a client-rendered shell; its tree view, detail pane, context menu, drag-and-drop upload, and in-browser editor talk to a small JSON API under `/files/*` (`/files/tree`, `/files/meta`, `/files/edit`, `/files/share`, `/files/share-delete`, plus JSON-mode responses from the existing mkdir/delete/upload/share forms via `Accept: application/json`) — full contracts in `docs/reference/API_SPEC.md`.
 - **Nextcloud Client Endpoints (`/remote.php/*`, `/ocs/*`, `/index.php/login/v2`):** Bypass Authelia's interactive browser login in Caddy. Authentication is handled natively by `my-jcloud` using Nextcloud's **Login Flow v2**, where the user authenticates once in their browser (via Authelia *or* the built-in login page) and grants an **App Password** to their client.
 
 ## 3. Nextcloud Protocol Compatibility ("Cloud Storage Role")
@@ -74,7 +78,7 @@ my-jcloud/
 ├── crates/
 │   └── jcloud-media/           # media metadata extraction (EXIF/ID3/MP4/
 │                               #   EBML/RIFF/FLAC), no ffmpeg — see
-│                               #   docs/MEDIA_CRATE.md
+│                               #   docs/reference/MEDIA_CRATE.md
 ├── templates/ migrations/      # askama templates + SQLite migrations (embedded)
 └── deploy/ Containerfile       # Caddy/Authelia config + multi-stage build
 ```

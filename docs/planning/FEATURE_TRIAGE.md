@@ -1,5 +1,8 @@
 # Feature Triage: my-jcloud vs. Nextcloud Core
 
+> **Status:** PLANNING · backlog; item = one ID (M/D/V).
+> **Authoritative for:** what Nextcloud core features exist vs. are missing, with acceptance criteria.
+
 Date: 2026-12-13 · Tree: `94da672` (phases 1–6 complete) · Status: audit only, no code changes yet.
 
 This document triages the gap between **my-jcloud as implemented** and the
@@ -238,7 +241,7 @@ degrades a core feature; the rest fix documented-but-unwired behavior.
 - **D15. Housekeeping** — remove unused deps (`dav-server`,
   `actix-files`, `quick-xml`, `rust-embed` — zero `use` in `src/`),
   align AGENTS.md tech stack with reality; create the missing
-  `docs/API_SPEC.md` (referenced by AGENTS.md workflow; the audit
+  `docs/reference/API_SPEC.md` (referenced by AGENTS.md workflow; the audit
   findings above are its seed content).
 
 ### Product features (server-side, no client dependency)
@@ -260,13 +263,13 @@ degrades a core feature; the rest fix documented-but-unwired behavior.
 - **D23. Complete the offboarding lifecycle** — archiving works (real
   `tar`+`zstd` streaming to `<data>/archives/<user>-<stamp>.tar.zst`,
   sha256 stored in `user_archives`) but diverges from
-  `docs/MANAGEMENT_AND_LIFECYCLE.md`: no `offboarding → archived → purged`
+  `docs/history/MANAGEMENT_AND_LIFECYCLE.md`: no `offboarding → archived → purged`
   state machine (one-shot `offboarded` status), no wipe-after-archive, no
   purge path (`retain_until` never written,
   `RetentionConfig.default_archive_days` never read), no checksum manifest
   file, no audit rows for offboard/reindex.
 - **D24. SSH/rsync spec alignment** — argv parsing / `--safe-links` /
-  quota pre-check per `docs/SSH_RSYNC_SPEC.md:40-47` (currently
+  quota pre-check per `docs/reference/SSH_RSYNC_SPEC.md:40-47` (currently
   prefix-match + `sh -c`); `app_passwords.last_used_at` never updated.
 - **D25. `app_passwords.last_used_at`** hygiene (key-rotation UX).
 

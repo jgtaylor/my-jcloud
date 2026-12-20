@@ -1,17 +1,20 @@
 # Project Status — my-jcloud
 
+> **Status:** LOG — append-only work log. Never rewrite older entries.
+> The current snapshot lives in [`docs/STATUS.md`](../STATUS.md).
+
 Date: 2026-12-18 · Tree: `dev` @ uncommitted working tree · Tests: 47/47 green
 
 This document is the living record of everything built, what has been verified,
 where the gaps are, and the prioritized todo list to reach the end state.
-`docs/FEATURE_TRIAGE.md` remains the authoritative spec for each D/M item;
+`docs/planning/FEATURE_TRIAGE.md` remains the authoritative spec for each D/M item;
 this file tracks *status*.
 
 ---
 
 ## 1. Product vision and end-state definition
 
-From `AGENTS.md` + `docs/ARCHITECTURE.md`: a **lightweight, high-performance,
+From `AGENTS.md` + `docs/reference/ARCHITECTURE.md`: a **lightweight, high-performance,
 Nextcloud-compatible cloud storage server** in Rust — zero-bloat file sync,
 WebDAV compatibility with official Nextcloud desktop/mobile clients,
 rsync-over-SSH, clean Caddy + Authelia integration, single-binary delivery,
@@ -65,7 +68,7 @@ item confirmed implemented in ancestors of both branches).
 | `f9285e9` | B2 fix: inbound copies retain source timestamps |
 | `0bae3e2`/`9849dc5`/`ef08fb5` | Report addendum, clean-env procedure, `scripts/run-test-env.sh` |
 
-Results (see `docs/IRL_TESTS.md`): Dolphin mount works end-to-end; two
+Results (see `docs/history/IRL_TESTS.md`): Dolphin mount works end-to-end; two
 server bugs found and fixed (B1, B2); one client-side finding documented
 (kioworker fd exhaustion — user deferred, data-collection only).
 
@@ -119,8 +122,8 @@ Decoupled the project from Authelia while keeping full header-auth support:
   password (current-password required when one exists); both audit-logged and
   revoke older sessions.
 - **Docs**: new root `README.md` (auth modes), updated `deploy/README.md`,
-  `docs/ARCHITECTURE.md`, `docs/CONFIG_AND_PODMAN.md`,
-  `docs/DATABASE_SCHEMA.md`.
+  `docs/reference/ARCHITECTURE.md`, `docs/reference/CONFIG_AND_PODMAN.md`,
+  `docs/reference/DATABASE_SCHEMA.md`.
 - **Tests**: 27 → 38 green (sessions unit tests incl. tamper/expiry/revocation,
   local login + session lifecycle, bootstrap-to-admin, Login Flow local
   fallback; unauthenticated UI now asserts 302 → `/login`).
@@ -153,7 +156,7 @@ Decoupled the project from Authelia while keeping full header-auth support:
   to `File::set_times`/`set_modified` methods (stable 1.75) keeping
   `rust-version = "1.89"`. Removed 5 unused deps (`actix-files`, `dav-server`,
   `quick-xml`, `rust-embed`, `walkdir`).
-- **Docs**: `docs/DATABASE_SCHEMA.md` aligned with code (status values
+- **Docs**: `docs/reference/DATABASE_SCHEMA.md` aligned with code (status values
   `active`/`suspended`/`offboarded`; real audit actions incl. `USER_EDIT`;
   rewritten lifecycle transitions), root `README.md` admin-management blurb.
 - **Tests**: 38 → 39 green (`admin_edit_flow`: RBAC 403, pre-filled form,
@@ -225,9 +228,9 @@ documented across all relevant docs. Plan:
   (`/files/tree`, `/files/meta`, `/files/edit` GET+POST, `/files/share-delete`).
   `FilesTemplate` reduced to identity/nav/quota/`initial_dir` (page is a
   client-rendered shell; HTML mutations still redirect to `/files`).
-- **Docs**: `docs/API_SPEC.md` created (D15 leftover — full HTTP inventory +
-  the new JSON contracts), `docs/PROJECT_STATUS.md`, `README.md` feature
-  blurb, `docs/IRL_TESTS.md` manual UI checklist, `docs/ARCHITECTURE.md`.
+- **Docs**: `docs/reference/API_SPEC.md` created (D15 leftover — full HTTP inventory +
+  the new JSON contracts), `docs/history/PROJECT_STATUS.md`, `README.md` feature
+  blurb, `docs/history/IRL_TESTS.md` manual UI checklist, `docs/reference/ARCHITECTURE.md`.
 - **Tests**: 40 → 44 green (`files_tree_and_meta_json` listing/meta shapes +
   ordering + 404s, `file_editor_roundtrip` prefill/save/etag-refresh/binary
   rejection, `share_json_create_and_revoke` create→list→public→revoke→404s,
@@ -259,8 +262,8 @@ and recreate it faithfully.
   (`upload_directory_tree_preserves_structure`: nested structure on disk,
   per-file mtimes through nesting, `saved` relative paths, `..` sanitization,
   tree/meta listings for nested + intermediate + empty directories).
-- **Docs**: `docs/API_SPEC.md` §2.4 (new upload contract), `README.md`,
-  `docs/IRL_TESTS.md` checklist.
+- **Docs**: `docs/reference/API_SPEC.md` §2.4 (new upload contract), `README.md`,
+  `docs/history/IRL_TESTS.md` checklist.
 
 ### 2.6f Editor breadcrumb full path (2026-12-18) — follow-up to E1
 
@@ -276,7 +279,7 @@ showed "All Files › notes.txt" — the path was silently shortened.
 - **Tests**: `file_editor_roundtrip` extended — nested file
   (`Docs/Invoices/inv.txt`) breadcrumb contains both ancestor crumbs with
   deep-link hrefs and the current-page marker; 45/45 green, clippy clean.
-- **Docs**: `docs/IRL_TESTS.md` editor checklist item.
+- **Docs**: `docs/history/IRL_TESTS.md` editor checklist item.
 
 ### 2.6g Trashbin management page + All Files rename (2026-12-18) — follow-up to E1
 
@@ -308,8 +311,8 @@ from the All Files interface.
   directory rename with descendant re-index → delete-to-trash;
   `trashbin_restore_and_purge`: page render, JSON list shape/grouping,
   restore, restore-onto-occupied 409, purge + storage freed, empty).
-- **Docs**: `docs/API_SPEC.md` §2.6 (rename) + §2.8 (trashbin management,
-  sections renumbered), `README.md`, `docs/IRL_TESTS.md` checklist.
+- **Docs**: `docs/reference/API_SPEC.md` §2.6 (rename) + §2.8 (trashbin management,
+  sections renumbered), `README.md`, `docs/history/IRL_TESTS.md` checklist.
 
 ### 2.6h DAV 401 auth challenge — KIO/Dolphin WebDAV unblocked (2026-12-18) — D5
 
@@ -527,7 +530,7 @@ into a workspace-member library (`82475a8`, code; docs commit follows):
 - **Container:** the dependency-cache layer stubs the member crate's
   `lib.rs` alongside the app's; the source layer copies `crates/`; the
   rebuild touches `src crates`. Single-binary output unchanged.
-- **Docs:** new `docs/MEDIA_CRATE.md` (layout, API contract, engineering
+- **Docs:** new `docs/reference/MEDIA_CRATE.md` (layout, API contract, engineering
   rationale, D26 seam), `ARCHITECTURE.md` §6 (workspace layout), AGENTS.md
   workspace-exception rule.
 - **Verification:** `cargo check/clippy/test --workspace` green, release
@@ -537,7 +540,7 @@ into a workspace-member library (`82475a8`, code; docs commit follows):
 ### 2.6o Optimization sweep: 4-agent review → Tier 0–2 executed (2026-12-19)
 
 A four-agent review (data plane, UI plane, control plane, docs/build hygiene)
-produced `docs/OPTIMIZATION_CANDIDATES.md` (31 tracked candidates across four
+produced `docs/planning/OPTIMIZATION_CANDIDATES.md` (31 tracked candidates across four
 tiers). Tiers 0 (correctness bugs), 1 (quick wins), and 2 (medium effort) were
 executed on `dev` in seven batches; Tier 3/4 deferred. Per-batch gates:
 `cargo test --workspace` + `cargo clippy --all-targets -D warnings` after every
@@ -844,7 +847,7 @@ only, so the remote path rsync passes as the last positional argument of
 `rsync --server ... . <path>` resolved against the real filesystem root for
 absolute paths (mkdir at `/` → EACCES).
 
-Fix (`src/ssh_rsync/mod.rs`; implements docs/SSH_RSYNC_SPEC.md §3.3): the
+Fix (`src/ssh_rsync/mod.rs`; implements docs/reference/SSH_RSYNC_SPEC.md §3.3): the
 last positional argument is now rewritten to resolve under the user's files
 root before spawning —
 
@@ -1049,7 +1052,7 @@ pattern (HTMX `hx-vals` + full re-render):
   flow (soft delete → quota retained → list → download → restore/409 →
   permanent delete → quota freed).
 - **IRL:** Dolphin mount verified; bulk-transfer + CPU analyses in
-  `docs/IRL_TESTS.md` with graphs.
+  `docs/history/IRL_TESTS.md` with graphs.
 - **Warnings:** none — the four unused deps (`actix-files`, `dav-server`,
   `quick-xml`, `rust-embed`, plus `walkdir`) were removed in the A1 commit;
   clippy `--all-targets -D warnings` is clean.
@@ -1080,7 +1083,7 @@ pattern (HTMX `hx-vals` + full re-render):
 | D12 | More OCS user fields (groups, language, timezone, quota %) | Low |
 | D13 | `oc:checksums`, `oc:quota-*` PROPFIND properties | Low — client tolerates absence |
 | D14 | `Overwrite` header on MOVE/COPY (412 semantics) | Low — rare sync edge |
-| D15 | ~~Housekeeping: drop unused deps, create `docs/API_SPEC.md`~~ ✅ (2026-12-18); remaining: align AGENTS.md tech-stack claims | Hygiene |
+| D15 | ~~Housekeeping: drop unused deps, create `docs/reference/API_SPEC.md`~~ ✅ (2026-12-18); remaining: align AGENTS.md tech-stack claims | Hygiene |
 
 ### 4.3 Product features (D16–D25, none started except D1-class work)
 
@@ -1103,7 +1106,7 @@ rejection remain) · D25 `app_passwords.last_used_at` hygiene.
 ### 4.5 Repo hygiene
 
 - ~~No `README.md` at repo root~~ — exists (vision, auth modes, config table).
-- ~~`docs/API_SPEC.md` referenced by `AGENTS.md` but missing~~ — created
+- ~~`docs/reference/API_SPEC.md` referenced by `AGENTS.md` but missing~~ — created
   (§2.6d); full HTTP inventory + JSON contracts for the web file API.
 - 21 unpushed commits on `main`; push decision pending (suggest after V1).
 
@@ -1112,7 +1115,7 @@ rejection remain) · D25 `app_passwords.last_used_at` hygiene.
 ## 5. Todo list
 
 > Performance/correctness sweep status lives in
-> `docs/OPTIMIZATION_CANDIDATES.md` (§2.6o): Tiers 0–2 executed on `dev`;
+> `docs/planning/OPTIMIZATION_CANDIDATES.md` (§2.6o): Tiers 0–2 executed on `dev`;
 > Tier 3/4 deferred.
 
 ### P0 — A1: Authelia-optional auth with local login fallback (new requirement)
@@ -1139,8 +1142,8 @@ rejection remain) · D25 `app_passwords.last_used_at` hygiene.
   - [x] A1.7 Password admin: admin UI set/reset, Settings change-password, cold-start
     bootstrap admin-creation form (audit-log row).
   - [x] A1.8 Tests: extend `tests/web_ui.rs` + `tests/auth_flow.rs`; all green.
-  - [x] A1.9 Docs: root `README.md` (new), `deploy/README.md`, `docs/CONFIG_AND_PODMAN.md`,
-    `docs/ARCHITECTURE.md`, `docs/DATABASE_SCHEMA.md`.
+  - [x] A1.9 Docs: root `README.md` (new), `deploy/README.md`, `docs/reference/CONFIG_AND_PODMAN.md`,
+    `docs/reference/ARCHITECTURE.md`, `docs/reference/DATABASE_SCHEMA.md`.
 
 ### P1 — Admin user management + hygiene (completed 2026-12-18)
 - [x] **B1** Status enforcement across auth channels (verified: login POST,
@@ -1154,7 +1157,7 @@ rejection remain) · D25 `app_passwords.last_used_at` hygiene.
 - [x] **B5** Per-row Edit button in `templates/admin.html`.
 - [x] **B6** Routes registered in `src/main.rs` and the `tests/web_ui.rs` harness.
 - [x] **B7** `admin_edit_flow` integration test (39/39 green).
-- [x] **B8** Docs: `docs/DATABASE_SCHEMA.md` drift fixed, root `README.md`.
+- [x] **B8** Docs: `docs/reference/DATABASE_SCHEMA.md` drift fixed, root `README.md`.
 - [x] **C** Settings self-profile edit (`POST /settings/profile`, any role).
 - [x] **A** Zero clippy/compiler warnings: `--fix` batch + manual fixes; 5
   MSRV `set_times` rewrites (rust-version stays 1.89); 5 unused deps removed.
@@ -1174,7 +1177,7 @@ rejection remain) · D25 `app_passwords.last_used_at` hygiene.
   upload + in-browser text editor + JSON file API (2026-12-18, §2.6d).
   44/44 tests, clippy clean, documented (API_SPEC, PROJECT_STATUS, README,
   IRL_TESTS, ARCHITECTURE). Manual UI verification checklist added to
-  `docs/IRL_TESTS.md`.
+  `docs/history/IRL_TESTS.md`.
 - [x] **E1.1** Drag-and-drop accepts whole folder trees and recreates them
   faithfully (2026-12-18, §2.6e): entry-API tree walk client-side, relative
   paths + `dname` empty-folder markers server-side, jail-safe path
@@ -1196,7 +1199,7 @@ rejection remain) · D25 `app_passwords.last_used_at` hygiene.
   (`2fce801`). 62/62 tests, clippy clean.
 - [x] **D15** Housekeeping (partially done 2026-12-18): ~~remove unused deps~~
   done (`actix-files`, `dav-server`, `quick-xml`, `rust-embed`, `walkdir`);
-  ~~root `README.md`~~ done; ~~create `docs/API_SPEC.md`~~ done (§2.6d —
+  ~~root `README.md`~~ done; ~~create `docs/reference/API_SPEC.md`~~ done (§2.6d —
   full endpoint inventory + JSON contracts). Remaining: align AGENTS.md
   tech-stack claims.
 - [x] **D3** Quota exceeded → 507 `InsufficientStorage` (variant already exists from D2 work).

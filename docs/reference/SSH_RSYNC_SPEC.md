@@ -1,5 +1,9 @@
 # Rsync-over-SSH Architecture & Security Specification
 
+> **Status:** REFERENCE · edit in place, keep in sync with code.
+> **Authoritative for:** rsync-over-SSH server behavior, jail rules, host keys.
+> **Last verified:** 2026-12-21 · commit `4318c63` (main).
+
 ## 1. Execution Flow
 `my-jcloud` runs an embedded SSH2 server using `russh` on port `2222` inside the main Tokio runtime. It does **not** run OpenSSH (`sshd`) or require system UNIX user accounts (`/etc/passwd`) for each cloud user.
 

@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 /// 2. TOML file (`--config <path>`, else `/config/config.toml` if present)
 /// 3. Environment variables prefixed `MYJCLOUD_` with `__` for nesting
 ///
-/// See `docs/CONFIG_AND_PODMAN.md`.
+/// See `docs/reference/CONFIG_AND_PODMAN.md`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 #[derive(Default)]

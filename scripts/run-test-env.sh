@@ -18,7 +18,7 @@
 #
 # The server runs as a release build (opt-level 3, no debug assertions) and
 # sqlx query logging is off by default: both were measured to matter during
-# large transfers (see docs/IRL_TESTS.md, "CPU during large transfers").
+# large transfers (see docs/history/IRL_TESTS.md, "CPU during large transfers").
 # RUST_LOG can still be overridden from the environment if more detail is
 # needed for a test round.
 set -euo pipefail

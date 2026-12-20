@@ -1,5 +1,9 @@
 # `jcloud-media` — the media metadata crate
 
+> **Status:** REFERENCE · edit in place, keep in sync with code.
+> **Authoritative for:** the `jcloud-media` workspace crate — public API and format ownership.
+> **Last verified:** 2026-12-21 · commit `4318c63` (main).
+
 `crates/jcloud-media/` is a workspace member of the my-jcloud repo. It owns
 **all file-format knowledge** for the web viewer's media features: metadata
 extraction (EXIF, ID3, FLAC/Ogg/RIFF comments, ISO BMFF tags, EBML tags) and
@@ -190,9 +194,9 @@ layer copies `crates/`).
 
 ## 7. Cross-references
 
-- `docs/ARCHITECTURE.md` §6 — repo/workspace layout.
-- `docs/PROJECT_STATUS.md` — §2.6l (thumbnails + metadata + keyboard nav),
+- `docs/reference/ARCHITECTURE.md` §6 — repo/workspace layout.
+- `docs/history/PROJECT_STATUS.md` — §2.6l (thumbnails + metadata + keyboard nav),
   §2.6m (EXIF SHORT panic hotfix), §2.6n (this split), D26 roadmap items.
-- `docs/API_SPEC.md` — the `/files/thumb` and preview contracts are
+- `docs/reference/API_SPEC.md` — the `/files/thumb` and preview contracts are
   unchanged by the split; the wire format of every endpoint it touches is
   identical before and after.

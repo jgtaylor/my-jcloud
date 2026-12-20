@@ -1,15 +1,19 @@
 # API Specification — my-jcloud
 
+> **Status:** REFERENCE · edit in place, keep in sync with code.
+> **Authoritative for:** every HTTP endpoint and its JSON/XML contract.
+> **Last verified:** 2026-12-21 · commit `4318c63` (main).
+
 This document is the authoritative inventory of every HTTP surface `my-jcloud`
 exposes, with request/response details for the endpoints that carry structured
 (JSON) contracts. Protocol-level specs live in dedicated documents:
 
 | Surface | Authoritative spec |
 | --- | --- |
-| WebDAV (files, uploads, trashbin) | §3 below + `docs/ARCHITECTURE.md` §3 |
+| WebDAV (files, uploads, trashbin) | §3 below + `docs/reference/ARCHITECTURE.md` §3 |
 | OCS (capabilities, user) | §4 below |
-| rsync-over-SSH | `docs/SSH_RSYNC_SPEC.md` |
-| SQLite schema | `docs/DATABASE_SCHEMA.md` |
+| rsync-over-SSH | `docs/reference/SSH_RSYNC_SPEC.md` |
+| SQLite schema | `docs/reference/DATABASE_SCHEMA.md` |
 
 ---
 
@@ -240,6 +244,15 @@ byte-range support (`Range`, 206/216/416). Pass `inline=1` to serve it
 in place (`Content-Disposition: inline`) — used by the media viewer's
 `<img>`/`<video>`/`<audio>` sources; range requests keep video/audio
 seeking working.
+
+### 2.14 `GET /files/thumb?file=<rel>&w=<px>` — cached thumbnail
+
+Returns a cached JPEG thumbnail (`image/jpeg`, with `ETag`; `If-None-Match`
+revalidation gets 304). `w` is the target width in pixels. `404` for missing
+files, directories, non-media types, and audio without cover art — the UI
+hides the image and falls back to the download URL. The cached copy is
+validated before the source file is read, so a repeat request never re-reads
+the original.
 
 ---
 

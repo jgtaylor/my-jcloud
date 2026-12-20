@@ -133,7 +133,7 @@ impl russh::server::Handler for RsyncHandler {
             std::fs::create_dir_all(&root)?;
         }
         // Resolve the server-side path argument against the files root
-        // (docs/SSH_RSYNC_SPEC.md §1, step 4) before spawning: rsync passes
+        // (docs/reference/SSH_RSYNC_SPEC.md §1, step 4) before spawning: rsync passes
         // the remote path as the last positional argument of
         // `rsync --server ... . <path>`, and absolute paths (`/files/`, `/`,
         // `~/x`) used to resolve against the real filesystem root instead of
@@ -376,7 +376,7 @@ fn rewrite_remote_paths(command: &str, root: &Path) -> Option<String> {
 /// `dir/` (its contents) and that rule applies on the remote side — or
 /// `None` when the path escapes the jail.
 ///
-/// Resolution rules (docs/SSH_RSYNC_SPEC.md §1, step 4):
+/// Resolution rules (docs/reference/SSH_RSYNC_SPEC.md §1, step 4):
 /// - `~` and `~/...` address the files root (there is no separate notion of
 ///   home inside the jail; left unrewritten, `sh` would expand `~` to the
 ///   server process's `$HOME`, outside the jail).
@@ -526,7 +526,7 @@ fn shell_quote(token: &str) -> String {
 fn load_or_create_host_key(path: &Path) -> anyhow::Result<russh::keys::PrivateKey> {
     if path.exists() {
         // Keys generated before the 0600 fix were world-readable; tighten
-        // them in place (docs/SSH_RSYNC_SPEC.md §2).
+        // them in place (docs/reference/SSH_RSYNC_SPEC.md §2).
         #[cfg(unix)]
         tighten_to_0600(path);
         let pem = std::fs::read_to_string(path)?;
@@ -539,7 +539,7 @@ fn load_or_create_host_key(path: &Path) -> anyhow::Result<russh::keys::PrivateKe
             russh::keys::PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519)?;
         let mut pem = Vec::new();
         russh::keys::encode_pkcs8_pem(&key, &mut pem)?;
-        // Mode 0600 per docs/SSH_RSYNC_SPEC.md §2, via the same helper the
+        // Mode 0600 per docs/reference/SSH_RSYNC_SPEC.md §2, via the same helper the
         // session secret file uses.
         crate::auth::sessions::write_secret_file(path, &String::from_utf8(pem)?)?;
         tracing::info!(path = %path.display(), "generated ssh host key");
@@ -547,7 +547,7 @@ fn load_or_create_host_key(path: &Path) -> anyhow::Result<russh::keys::PrivateKe
     }
 }
 
-/// Tighten an existing host key to mode 0600 (docs/SSH_RSYNC_SPEC.md §2).
+/// Tighten an existing host key to mode 0600 (docs/reference/SSH_RSYNC_SPEC.md §2).
 #[cfg(unix)]
 fn tighten_to_0600(path: &Path) {
     use std::os::unix::fs::PermissionsExt;

@@ -1,5 +1,9 @@
 # Configuration & Podman Deployment
 
+> **Status:** REFERENCE · edit in place, keep in sync with code.
+> **Authoritative for:** configuration keys, env overrides, and the container deployment.
+> **Last verified:** 2026-12-21 · commit `4318c63` (main).
+
 ## 1. Container & Reverse Proxy Versions
 - **Builder Image:** `docker.io/library/rust:1.99-slim-bookworm`
 - **Runtime Image:** `docker.io/library/debian:bookworm-slim` (includes `rsync`, `ca-certificates`, `sqlite3`, `zstd`)
@@ -132,5 +136,5 @@ existing proxy.
 
 Port `2222` is published straight from the `my-jcloud` container (Caddy is
 HTTP-only). Clients connect with `ssh -p 2222 <user>@host` using keys
-registered in the web UI; see `docs/SSH_RSYNC_SPEC.md`.
+registered in the web UI; see `docs/reference/SSH_RSYNC_SPEC.md`.
 

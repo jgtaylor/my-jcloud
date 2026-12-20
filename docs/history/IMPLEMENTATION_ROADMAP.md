@@ -1,3 +1,10 @@
+# Implementation Roadmap (frozen)
+
+> **Status:** FROZEN — executed; see `docs/history/PROJECT_STATUS.md` §2.1.
+> Kept as a record of the original phase sequence.
+
+---
+
 Follow this phased sequence when prompting OpenCode in your terminal:
 
 * **Phase 1: Project Scaffolding & Config**

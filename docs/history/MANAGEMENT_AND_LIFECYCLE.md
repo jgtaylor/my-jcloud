@@ -1,5 +1,9 @@
 # Management Suite & User Lifecycle Workflows
 
+> **Status:** FROZEN design intent — the implemented surface is
+> `docs/reference/API_SPEC.md` §5; un-built items are tracked in
+> `docs/planning/FEATURE_TRIAGE.md`.
+
 The web management suite (`/admin`) provides full administrative control over users, storage quotas, and lifecycle transitions.
 
 ## 1. User Onboarding

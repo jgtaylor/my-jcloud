@@ -5,7 +5,7 @@ use uuid::Uuid;
 use crate::config::AppConfig;
 use crate::error::AppError;
 
-/// Row shape for the `users` table (see `docs/DATABASE_SCHEMA.md`).
+/// Row shape for the `users` table (see `docs/reference/DATABASE_SCHEMA.md`).
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct UserRow {
     pub id: String,

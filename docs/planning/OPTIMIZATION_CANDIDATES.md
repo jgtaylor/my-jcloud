@@ -1,8 +1,11 @@
 # Optimization candidates
 
+> **Status:** PLANNING · tiered backlog.
+> **Authoritative for:** performance/correctness work items and their status.
+
 Consolidated from a four-agent review (data plane, UI plane, control plane,
 docs/build hygiene) on 2026-12-19, cross-checked against the code by the
-maintainer. Execution plan: `~/.opencode/plan/optimization-sweep.md`.
+maintainer.
 
 Tier 0, 1 and 2 are being executed on `dev`; Tier 3/4 are deferred.
 Status legend: `[ ]` pending · `[x]` done · `[~]` partial/decided differently.
@@ -43,7 +46,7 @@ Status legend: `[ ]` pending · `[x]` done · `[~]` partial/decided differently.
 8. [x] **Login-flow prune scans unindexed `expires_at`** on every
    `POST /index.php/login/v2` — add an index.
 9. [x] **SSH host key written world-readable** — reuse the 0600 secret-file
-   pattern; `docs/SSH_RSYNC_SPEC.md` §2 documents 0600.
+   pattern; `docs/reference/SSH_RSYNC_SPEC.md` §2 documents 0600.
 10. [x] **SSH `Drop` re-indexes on *every* connection end** — even a port-scan
    connection pays prune-all + full walk + quota recompute. Gate on a dirty flag.
 11. [x] **`purge_expired` runs on every DELETE**, and purge/empty issue 2N
@@ -127,19 +130,15 @@ Status legend: `[ ]` pending · `[x]` done · `[~]` partial/decided differently.
    disconnect with a delta walk).
 4. SSH server resilience — bind failure is silent; no connection cap.
 
-## 4. Doc drift (deferred; only DATABASE_SCHEMA.md is touched by migration 0004)
+## 4. Doc drift — resolved 2026-12-21
 
-1. `AGENTS.md:25-26` pins `rust-embed 8.14.0`; it's not a dependency (askama
-   embeds templates at compile time, `sqlx::migrate!` embeds migrations).
-2. `AGENTS.md:30-31` pins `dav-server 0.12.0`; not a dependency (custom actix
-   handlers).
-3. `DATABASE_SCHEMA.md` — `trashbin` table + index entirely missing.
-4. ~~Test counts stale/inconsistent (README "47 tests" vs docs "62")~~ —
-   fixed 2026-12-19: README + docs uniformly say 70.
-5. `API_SPEC.md` — `/files/thumb` undocumented.
-6. `compose.yml:28` — `authelia/config/config.yml` → `configuration.yml`.
-7. `IRL_TESTS.md` header — `data-dev/` framing stale.
-8. `PROJECT_STATUS.md` §5 "21 unpushed" → 22.
+All eight drift items were fixed during the docs reorg (see
+`docs/README.md`): AGENTS.md dependency pins corrected, `DATABASE_SCHEMA.md`
+`trashbin` section present, test counts synced to 85, `/files/thumb`
+documented in `API_SPEC.md` §2.14, `compose.yml` comment points at
+`configuration.yml`, and the stale log framings were superseded by the
+`STATUS.md` / reorg banners rather than rewritten in place (history is
+append-only).
 
 ## 5. Verified already well-optimized (do not re-touch)
 

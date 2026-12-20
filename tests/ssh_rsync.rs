@@ -252,7 +252,7 @@ async fn ssh_rsync_legacy_fingerprint_self_heals() {
 }
 
 /// Absolute destination paths must be rewritten into the user's files root
-/// (docs/SSH_RSYNC_SPEC.md §1, step 4): `/` and `/files/` both address the
+/// (docs/reference/SSH_RSYNC_SPEC.md §1, step 4): `/` and `/files/` both address the
 /// files directory, `/dest/` creates a subdirectory inside it, and absolute
 /// sources work in sender mode (pull) too.
 #[actix_web::test]

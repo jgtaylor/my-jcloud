@@ -14,7 +14,7 @@ clean single-binary delivery (all templates and migrations embedded).
   (images, HTML5 video/audio players — no autoplay), and a **Trashbin**
   management page (tree view with restore / permanent delete / empty) — all
   driven by a small JSON API (`/files/tree`, `/files/meta`, `/files/trash`,
-  see [`docs/API_SPEC.md`](docs/API_SPEC.md))
+  see [`docs/reference/API_SPEC.md`](docs/reference/API_SPEC.md))
 - **Storage:** filesystem as source of truth under `<data_dir>/users/<username>/files/`,
   SQLite (WAL) for metadata, ETags, file IDs, shares, and quotas
 - **Sync:** WebDAV (`/remote.php/dav`) with Nextcloud Login Flow v2 app
@@ -83,25 +83,19 @@ For a production-style stack (Caddy + Authelia + Podman Compose), see
 | `admin_group` | `jcloud-admins` | `Remote-Groups` members who become admins |
 | `session_secret` | auto | HMAC key for session cookies (persisted to `<data_dir>/db/session_secret` when unset) |
 
-See [`docs/CONFIG_AND_PODMAN.md`](docs/CONFIG_AND_PODMAN.md) for the full
-reference and [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the system
+See [`docs/reference/CONFIG_AND_PODMAN.md`](docs/reference/CONFIG_AND_PODMAN.md) for the full
+reference and [`docs/reference/ARCHITECTURE.md`](docs/reference/ARCHITECTURE.md) for the system
 design.
 
 ## Documentation
 
-| Document | Contents |
-| --- | --- |
-| [`docs/API_SPEC.md`](docs/API_SPEC.md) | HTTP surface inventory + JSON contracts (web file API, shares, OCS pointers) |
-| [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | System topology and protocol design |
-| [`docs/DATABASE_SCHEMA.md`](docs/DATABASE_SCHEMA.md) | SQLite schema reference |
-| [`docs/CONFIG_AND_PODMAN.md`](docs/CONFIG_AND_PODMAN.md) | Configuration and container deployment |
-| [`docs/SSH_RSYNC_SPEC.md`](docs/SSH_RSYNC_SPEC.md) | rsync-over-SSH behavior |
-| [`deploy/README.md`](deploy/README.md) | Caddy + Authelia + Podman stack |
-| [`docs/PROJECT_STATUS.md`](docs/PROJECT_STATUS.md) | Living status, gap analysis, and todo list |
+All project docs live under [`docs/`](docs/README.md) — see
+[`docs/README.md`](docs/README.md) for the index, layout, and reading paths.
+Current state: [`docs/STATUS.md`](docs/STATUS.md).
 
 ## Development
 
 ```sh
-cargo check && cargo test      # 70 tests: unit + integration (web, dav, ssh, auth)
+cargo check && cargo test      # 85 tests: unit + integration (web, dav, ssh, auth)
 cargo run -- --config config.toml
 ```

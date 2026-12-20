@@ -25,7 +25,7 @@
 # BEFORE FIRST START:
 #   1. Edit authelia/config/users_database.yml  (admin password hash;
 #      generate with: cargo run --example hash_password -- 'your password')
-#   2. Edit authelia/config/config.yml          (secrets, your domains)
+#   2. Edit authelia/config/configuration.yml   (secrets, your domains)
 #   3. Set JCLOUD_DOMAIN / JCLOUD_AUTH_DOMAIN below to your real hostnames
 #      and point DNS at this host.
 

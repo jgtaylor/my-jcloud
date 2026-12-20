@@ -1,4 +1,8 @@
-# SQLite Database Schema (`docs/DATABASE_SCHEMA.md`)
+# SQLite Database Schema (`docs/reference/DATABASE_SCHEMA.md`)
+
+> **Status:** REFERENCE · edit in place, keep in sync with code.
+> **Authoritative for:** the SQLite schema — tables, indexes, migration order.
+> **Last verified:** 2026-12-21 · commit `4318c63` (main).
 
 ## 1. Connection & Engine Configuration
 `my-jcloud` uses **SQLite** via **`sqlx` `0.9.1`** with embedded migrations (`sqlx::migrate!("./migrations")`).
