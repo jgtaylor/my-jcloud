@@ -32,7 +32,7 @@
 - **SSH / Rsync Server:** `russh` `0.65.4` (embedded SSH server on port 2222) [2.2.1]
 - **Auth & Config:** `argon2` `0.6.0` (Argon2id hashing), `figment` `0.10.19` (`config.toml` + `MYJCLOUD_*` env overrides) [2.3.1, 3.4.1]
   - **Reverse Proxy & SSO:** Caddy `2.x` + Authelia `4.39.28` [3.6.1, 3.6.2]
-- **Container Runtime:** Rootless Podman (Multi-stage `Containerfile` using `rust:1.99-slim-bookworm` -> `debian:bookworm-slim`)
+- **Container Runtime:** Rootless Podman (Multi-stage `Containerfile` using `rust:1.99-slim-trixie` -> `debian:trixie-slim`)
 
 ## Important Crate Notes for OpenCode
 - **SQLx `0.9.x` API:** Note that `sqlx 0.9` uses `sqlx::raw_sql("<SQL>").execute(...)` for raw execution and requires `SqlSafeStr` for `query*()` functions [1.3.4].

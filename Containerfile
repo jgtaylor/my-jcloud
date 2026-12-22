@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 
 # --- Stage 1: Build Rust Binary ---
-FROM docker.io/library/rust:1.99-slim-bookworm AS builder
+FROM docker.io/library/rust:1.99-slim-trixie AS builder
 
 WORKDIR /app
 
@@ -38,7 +38,7 @@ COPY migrations ./migrations
 RUN find src crates -name '*.rs' -exec touch {} + && cargo build --release --locked
 
 # --- Stage 2: Minimal Runtime Image ---
-FROM docker.io/library/debian:bookworm-slim
+FROM docker.io/library/debian:trixie-slim
 
 # Install rsync (required for the ssh_rsync `rsync --server` subprocess),
 # ca-certificates, and the sqlite3/zstd CLI utilities for administration.

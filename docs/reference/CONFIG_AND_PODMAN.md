@@ -5,8 +5,8 @@
 > **Last verified:** 2026-12-21 · commit `4318c63` (main).
 
 ## 1. Container & Reverse Proxy Versions
-- **Builder Image:** `docker.io/library/rust:1.99-slim-bookworm`
-- **Runtime Image:** `docker.io/library/debian:bookworm-slim` (includes `rsync`, `ca-certificates`, `sqlite3`, `zstd`)
+- **Builder Image:** `docker.io/library/rust:1.99-slim-trixie`
+- **Runtime Image:** `docker.io/library/debian:trixie-slim` (includes `rsync`, `ca-certificates`, `sqlite3`, `zstd`)
 - **Caddy:** `docker.io/library/caddy:2-alpine` (uses native `forward_auth` directive)
 - **Authelia:** `ghcr.io/authelia/authelia:4.39.28`
 
@@ -78,7 +78,7 @@ can set/reset user passwords and edit accounts in the Admin Console; users
 can change their own password and profile under Settings.
 
 ## 3. Podman Deployment (`Containerfile` & Quadlet)
-- **Containerfile:** Multi-stage build compiling a release binary (`cargo build --release`) and copying it into `debian:bookworm-slim` (with `rsync` and `ca-certificates` installed). Runs as non-root UID `1000`.
+- **Containerfile:** Multi-stage build compiling a release binary (`cargo build --release`) and copying it into `debian:trixie-slim` (with `rsync` and `ca-certificates` installed). Runs as non-root UID `1000`.
 - **Volume Mounts:**
   - `/data:/data:Z` (Persistent SQLite DB, user files, SSH host key, archives)
   - `/config/config.toml:/config/config.toml:ro,Z` (Optional config file)

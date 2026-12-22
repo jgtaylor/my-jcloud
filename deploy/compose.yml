@@ -52,7 +52,7 @@ services:
       - jcloud
     healthcheck:
       # /status.php is the Nextcloud discovery probe and needs no auth, so it
-      # doubles as the liveness endpoint. The runtime image is bookworm-slim
+      # doubles as the liveness endpoint. The runtime image is trixie-slim
       # (no curl/wget): bash's /dev/tcp keeps the healthcheck dependency-free.
       # Send a minimal HTTP/1.0 request and require a 2xx status line.
       test:
