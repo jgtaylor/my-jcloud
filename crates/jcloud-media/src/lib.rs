@@ -54,10 +54,13 @@ pub fn media_kind(name: &str, mime: &str) -> Option<&'static str> {
             "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "svg" | "avif" | "tiff" | "tif"
             | "ico" | "heic" | "heif",
         ) => Some("image"),
-        Some("mkv" | "webm" | "ogv" | "mp4v" | "m4v" | "3gp" | "mts" | "m2ts") => Some("video"),
-        Some("mka" | "oga" | "oggva" | "opus" | "m4a" | "aac" | "wav" | "wma" | "flac" | "alac") => {
-            Some("audio")
+        Some("mkv" | "webm" | "ogv" | "mp4" | "mp4v" | "m4v" | "mov" | "3gp" | "mts" | "m2ts") => {
+            Some("video")
         }
+        Some(
+            "mp3" | "mka" | "oga" | "oggva" | "ogg" | "opus" | "m4a" | "aac" | "wav" | "wma"
+            | "flac" | "alac",
+        ) => Some("audio"),
         _ => None,
     }
 }
@@ -102,5 +105,29 @@ pub fn cover_art(path: &Path) -> Option<(String, Vec<u8>)> {
         "flac" => audio::flac_picture(&data),
         "mp4" | "m4a" | "m4v" | "mov" => mp4::mp4_cover(&data),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn media_kind_extension_fallback_matches_gather() {
+        // Every extension dispatched by gather()/cover_art() must classify
+        // without a mime type; extension lists used to diverge.
+        for (name, kind) in [
+            ("song.mp3", "audio"),
+            ("song.ogg", "audio"),
+            ("movie.mp4", "video"),
+            ("movie.mov", "video"),
+            ("song.m4a", "audio"),
+            ("clip.mp4v", "video"),
+        ] {
+            assert_eq!(media_kind(name, ""), Some(kind), "{name}");
+        }
+        assert_eq!(media_kind("notes.txt", ""), None);
+        // Mime still wins over extension.
+        assert_eq!(media_kind("notes.txt", "audio/mpeg"), Some("audio"));
     }
 }

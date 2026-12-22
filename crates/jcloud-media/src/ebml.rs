@@ -1,9 +1,8 @@
 //! Matroska/WebM (EBML): element walk, Info/Tracks parsing, title tags.
 
-use crate::audio::label_for_comment;
 use crate::MetaEntry;
+use crate::audio::label_for_comment;
 use crate::util::*;
-
 
 /// Read an EBML variable-size integer starting at `pos`, returning the raw
 /// big-endian value including any marker bits (element-ID semantics; see
@@ -233,12 +232,10 @@ pub(crate) fn ebml_meta(data: &[u8]) -> Vec<MetaEntry> {
 
     // Real Matroska files start with the EBML header then the Segment; handle
     // both a Segment-rooted document and (defensively) a bare Info/Tracks root.
-    ebml_children(data, |id, body| {
-        match id {
-            mkv::SEGMENT => scan_segment(body),
-            mkv::INFO | mkv::TRACKS | mkv::TAGS | mkv::TAGS_ALT => scan_segment(body),
-            _ => {}
-        }
+    ebml_children(data, |id, body| match id {
+        mkv::SEGMENT => scan_segment(body),
+        mkv::INFO | mkv::TRACKS | mkv::TAGS | mkv::TAGS_ALT => scan_segment(body),
+        _ => {}
     });
 
     let mut out = Vec::new();
@@ -250,9 +247,7 @@ pub(crate) fn ebml_meta(data: &[u8]) -> Vec<MetaEntry> {
         out.push(entry("Duration", fmt_duration(seconds)));
     }
     // Prefer a Tags/Title over the Info title when both exist.
-    let has_title_tag = tags
-        .iter()
-        .any(|(n, _)| n.eq_ignore_ascii_case("TITLE"));
+    let has_title_tag = tags.iter().any(|(n, _)| n.eq_ignore_ascii_case("TITLE"));
     if !info_title.is_empty() && !has_title_tag {
         out.push(entry("Title", info_title));
     }
@@ -321,8 +316,16 @@ mod tests {
         // Info: TimestampScale = 1_000_000 ns/tick; Duration = 9_000 ticks
         // ⇒ 9.0 seconds.
         let mut info = Vec::new();
-        el(&mut info, &id_be(mkv::TIMESTAMP_SCALE, 3), &1_000_000u64.to_be_bytes());
-        el(&mut info, &id_be(mkv::DURATION, 2), &9_000.0f64.to_be_bytes());
+        el(
+            &mut info,
+            &id_be(mkv::TIMESTAMP_SCALE, 3),
+            &1_000_000u64.to_be_bytes(),
+        );
+        el(
+            &mut info,
+            &id_be(mkv::DURATION, 2),
+            &9_000.0f64.to_be_bytes(),
+        );
 
         // Tracks: one video (VP9, 848×480, 25 fps) and one audio (E-AC-3).
         let mut tracks = Vec::new();
@@ -330,10 +333,18 @@ mod tests {
         el(&mut te, &id_be(mkv::TRACK_TYPE, 1), &[1]);
         el(&mut te, &id_be(mkv::CODEC_ID, 1), b"V_VP9");
         el(&mut te, &id_be(mkv::CODEC_NAME, 3), b"VP9");
-        el(&mut te, &id_be(mkv::DEFAULT_DURATION, 3), &40_000_000u64.to_be_bytes());
+        el(
+            &mut te,
+            &id_be(mkv::DEFAULT_DURATION, 3),
+            &40_000_000u64.to_be_bytes(),
+        );
         let mut vid = Vec::new();
         el(&mut vid, &id_be(mkv::PIXEL_WIDTH, 1), &848u64.to_be_bytes());
-        el(&mut vid, &id_be(mkv::PIXEL_HEIGHT, 1), &480u64.to_be_bytes());
+        el(
+            &mut vid,
+            &id_be(mkv::PIXEL_HEIGHT, 1),
+            &480u64.to_be_bytes(),
+        );
         el(&mut te, &id_be(mkv::VIDEO, 1), &vid);
         el(&mut tracks, &id_be(mkv::TRACKENTRY, 1), &te);
         let mut te2 = Vec::new();
@@ -387,7 +398,11 @@ mod tests {
         } else if n < 0x3FFF {
             vec![0x40 | (n >> 8) as u8, (n & 0xFF) as u8]
         } else {
-            vec![0x20 | (n >> 16) as u8, ((n >> 8) & 0xFF) as u8, (n & 0xFF) as u8]
+            vec![
+                0x20 | (n >> 16) as u8,
+                ((n >> 8) & 0xFF) as u8,
+                (n & 0xFF) as u8,
+            ]
         }
     }
 }

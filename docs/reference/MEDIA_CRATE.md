@@ -2,7 +2,7 @@
 
 > **Status:** REFERENCE · edit in place, keep in sync with code.
 > **Authoritative for:** the `jcloud-media` workspace crate — public API and format ownership.
-> **Last verified:** 2026-12-21 · commit `4318c63` (main).
+> **Last verified:** 2026-12-22 · uncommitted on `main` (`415c507`).
 
 `crates/jcloud-media/` is a workspace member of the my-jcloud repo. It owns
 **all file-format knowledge** for the web viewer's media features: metadata
@@ -29,9 +29,10 @@ actix/sqlx dependencies, which made it an obvious extraction candidate:
 1. **Separation of concerns.** The server crate (`src/`) keeps HTTP, auth,
    storage, and UI wiring; format knowledge lives behind a small API.
    `files.rs` no longer contains a curated extension table or tag-label maps.
-2. **Testability.** The parsers are pure functions over `&[u8]`; the 12 unit
+2. **Testability.** The parsers are pure functions over `&[u8]`; the 22 unit
    tests run in-process with hand-built fixtures and no server, database, or
-   network. `cargo test -p jcloud-media` is a sub-second feedback loop.
+   network. `cargo test -p jcloud-media` is a sub-second feedback loop
+   (12 at the §2.6n split; grew with the 2026-12-22 audit fixes, §2.6y).
 3. **A seam for the D26 roadmap.** Seek-based/tail-read parsing (the 1.1 GB
    mkv RAM spike), structured metadata results, and a future WASM player all
    land *inside* this crate without touching the app's call sites — the four
@@ -39,7 +40,8 @@ actix/sqlx dependencies, which made it an obvious extraction candidate:
 
 The split (commit `82475a8`) was mechanical: code moved verbatim into
 format-scoped modules, behavior and test counts unchanged (62 total: 12 in the
-crate, 50 in the app).
+crate, 50 in the app). The audit fixes (§2.6y) grew it to 22 crate tests
+(95 workspace total).
 
 ## 2. Layout & module responsibilities
 
@@ -47,13 +49,13 @@ crate, 50 in the app).
 crates/jcloud-media/
 ├── Cargo.toml          # edition 2024, rust-version 1.89; image (workspace dep)
 └── src/
-    ├── lib.rs          # public API + extension dispatch (~106 lines)
+    ├── lib.rs          # public API + extension dispatch (~133 lines)
     ├── util.rs         # shared binary/number helpers (~73)
-    ├── exif.rs         # EXIF/TIFF + image containers (~415)
-    ├── id3.rs          # ID3v2/v1 + MP3 (~590)
-    ├── audio.rs        # FLAC / Ogg / RIFF-WAVE comments (~452)
-    ├── mp4.rs          # ISO BMFF boxes + iTunes tags (~413)
-    └── ebml.rs         # Matroska/WebM elements (~393)
+    ├── exif.rs         # EXIF/TIFF + image containers (~502)
+    ├── id3.rs          # ID3v2/v1 + MP3 (~755)
+    ├── audio.rs        # FLAC / Ogg / RIFF-WAVE comments (~525)
+    ├── mp4.rs          # ISO BMFF boxes + iTunes tags (~437)
+    └── ebml.rs         # Matroska/WebM elements (~408)
 ```
 
 | Module  | Formats | Key functions | Unit tests |
@@ -62,7 +64,7 @@ crates/jcloud-media/
 | `exif`  | JPEG APP1, PNG eXIf, WebP RIFF-EXIF, raw TIFF, HEIF/AVIF fallback | `tiff_walk`, `ifd_value`, `exif_label`, `jpeg_meta`, `png_meta`, `webp_meta`, `tiff_meta`, `heif_meta`, `dimensions` | `tiff_short_entries_do_not_panic`, `exif_jpeg_make_model` |
 | `id3`   | MP3 (ID3v2.2/3/4, ID3v1) | `id3v2_parse`, `mp3_meta`, `id3v1_parse`, `decode_id3_text`, `desync` | `id3v2_text_frames`, `id3v2_utf16_frames`, `id3v1_fallback`, `id3v2_cover_art`, `id3v2_cover_art_utf16_description` |
 | `audio` | FLAC, Ogg (Vorbis/Opus), RIFF/WAVE | `flac_meta`, `flac_picture`, `ogg_meta`, `riff_meta`, `vorbis_comment` | `flac_streaminfo_and_comments`, `wav_info_chunks` |
-| `mp4`   | MP4/M4A/MOV (ISO BMFF) | `mp4_meta`, `mp4_cover`, `trak_info`, `meta_ilst`, `mvhd_timescale_duration` | `mp4_duration_and_tags` |
+| `mp4`   | MP4/M4A/MOV (ISO BMFF) | `mp4_meta`, `mp4_cover`, `children`, `first_child`, `udta_tags`, `scan_mdia`, `trak_info`, `mvhd_timescale_duration` | `mp4_duration_and_tags`, `mp4_utf16_ilst_value`, `mp4_cover_structural`, `mp4_cover_ignores_covr_text_inside_free_box` |
 | `ebml`  | Matroska/WebM | `ebml_meta`, `read_vint`, `read_vint_size`, `track_entry`, `ebml_children` (+ `mkv` element-ID constants) | `ebml_vint_encoding`, `ebml_metadata` |
 
 Internal visibility is `pub(crate)` at most: only the format entry points
@@ -153,9 +155,10 @@ display-ready label/value strings because the only consumer renders a
 codecs as enums) is deferred — no consumer needs it yet, and adding it later
 is additive (§3 stability note).
 
-**White-box fixture tests, no corpus in the repo.** The 12 unit tests build
+**White-box fixture tests, no corpus in the repo.** The 22 unit tests build
 synthetic containers byte-by-byte (hand-rolled ID3v2.3/4 frames, a little-
-endian TIFF, a FLAC block sequence, a BMFF box tree, an EBML segment), which
+endian TIFF, a FLAC block sequence, spec-layout BMFF box trees and Ogg pages,
+an EBML segment), which
 makes them deterministic and offline. Real-file regressions (iPhone EXIF,
 mkvmerge tags, tagged mp3s) are exercised against the live test instance
 instead — see PROJECT_STATUS §2.6l/§2.6m.
@@ -177,8 +180,8 @@ instead — see PROJECT_STATUS §2.6l/§2.6m.
 ## 6. Development
 
 ```sh
-cargo test -p jcloud-media                              # 12 crate tests
-cargo test --workspace                                 # 62 total (12 + 50)
+cargo test -p jcloud-media                              # 22 crate tests
+cargo test --workspace                                 # 95 total (22 + 73)
 cargo clippy --workspace --all-targets -- -D warnings   # zero-warning bar
 ```
 
@@ -196,7 +199,10 @@ layer copies `crates/`).
 
 - `docs/reference/ARCHITECTURE.md` §6 — repo/workspace layout.
 - `docs/history/PROJECT_STATUS.md` — §2.6l (thumbnails + metadata + keyboard nav),
-  §2.6m (EXIF SHORT panic hotfix), §2.6n (this split), D26 roadmap items.
+  §2.6m (EXIF SHORT panic hotfix), §2.6n (this split), §2.6y (2026-12-22
+  audit: all 12 findings fixed — EXIF panics, LE rationals, Ogg offsets,
+  MP4 rewrite), D26 roadmap items.
+- `docs/reviews/JCLOUD-MEDIA-AUDIT-2026-12-22.md` — frozen audit behind §2.6y.
 - `docs/reference/API_SPEC.md` — the `/files/thumb` and preview contracts are
   unchanged by the split; the wire format of every endpoint it touches is
   identical before and after.

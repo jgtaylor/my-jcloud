@@ -28,7 +28,8 @@ docs/
 │   ├── IMPLEMENTATION_ROADMAP.md  (FROZEN — executed)
 │   └── MANAGEMENT_AND_LIFECYCLE.md (FROZEN design intent)
 └── reviews/             ← immutable dated snapshots
-    └── Muse-Glimmer-SEC-ARCH-REVIEW.md
+    ├── Muse-Glimmer-SEC-ARCH-REVIEW.md
+    └── JCLOUD-MEDIA-AUDIT-2026-12-22.md
 ```
 
 ## Reading paths

@@ -42,11 +42,14 @@ FROM docker.io/library/debian:trixie-slim
 
 # Install rsync (required for the ssh_rsync `rsync --server` subprocess),
 # ca-certificates, and the sqlite3/zstd CLI utilities for administration.
+# bash is needed for the compose healthcheck's /dev/tcp probe — /bin/sh
+# in debian-slim is dash, which has no /dev/tcp.
 RUN apt-get update && apt-get install -y --no-install-recommends \
     rsync \
     ca-certificates \
     sqlite3 \
     zstd \
+    bash \
     && rm -rf /var/lib/apt/lists/*
 
 # Create non-root user (UID/GID 1000) for rootless Podman compatibility
@@ -56,6 +59,8 @@ RUN groupadd -g 1000 jcloud && \
     chown -R 1000:1000 /data /config
 
 COPY --from=builder /app/target/release/my-jcloud /usr/local/bin/my-jcloud
+COPY healthcheck.sh /usr/local/bin/healthcheck.sh
+RUN chmod +x /usr/local/bin/healthcheck.sh
 
 USER 1000:1000
 WORKDIR /data

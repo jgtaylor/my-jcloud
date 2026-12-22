@@ -1,0 +1,90 @@
+# Podman Compose stack for LOCAL DEVELOPMENT / TESTING only.
+#
+# Drive this with ./pod.sh (up/down/logs/status from this directory):
+# it passes the --pod-args that make the pod share a network namespace
+# (named infra container + host ports published on the pod).
+# podman-compose chdir's into the compose file's directory before
+# re-opening -f, so pod.sh passes an absolute -f path.
+#
+# All three services run in ONE pod (shared network namespace), so Caddy
+# reaches my-jcloud and Authelia on 127.0.0.1:8080 / 127.0.0.1:9091 —
+# no internal DNS. Each service joins the pod's infra-container netns
+# via `network_mode: "container:jcloud-dev-infra"` (podman-compose's
+# default `--infra=false --share=` and its always-on --network=bridge
+# would isolate every container instead).
+#
+# App:      https://jcloud.localhost:8443   (Caddy → my-jcloud; Authelia SSO)
+# Portal:   https://auth.jcloud.localhost:8443
+# rsync:    ssh -p 2222 <user>@127.0.0.1
+#
+# `*.localhost` resolves to 127.0.0.1 in browsers without any DNS or
+# /etc/hosts edits. TLS is Caddy's internal CA (self-signed — the
+# browser warns once; use "Proceed"). Host ports stay >= 1024, so
+# rootless Podman needs no unprivileged-port sysctl.
+#
+# This file is NOT used with `podman compose` (Docker Compose has no
+# pod support) — use the podman-compose python tool. See README.md.
+
+x-podman:
+  in_pod: true
+
+name: jcloud-dev
+
+services:
+  my-jcloud:
+    build:
+      context: ../..
+      dockerfile: Containerfile
+    container_name: jcloud-dev-my-jcloud
+    # Shared pod netns via the infra container — see the authelia
+    # service note.
+    network_mode: "container:jcloud-dev-infra"
+    environment:
+      # Data lives in the named volume below; these defaults match the
+      # Containerfile and can be left alone.
+      MYJCLOUD_SERVER__DATA_DIR: /data
+    volumes:
+      - jcloud_dev_data:/data
+      - ./my-jcloud/config.toml:/config/config.toml:ro,Z
+    # Host ports (8443, 2222) are published on the pod by pod.sh; with
+    # `network_mode: container:` podman discards service-level ports.
+    healthcheck:
+      # /status.php needs no auth. The image ships healthcheck.sh
+      # (bash /dev/tcp probe, no curl/wget needed — /bin/sh is dash).
+      # Same probe as the production stack.
+      test:
+        - CMD-SHELL
+        - /usr/local/bin/healthcheck.sh
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+  authelia:
+    image: ghcr.io/authelia/authelia:4.39.28
+    container_name: jcloud-dev-authelia
+    # Join the pod's infra-container netns directly: podman-compose
+    # always passes --network (bridge) otherwise, which isolates each
+    # container instead of sharing the pod netns. The infra container
+    # is created (named jcloud-dev-infra via pod.sh's --infra-name)
+    # before any service starts.
+    network_mode: "container:jcloud-dev-infra"
+    volumes:
+      - ./authelia/config:/config:Z
+      - authelia_dev_data:/data
+    # Loopback-only inside the pod: no host port published.
+
+  caddy:
+    image: docker.io/library/caddy:2-alpine
+    container_name: jcloud-dev-caddy
+    network_mode: "container:jcloud-dev-infra"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro,Z
+      - caddy_dev_data:/data
+      - caddy_dev_config:/config
+
+volumes:
+  jcloud_dev_data:
+  authelia_dev_data:
+  caddy_dev_data:
+  caddy_dev_config:

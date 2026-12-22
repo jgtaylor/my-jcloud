@@ -90,7 +90,24 @@ The image starts with built-in defaults when no config file is mounted;
 `MYJCLOUD_*` environment variables override everything (the `Containerfile`
 sets the sensible defaults for the container layout).
 
-## 4. Full Stack: Caddy + Authelia (`deploy/`)
+## 4. Local Development Pod (`deploy/dev/`)
+
+Dev/testing only. Unlike the production stack, all three services run
+in **one Podman pod** (shared network namespace; Caddy reaches
+`127.0.0.1:8080` / `127.0.0.1:9091`, no internal DNS), driven by
+[`deploy/dev/pod.sh`](../../deploy/dev/pod.sh) wrapping `podman-compose`
+(`podman compose` / Docker Compose cannot create pods). Hostnames are
+`jcloud.localhost` / `auth.jcloud.localhost` with Caddy `tls internal`
+(install the local root CA once, else the browser rejects the certs;
+bare `localhost` redirects to the app hostname), host ports `8443` and
+`2222`, and distinct `*_dev_*` volumes. Start with
+`sh deploy/dev/pod.sh up`; see
+[`deploy/dev/README.md`](../../deploy/dev/README.md). The pod must keep
+its infra container and publish host ports on the pod itself —
+`podman-compose`'s default `--infra=false --share=` and its
+always-on `--network=bridge` would isolate each container.
+
+## 5. Full Stack: Caddy + Authelia (`deploy/`)
 
 A complete reverse-proxy deployment lives in `deploy/`:
 

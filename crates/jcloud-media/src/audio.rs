@@ -4,7 +4,6 @@
 use crate::MetaEntry;
 use crate::util::*;
 
-
 /// Parse a VORBIS_COMMENT payload: vendor + user comments.
 fn vorbis_comment(payload: &[u8]) -> (String, Vec<(String, String)>) {
     let mut out = Vec::new();
@@ -16,7 +15,9 @@ fn vorbis_comment(payload: &[u8]) -> (String, Vec<(String, String)>) {
     if 4 + vendor_len + 4 > payload.len() {
         return (vendor, out);
     }
-    vendor = String::from_utf8_lossy(&payload[4..4 + vendor_len]).trim().to_string();
+    vendor = String::from_utf8_lossy(&payload[4..4 + vendor_len])
+        .trim()
+        .to_string();
     let count = le_u32(payload, 4 + vendor_len) as usize;
     let mut pos = 8 + vendor_len;
     for _ in 0..count.min(1024) {
@@ -78,6 +79,18 @@ fn push_comments(out: &mut Vec<MetaEntry>, comments: Vec<(String, String)>) {
     }
 }
 
+/// Decode one FLAC metadata-block header: `(last, block type, length)`.
+/// The 32-bit header is last(1) | type(7) | length(24, big-endian).
+fn flac_block_header(header: u32) -> (bool, u8, usize) {
+    (
+        header >> 31 & 1 != 0,
+        (header >> 24 & 0x7f) as u8,
+        ((header >> 16 & 0xff) as usize) << 16
+            | ((header >> 8 & 0xff) as usize) << 8
+            | (header & 0xff) as usize,
+    )
+}
+
 pub(crate) fn flac_meta(data: &[u8]) -> Vec<MetaEntry> {
     let mut out = Vec::new();
     if data.len() < 4 || &data[0..4] != b"fLaC" {
@@ -85,12 +98,7 @@ pub(crate) fn flac_meta(data: &[u8]) -> Vec<MetaEntry> {
     }
     let mut pos = 4;
     while pos + 4 <= data.len() {
-        let header = be_u32(data, pos);
-        let last = header >> 31 & 1;
-        let btype = (header >> 24) & 0x7f;
-        let len = (((header >> 16) & 0xff) as usize) << 16
-            | (((header >> 8) & 0xff) as usize) << 8
-            | (header & 0xff) as usize;
+        let (last, btype, len) = flac_block_header(be_u32(data, pos));
         pos += 4;
         if pos + len > data.len() {
             break;
@@ -126,7 +134,7 @@ pub(crate) fn flac_meta(data: &[u8]) -> Vec<MetaEntry> {
             push_comments(&mut out, comments);
         }
         pos += len;
-        if last == 1 {
+        if last {
             break;
         }
     }
@@ -139,12 +147,7 @@ pub(crate) fn flac_picture(data: &[u8]) -> Option<(String, Vec<u8>)> {
     }
     let mut pos = 4;
     while pos + 4 <= data.len() {
-        let header = be_u32(data, pos);
-        let last = header >> 31 & 1;
-        let btype = (header >> 24) & 0x7f;
-        let len = (((header >> 16) & 0xff) as usize) << 16
-            | (((header >> 8) & 0xff) as usize) << 8
-            | (header & 0xff) as usize;
+        let (last, btype, len) = flac_block_header(be_u32(data, pos));
         pos += 4;
         if pos + len > data.len() {
             break;
@@ -173,13 +176,17 @@ pub(crate) fn flac_picture(data: &[u8]) -> Option<(String, Vec<u8>)> {
             p += 4;
             if img_len > 0 && p + img_len <= len {
                 return Some((
-                    if mime.is_empty() { "image/jpeg".into() } else { mime },
+                    if mime.is_empty() {
+                        "image/jpeg".into()
+                    } else {
+                        mime
+                    },
                     payload[p..p + img_len].to_vec(),
                 ));
             }
         }
         pos += len;
-        if last == 1 {
+        if last {
             break;
         }
     }
@@ -188,7 +195,10 @@ pub(crate) fn flac_picture(data: &[u8]) -> Option<(String, Vec<u8>)> {
 
 pub(crate) fn ogg_meta(data: &[u8]) -> Vec<MetaEntry> {
     let mut out = Vec::new();
+    // (sample rate, channels) plus the Opus pre-skip, when present: Ogg
+    // granule positions count from the stream start including pre-skip.
     let mut samples: Option<(u32, u8)> = None;
+    let mut pre_skip: u64 = 0;
     let mut duration_granule: u64 = 0;
     let mut pos = 0;
     let mut serial = 0u32;
@@ -232,7 +242,9 @@ pub(crate) fn ogg_meta(data: &[u8]) -> Vec<MetaEntry> {
             }
             for packet in &packets {
                 if packet.starts_with(b"\x01vorbis") && packet.len() >= 30 {
-                    let ch = packet[22];
+                    // Identification header: magic(7), version(4),
+                    // channels(1), sample rate(4).
+                    let ch = packet[11];
                     let sr = le_u32(packet, 12);
                     samples = Some((sr, ch));
                 } else if packet.starts_with(b"\x03vorbis") && packet.len() > 7 {
@@ -241,10 +253,12 @@ pub(crate) fn ogg_meta(data: &[u8]) -> Vec<MetaEntry> {
                         out.push(entry("Vendor", vendor));
                     }
                     push_comments(&mut out, comments);
-                } else if packet.starts_with(b"OpusHead") && packet.len() >= 11 {
+                } else if packet.starts_with(b"OpusHead") && packet.len() >= 16 {
+                    // Head: magic(8), version(1), channels(1),
+                    // pre-skip(2), input sample rate(4).
                     let ch = packet[9];
-                    let sr = le_u16(packet, 10);
-                    samples = Some((sr as u32, ch));
+                    pre_skip = le_u16(packet, 10) as u64;
+                    samples = Some((le_u32(packet, 12), ch));
                 } else if packet.starts_with(b"OpusTags") && packet.len() > 8 {
                     let (vendor, comments) = vorbis_comment(&packet[8..]);
                     if !vendor.is_empty() {
@@ -265,7 +279,8 @@ pub(crate) fn ogg_meta(data: &[u8]) -> Vec<MetaEntry> {
     if let Some((sr, ch)) = samples {
         let mut fmt = format!("Ogg · {sr} Hz · {ch} ch");
         if duration_granule > 0 && sr > 0 {
-            fmt.push_str(&format!(" · {}", fmt_duration(duration_granule as f64 / sr as f64)));
+            let audible = duration_granule.saturating_sub(pre_skip);
+            fmt.push_str(&format!(" · {}", fmt_duration(audible as f64 / sr as f64)));
         }
         out.insert(0, entry("Format", fmt));
     }
@@ -449,4 +464,62 @@ mod tests {
         assert!(map["Format"].contains("PCM"));
     }
 
+    fn ogg_page(serial: u32, granule: u64, packet: &[u8]) -> Vec<u8> {
+        // One-page Ogg stream: 27-byte fixed header (nseg at 26), then the
+        // segment table, then the packet, split into <=255-byte segments.
+        let mut segs: Vec<u8> = Vec::new();
+        let mut rest = packet;
+        loop {
+            let n = rest.len().min(255);
+            segs.push(n as u8);
+            rest = &rest[n..];
+            if n < 255 {
+                break;
+            }
+        }
+        let mut p = Vec::new();
+        p.extend_from_slice(b"OggS");
+        p.push(0); // version
+        p.push(2); // header_type (continued)
+        p.extend_from_slice(&granule.to_le_bytes());
+        p.extend_from_slice(&serial.to_le_bytes());
+        p.extend_from_slice(&0u32.to_le_bytes()); // unused padding field
+        p.extend_from_slice(&0u32.to_le_bytes()); // crc (unused)
+        p.push(segs.len() as u8);
+        p.extend_from_slice(&segs);
+        p.extend_from_slice(packet);
+        p
+    }
+
+    #[test]
+    fn ogg_vorbis_channels_from_ident_header() {
+        // Stereo identification header: channels at offset 11, rate at 12.
+        let mut pkt = Vec::new();
+        pkt.extend_from_slice(b"\x01vorbis");
+        pkt.extend_from_slice(&0u32.to_le_bytes());
+        pkt.push(2);
+        pkt.extend_from_slice(&48_000u32.to_le_bytes());
+        pkt.extend_from_slice(&[0u8; 12]); // bitrate fields
+        pkt.push(0xB8);
+        pkt.push(1);
+        let map = map_of(ogg_meta(&ogg_page(1, 48_000, &pkt)));
+        assert!(map["Format"].contains("48000 Hz"), "{}", map["Format"]);
+        assert!(map["Format"].contains("2 ch"), "{}", map["Format"]);
+        assert!(map["Format"].contains("0:01"), "{}", map["Format"]);
+    }
+
+    #[test]
+    fn ogg_opus_uses_input_sample_rate() {
+        // OpusHead: channels=2, pre-skip=312, input sample rate=48000.
+        // Granule 48000 must report 1 second, not 280 s at 312 Hz.
+        let mut pkt = Vec::new();
+        pkt.extend_from_slice(b"OpusHead");
+        pkt.push(1);
+        pkt.push(2);
+        pkt.extend_from_slice(&312u16.to_le_bytes());
+        pkt.extend_from_slice(&48_000u32.to_le_bytes());
+        let map = map_of(ogg_meta(&ogg_page(1, 48_000, &pkt)));
+        assert!(map["Format"].contains("48000 Hz"), "{}", map["Format"]);
+        assert_eq!(map["Format"], "Ogg · 48000 Hz · 2 ch · 0:01");
+    }
 }

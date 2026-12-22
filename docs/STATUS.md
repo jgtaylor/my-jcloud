@@ -3,7 +3,7 @@
 > **Status:** STATUS — current snapshot only. Rewrite wholesale; the full
 > work log lives in `docs/history/PROJECT_STATUS.md` (append-only).
 > **Authoritative for:** where the project stands right now.
-> **Last verified:** 2026-12-21 · commit `4318c63` (main)
+> **Last verified:** 2026-12-22 · uncommitted on `main` (`415c507`)
 
 ## Product vision (one paragraph)
 
@@ -44,6 +44,10 @@ Detail and rationale: `docs/history/PROJECT_STATUS.md` §§3–4.
   name, default-on proxy-header trust, no username validation, rsync `sh -c`
   without flag allowlist, stored XSS via inline serving) plus medium/low
   items. **None verified fixed yet** — triage into `planning/` and fix there.
+- [x] **`jcloud-media` audit fixes** — all 12 findings from
+  `docs/reviews/JCLOUD-MEDIA-AUDIT-2026-12-22.md` fixed and regression-
+  tested (EXIF panics, LE rationals, Ogg channels/sample-rate, full MP4
+  rewrite, dispatch + ID3 fragility). Uncommitted; see §2.6y.
 
 ## Remaining work (non-blocking)
 
@@ -60,9 +64,16 @@ Detail and rationale: `docs/history/PROJECT_STATUS.md` §§3–4.
 
 ## Verified state (latest)
 
-- **Tests:** 85/85 green on `main` — lib unit, `auth_flow`, `discovery`,
+- **Tests:** 95/95 green on `main` — lib unit (22 in `jcloud-media`, incl.
+  the 2026-12-22 audit regression fixtures), `auth_flow`, `discovery`,
   `ssh_rsync`, `web_ui`, `webdav` (breakdown: `docs/history/PROJECT_STATUS.md` §3).
-- **Clippy:** `--all-targets -D warnings` clean.
+- **Clippy:** `--all-targets -D warnings` clean. `cargo fmt --check` clean
+  for `crates/`; two pre-existing unformatted files remain untouched
+  (`tests/webdav.rs`, `examples/hash_password.rs`).
+- **Uncommitted local work:** Trixie→dev-pod stack (`deploy/dev/`, pod-based
+  Caddy + Authelia + my-jcloud via podman-compose, `*.localhost`,
+  `tls internal`) and the §2.6y media audit fixes — both verified live /
+  in tests, awaiting user commit decision.
 - **Live stress test (2026-12-19):** 100,686 files / 9,625 dirs / 5.79 GB drop
   in 111.8 s, zero WARN/ERROR; DB = disk = source byte-for-byte; forced
   re-index converged; quota byte-exact; RSS flat at 592 MB.

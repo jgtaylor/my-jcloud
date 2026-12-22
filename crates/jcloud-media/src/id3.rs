@@ -3,7 +3,6 @@
 use crate::MetaEntry;
 use crate::util::*;
 
-
 const ID3_LABELS: &[(&str, &str)] = &[
     ("TIT2", "Title"),
     ("TPE1", "Artist"),
@@ -56,7 +55,11 @@ fn decode_id3_text(raw: &[u8], enc: u8) -> String {
             .trim()
             .to_string(),
         1 | 2 => {
-            let body = if enc == 1 && raw.len() >= 2 { &raw[2..] } else { raw };
+            let body = if enc == 1 && raw.len() >= 2 {
+                &raw[2..]
+            } else {
+                raw
+            };
             let mut chars = Vec::with_capacity(body.len() / 2);
             let mut i = 0;
             while i + 1 < body.len() {
@@ -146,7 +149,9 @@ pub(crate) fn id3v2_parse(data: &[u8]) -> (Vec<MetaEntry>, Option<(String, Vec<u
             (v22_id(&data[pos..pos + 3]), 6usize)
         } else {
             (
-                String::from_utf8_lossy(&data[pos..pos + 4]).trim_matches('\0').to_string(),
+                String::from_utf8_lossy(&data[pos..pos + 4])
+                    .trim_matches('\0')
+                    .to_string(),
                 10usize,
             )
         };
@@ -171,7 +176,13 @@ pub(crate) fn id3v2_parse(data: &[u8]) -> (Vec<MetaEntry>, Option<(String, Vec<u
             }
             be_u32(data, pos + 4) as usize
         };
-        if id.is_empty() || frame_size == 0 || pos + header_len + frame_size > data.len() {
+        if id.is_empty() || frame_size == 0 {
+            // Empty or zero-length frames carry nothing; skip past the
+            // header rather than aborting the rest of the tag.
+            pos += header_len;
+            continue;
+        }
+        if pos + header_len + frame_size > data.len() {
             break;
         }
         let mut payload = data[pos + header_len..pos + header_len + frame_size].to_vec();
@@ -211,8 +222,7 @@ pub(crate) fn id3v2_parse(data: &[u8]) -> (Vec<MetaEntry>, Option<(String, Vec<u
                 // description, null-terminated lyrics text.
                 let enc = payload[0];
                 let lyrics_start = id3_text_end(&payload, 4, enc);
-                let lyrics =
-                    decode_id3_text(&payload[lyrics_start.min(payload.len())..], enc);
+                let lyrics = decode_id3_text(&payload[lyrics_start.min(payload.len())..], enc);
                 if !lyrics.is_empty() {
                     out.push(entry("Lyrics", lyrics));
                 }
@@ -237,7 +247,11 @@ pub(crate) fn id3v2_parse(data: &[u8]) -> (Vec<MetaEntry>, Option<(String, Vec<u
                 let url_start = id3_text_end(&payload, 1, enc);
                 let desc = decode_id3_text(&payload[1..url_start.min(payload.len())], enc);
                 let url = decode_id3_text(&payload[url_start.min(payload.len())..], 3);
-                let label = if desc.is_empty() { "Link".to_string() } else { desc };
+                let label = if desc.is_empty() {
+                    "Link".to_string()
+                } else {
+                    desc
+                };
                 if url.starts_with("http") {
                     out.push(entry(&label, url));
                 }
@@ -280,7 +294,11 @@ pub(crate) fn id3v2_parse(data: &[u8]) -> (Vec<MetaEntry>, Option<(String, Vec<u
                     let img = payload[img_start..].to_vec();
                     if !img.is_empty() {
                         cover = Some((
-                            if mime.is_empty() { "image/jpeg".to_string() } else { mime },
+                            if mime.is_empty() {
+                                "image/jpeg".to_string()
+                            } else {
+                                mime
+                            },
                             img,
                         ));
                     }
@@ -312,23 +330,132 @@ pub(crate) fn id3v2_parse(data: &[u8]) -> (Vec<MetaEntry>, Option<(String, Vec<u
 }
 
 const ID3V1_GENRES: [&str; 126] = [
-    "Blues", "Classic Rock", "Country", "Dance", "Disco", "Funk", "Grunge", "Hip-Hop", "Jazz",
-    "Metal", "New Age", "Oldies", "Other", "Pop", "R&B", "Rap", "Reggae", "Rock", "Techno",
-    "Industrial", "Alternative", "Ska", "Death Metal", "Pranks", "Soundtrack", "Euro-Techno",
-    "Ambient", "Trip-Hop", "Vocal", "Jazz+Funk", "Fusion", "Trance", "Classical", "Instrumental",
-    "Acid", "House", "Game", "Sound Clip", "Gospel", "Noise", "AlternRock", "Bass", "Soul",
-    "Punk", "Space", "Meditative", "Instrumental Pop", "Instrumental Rock", "Ethnic", "Gothic",
-    "Darkwave", "Techno-Industrial", "Electronic", "Pop-Folk", "Eurodance", "Dream",
-    "Southern Rock", "Comedy", "Cult", "Gangsta", "Top 40", "Christian Rap", "Pop/Funk",
-    "Jungle", "Native American", "Cabaret", "New Wave", "Psychadelic", "Rave", "Showtunes",
-    "Trailer", "Lo-Fi", "Tribal", "Acid Punk", "Acid Jazz", "Polka", "Retro", "Musical",
-    "Rock & Roll", "Hard Rock", "Folk", "Folk-Rock", "National Folk", "Swing", "Fast Fusion",
-    "Bebop", "Latin", "Revival", "Celtic", "Bluegrass", "Avantgarde", "Gothic Rock",
-    "Progressive Rock", "Psychedelic Rock", "Symphonic Rock", "Slow Rock", "Big Band", "Chorus",
-    "Easy Listening", "Acoustic", "Humour", "Speech", "Chanson", "Opera", "Chamber Music",
-    "Sonata", "Symphony", "Booty Bass", "Primus", "Porn Groove", "Satire", "Slow Jam", "Club",
-    "Tango", "Samba", "Folklore", "Ballad", "Power Ballad", "Rhythmic Soul", "Freestyle",
-    "Duet", "Punk Rock", "Drum Solo", "A cappella", "Euro-House", "Dance Hall",
+    "Blues",
+    "Classic Rock",
+    "Country",
+    "Dance",
+    "Disco",
+    "Funk",
+    "Grunge",
+    "Hip-Hop",
+    "Jazz",
+    "Metal",
+    "New Age",
+    "Oldies",
+    "Other",
+    "Pop",
+    "R&B",
+    "Rap",
+    "Reggae",
+    "Rock",
+    "Techno",
+    "Industrial",
+    "Alternative",
+    "Ska",
+    "Death Metal",
+    "Pranks",
+    "Soundtrack",
+    "Euro-Techno",
+    "Ambient",
+    "Trip-Hop",
+    "Vocal",
+    "Jazz+Funk",
+    "Fusion",
+    "Trance",
+    "Classical",
+    "Instrumental",
+    "Acid",
+    "House",
+    "Game",
+    "Sound Clip",
+    "Gospel",
+    "Noise",
+    "AlternRock",
+    "Bass",
+    "Soul",
+    "Punk",
+    "Space",
+    "Meditative",
+    "Instrumental Pop",
+    "Instrumental Rock",
+    "Ethnic",
+    "Gothic",
+    "Darkwave",
+    "Techno-Industrial",
+    "Electronic",
+    "Pop-Folk",
+    "Eurodance",
+    "Dream",
+    "Southern Rock",
+    "Comedy",
+    "Cult",
+    "Gangsta",
+    "Top 40",
+    "Christian Rap",
+    "Pop/Funk",
+    "Jungle",
+    "Native American",
+    "Cabaret",
+    "New Wave",
+    "Psychadelic",
+    "Rave",
+    "Showtunes",
+    "Trailer",
+    "Lo-Fi",
+    "Tribal",
+    "Acid Punk",
+    "Acid Jazz",
+    "Polka",
+    "Retro",
+    "Musical",
+    "Rock & Roll",
+    "Hard Rock",
+    "Folk",
+    "Folk-Rock",
+    "National Folk",
+    "Swing",
+    "Fast Fusion",
+    "Bebop",
+    "Latin",
+    "Revival",
+    "Celtic",
+    "Bluegrass",
+    "Avantgarde",
+    "Gothic Rock",
+    "Progressive Rock",
+    "Psychedelic Rock",
+    "Symphonic Rock",
+    "Slow Rock",
+    "Big Band",
+    "Chorus",
+    "Easy Listening",
+    "Acoustic",
+    "Humour",
+    "Speech",
+    "Chanson",
+    "Opera",
+    "Chamber Music",
+    "Sonata",
+    "Symphony",
+    "Booty Bass",
+    "Primus",
+    "Porn Groove",
+    "Satire",
+    "Slow Jam",
+    "Club",
+    "Tango",
+    "Samba",
+    "Folklore",
+    "Ballad",
+    "Power Ballad",
+    "Rhythmic Soul",
+    "Freestyle",
+    "Duet",
+    "Punk Rock",
+    "Drum Solo",
+    "A cappella",
+    "Euro-House",
+    "Dance Hall",
 ];
 
 fn id3v1_parse(data: &[u8]) -> Vec<MetaEntry> {
@@ -419,6 +546,41 @@ mod tests {
         assert_eq!(map["Artist"], "Test Artist");
         assert_eq!(map["Genre"], "Electronic");
         assert_eq!(map["Comment"], "A comment");
+    }
+
+    #[test]
+    fn id3v2_zero_size_frame_does_not_abort_tag() {
+        // A zero-length frame between valid ones must be skipped, not end
+        // the parse (previously the first bad frame discarded the rest).
+        fn text_frame(id: &[u8], text: &str) -> Vec<u8> {
+            let mut f = id.to_vec();
+            f.extend_from_slice(&((text.len() + 2) as u32).to_be_bytes());
+            f.extend_from_slice(&[0, 0]);
+            f.push(0);
+            f.extend_from_slice(text.as_bytes());
+            f.push(0);
+            f
+        }
+        let mut frames = text_frame(b"TIT2", "Before Zero");
+        frames.extend_from_slice(b"XXXX"); // zero-length frame
+        frames.extend_from_slice(&0u32.to_be_bytes());
+        frames.extend_from_slice(&[0, 0]);
+        frames.extend_from_slice(&text_frame(b"TPE1", "After Zero"));
+        let s = frames.len() as u32;
+        let mut v = Vec::new();
+        v.extend_from_slice(b"ID3");
+        v.extend_from_slice(&[3, 0, 0]);
+        v.extend_from_slice(&[
+            (s >> 21) as u8 & 0x7f,
+            (s >> 14) as u8 & 0x7f,
+            (s >> 7) as u8 & 0x7f,
+            s as u8 & 0x7f,
+        ]);
+        v.extend_from_slice(&frames);
+        let (entries, _cover) = id3v2_parse(&v);
+        let map = map_of(entries);
+        assert_eq!(map["Title"], "Before Zero");
+        assert_eq!(map["Artist"], "After Zero");
     }
 
     #[test]
@@ -584,7 +746,10 @@ mod tests {
         let (_entries, cover) = id3v2_parse(&v);
         let (mime, bytes) = cover.expect("cover art");
         assert_eq!(mime, "image/jpeg");
-        assert_eq!(bytes, jpeg.to_vec(), "extracted image starts at the JPEG magic");
+        assert_eq!(
+            bytes,
+            jpeg.to_vec(),
+            "extracted image starts at the JPEG magic"
+        );
     }
-
 }

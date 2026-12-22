@@ -52,19 +52,13 @@ services:
       - jcloud
     healthcheck:
       # /status.php is the Nextcloud discovery probe and needs no auth, so it
-      # doubles as the liveness endpoint. The runtime image is trixie-slim
-      # (no curl/wget): bash's /dev/tcp keeps the healthcheck dependency-free.
-      # Send a minimal HTTP/1.0 request and require a 2xx status line.
+      # doubles as the liveness endpoint. The image ships healthcheck.sh
+      # (bash /dev/tcp probe — trixie-slim has no curl/wget and /bin/sh
+      # is dash, which has no /dev/tcp). Send a minimal HTTP/1.0 request
+      # and require a 2xx status line.
       test:
         - CMD-SHELL
-        - |
-          exec 3<>/dev/tcp/127.0.0.1/8080 || exit 1
-          printf 'GET /status.php HTTP/1.0\r\n\r\n' >&3
-          IFS= read -r line <&3
-          case "$line" in
-            HTTP/*2[0-9][0-9]\ *) exit 0 ;;
-            *) exit 1 ;;
-          esac
+        - /usr/local/bin/healthcheck.sh
       interval: 30s
       timeout: 5s
       retries: 3

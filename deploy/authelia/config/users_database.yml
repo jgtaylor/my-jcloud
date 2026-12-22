@@ -13,7 +13,9 @@
 users:
   admin:
     disabled: false
-    name: Site Administrator
+    # Authelia 4.39.28 parses this as `displayname` (not `name`) and
+    # requires it non-empty.
+    displayname: Site Administrator
     email: admin@example.com
     groups:
       - jcloud-admins

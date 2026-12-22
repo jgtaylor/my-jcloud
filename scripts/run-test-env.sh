@@ -82,4 +82,4 @@ echo "web UI   : http://localhost:$PORT/files"
 echo "WebDAV   : http://localhost:$PORT/remote.php/dav/files/${USER}"
 echo
 
-cargo run --release 2>&1 | tee -a "$LOG"
+cargo run 2>&1 | tee -a "$LOG"

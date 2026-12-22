@@ -16,6 +16,14 @@ Podman Compose stack for a production-style deployment:
 > successful login issues a session cookie. The first login on a fresh install
 > creates the admin account. See the root `README.md` ("Authentication").
 
+## Local development / testing (pod)
+
+For a pod-based local stack (`*.localhost`, `tls internal`, host ports
+8443/2222, dev volumes — no DNS, `/etc/hosts`, or privileged ports),
+see [`dev/README.md`](dev/README.md): `sh deploy/dev/pod.sh up`
+starts all three services in **one Podman pod** via `podman-compose`.
+That stack is dev-only; this production stack above is unchanged.
+
 ## Files
 
 | File | Purpose |

@@ -1,0 +1,29 @@
+---
+###############################################################################
+##                     DEV-ONLY Authelia users database                       ##
+##                                                                           ##
+##  LOCAL DEVELOPMENT ONLY — this file is never used by deploy/compose.yml    ##
+##  (the production stack uses deploy/authelia/config/).                      ##
+##                                                                           ##
+##  Passwords are Argon2id PHC strings. Regenerate from the repo root with:   ##
+##    cargo run --example hash_password -- 'your password'                    ##
+###############################################################################
+
+users:
+  admin:
+    disabled: false
+    # Authelia 4.39.28 parses this as `displayname` (not `name`) and
+    # requires it non-empty; the production template still uses `name:`,
+    # which fails the same validation — fix there too.
+    displayname: Dev Administrator
+    email: admin@jcloud.localhost
+    groups:
+      - jcloud-admins
+    # Password: "changeme" — dev only; remember the TOTP secret Authelia
+    # shows on first login (written to /config/notification.txt).
+    password: '$argon2id$v=19$m=19456,t=2,p=1$kmK3a/XrHn57DLD62aj4Sg$D7geQ3vev74NL6+DU3c3UKmlFsy9Gn+K3swyrRJeidw'
+
+# No top-level `groups:` block: Authelia 4.39.28 requires a `users:` list
+# under each such definition ("non zero value required"), and membership
+# is already declared per-user above. The production template's
+# top-level block has the same latent problem.

@@ -1,0 +1,37 @@
+# my-jcloud configuration for the LOCAL DEVELOPMENT pod.
+#
+# The binary falls back to built-in defaults and MYJCLOUD_* env vars
+# override everything; this file is mounted read-only so a dev stack
+# pins values without rebuilding the image.
+#
+# external_url matches the browser-visible URL exactly (including
+# :8443) — it is used verbatim for Login Flow v2, share links, and
+# Secure-cookie decisions.
+
+[server]
+bind_address = "0.0.0.0"
+port = 8080
+external_url = "https://jcloud.localhost:8443"
+data_dir = "/data"
+
+[auth]
+# Trust Remote-User / Remote-Groups / Remote-Email headers from
+# Caddy + Authelia forward-auth (only reachable on the SSO-protected
+# vhost; client routes strip them — see deploy/dev/Caddyfile).
+proxy_mode = true
+auto_create_users = true
+default_quota_gb = 25
+admin_group = "jcloud-admins"
+
+[ssh_rsync]
+enabled = true
+bind_address = "0.0.0.0"
+port = 2222
+# Persistent Ed25519 host key (auto-generated on first start if missing).
+host_key_path = "/data/ssh_host_ed25519_key"
+
+[retention]
+default_archive_days = 90
+# Days a soft-deleted entry stays in the trashbin before it is purged
+# (lazy purge on trashbin access; trashbin bytes count toward quota).
+trashbin_retention_days = 30

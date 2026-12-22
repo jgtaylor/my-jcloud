@@ -980,6 +980,51 @@ pattern (HTMX `hx-vals` + full re-render):
   404s) and `app_password_management` (web_ui — action buttons, rotation
   banner + swapped hash, revoke scoping). Workspace 83→85.
 
+### 2.6y `jcloud-media` audit fixes: all 12 findings closed (2026-12-22)
+
+Full audit of `crates/jcloud-media` (readability, correctness, security,
+performance), frozen in `docs/reviews/JCLOUD-MEDIA-AUDIT-2026-12-22.md`.
+Every finding was verified empirically through the public API before
+fixing — hand-built fixtures, real ffmpeg-generated files, a 1,977-prefix
+truncation sweep and 2,800 deterministic mutations. All 12 fixed:
+
+- **EXIF panics on hostile input (security):** `find_exif_app1` read
+  past the buffer on truncated APP1 segments (the only two panic sites
+  in the crate) and `ifd_value` indexed `raw[0..2]` for Orientation/ISO
+  regardless of type. Both are now bounds-checked and fail soft, matching
+  the crate's best-effort contract; `find_tiff` uses
+  `windows(4).position` instead of an unchecked `data[i..i+4]` slice.
+- **Little-endian rationals byte-swapped:** `rational_to_f64` hardcoded
+  big-endian reads, so LE TIFF `1200/100` rendered `2 mm` instead of
+  `12 mm`. TIFF byte order is now threaded through.
+- **Ogg misreads:** Vorbis channels came from packet byte 12 (sample-rate
+  low byte — stereo rendered as `1 ch`); now read from byte 11. OpusHead
+  used the pre-skip field as the sample rate (`312 Hz · 5:09` on a 48 kHz
+  file); pre-skip is now subtracted from the duration and the real
+  `le_u32` input rate is reported.
+- **MP4 was non-functional on real files:** `mp4_meta` required `udta →
+  ilst` at the top level and scanned `moov` directly for `trak`, so real
+  ffmpeg output yielded only `Container` + `Duration` and never tags or
+  cover art. Rewritten on a shared `children()` box walk (largesize,
+  `size == 0`, truncation-safe): descends `udta → meta → ilst → item →
+  data`, recurses `trak → mdia`, handles `tkhd` v0/v1, decodes `data`
+  per spec (type + locale, UTF-16BE, with ffmpeg's type-1 ASCII quirk),
+  and `mp4_cover` finds `covr` structurally instead of scanning for the
+  bytes `covr`. A real `with_cover.m4a` now returns all tags + PNG
+  cover bytes.
+- **Dispatch gaps / fragility:** `media_kind` extension fallback missed
+  `mp4`, `mov`, `mp3`, `ogg`, so MIME-less callers classified nothing
+  while `gather` parsed them; a zero-size/empty-id ID3v2 frame aborted
+  the whole tag scan instead of being skipped past its header.
+- **Readability:** duplicated FLAC header decode factored into
+  `flac_block_header`; `dimensions()` borrows instead of cloning the
+  whole buffer.
+
+Tests: crate 12→22 (three MP4 structural fixtures, spec-correct Ogg
+page builders, panic/endianness regression fixtures, dispatch
+regression). Whole-file reads (D26) deliberately left alone — documented,
+not fixed. Workspace 85→95.
+
 ### 2.7 Branch/promotion state
 
 - **First promotion (2026-12-20):** `main` tip `f4f14a7` was a merge of
@@ -1015,12 +1060,12 @@ pattern (HTMX `hx-vals` + full re-render):
 
 ## 3. Currently verified state
 
-- **Tests:** 85/85 green on `dev` — 32 lib unit (12 in the `jcloud-media`
-  crate + 9 in the app lib, see §2.6n; 11 `ssh_rsync` path-rewrite units,
-  §2.6v), `auth_flow` 5 (incl. the §2.6x app-password lifecycle),
-  `discovery` 3, `ssh_rsync` 4, `web_ui` 28 (incl. the §2.6x app-password
-  management test), `webdav` 13 (incl. the §2.6w KIO root-mount discovery
-  test). Includes the E1 tree-view JSON API
+- **Tests:** 95/95 green on `main` — 42 lib unit (22 in the
+  `jcloud-media` crate, incl. the §2.6y audit regression fixtures, + 20
+  in the app lib; 11 `ssh_rsync` path-rewrite units, §2.6v), `auth_flow`
+  5 (incl. the §2.6x app-password lifecycle), `discovery` 3, `ssh_rsync`
+  4, `web_ui` 28 (incl. the §2.6x app-password management test),
+  `webdav` 13 (incl. the §2.6w KIO root-mount discovery test). Includes the E1 tree-view JSON API
   tests (§2.6d), the folder-tree upload test (§2.6e), the trashbin/rename
   tests (§2.6g), the thumbnail/media-metadata tests (§2.6l), the EXIF
   SHORT-panic regression (§2.6m), the directory-share and share-listing

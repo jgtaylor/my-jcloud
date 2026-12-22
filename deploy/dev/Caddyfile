@@ -1,0 +1,64 @@
+# Caddyfile for the LOCAL DEVELOPMENT pod (deploy/dev/compose.yml).
+#
+#   jcloud.localhost           - web UI + Nextcloud client endpoints
+#   auth.jcloud.localhost      - Authelia login portal
+#
+# `*.localhost` resolves to 127.0.0.1 in browsers without DNS or
+# /etc/hosts edits. TLS is Caddy's internal CA (`tls internal`) —
+# self-signed, so the browser warns once ("Proceed"); this is a
+# development stack only. All three services share one pod / network
+# namespace, so backends are loopback addresses, not service names.
+#
+# Mirrors deploy/Caddyfile except for hostnames, TLS, and backends.
+
+jcloud.localhost {
+	tls internal
+
+	# Nextcloud service-discovery redirects (desktop clients follow these).
+	redir /.well-known/carddav /remote.php/dav 301
+	redir /.well-known/caldav /remote.php/dav 301
+
+	# Nextcloud Desktop/Mobile client endpoints. These authenticate with
+	# per-device app passwords (Login Flow v2) instead of the SSO session,
+	# so they bypass Authelia. Client-supplied Remote-* headers are stripped
+	# so they cannot be spoofed past the header extractor.
+	@nextcloud_client {
+		path /status.php
+		path /remote.php/*
+		path /ocs/*
+		path /index.php/login/v2
+		path /index.php/login/v2/poll
+		path /s/*
+	}
+
+	handle @nextcloud_client {
+		reverse_proxy 127.0.0.1:8080 {
+			header_up -Remote-User
+			header_up -Remote-Groups
+			header_up -Remote-Email
+			header_up -Remote-Name
+		}
+	}
+
+	# Web UI, admin suite, and the browser side of Login Flow v2 approval.
+	handle {
+		forward_auth 127.0.0.1:9091 {
+			uri /api/authz/forward-auth
+			copy_headers Remote-User Remote-Groups Remote-Email Remote-Name
+		}
+		reverse_proxy 127.0.0.1:8080
+	}
+}
+
+# Authelia login portal (own vhost; no forward-auth here).
+auth.jcloud.localhost {
+	tls internal
+	reverse_proxy 127.0.0.1:9091
+}
+
+# Bare localhost / 127.0.0.1 has no app vhost (and no cert) — redirect
+# to the real app hostname instead of failing the TLS handshake.
+localhost, 127.0.0.1 {
+	tls internal
+	redir https://jcloud.localhost:8443{uri} 301
+}
