@@ -33,16 +33,22 @@ fn render_login(
     bootstrap: bool,
     username: String,
 ) -> HttpResponse {
-    HttpResponse::Ok().body(
-        LoginTemplate {
-            error,
-            redirect,
-            bootstrap,
-            username,
-        }
-        .render()
-        .unwrap_or_else(|err| format!("<p>template error: {err}</p>")),
-    )
+    // The browser must be told this is HTML explicitly: with the global
+    // `X-Content-Type-Options: nosniff` middleware in place, a response
+    // without a Content-Type is no longer sniffed as HTML and renders as
+    // plain-text source instead.
+    HttpResponse::Ok()
+        .content_type("text/html; charset=utf-8")
+        .body(
+            LoginTemplate {
+                error,
+                redirect,
+                bootstrap,
+                username,
+            }
+            .render()
+            .unwrap_or_else(|err| format!("<p>template error: {err}</p>")),
+        )
 }
 
 /// Only allow same-site relative redirects (open-redirect guard).
