@@ -89,6 +89,7 @@ async fn login_flow_v2_end_to_end() {
             .app_data(web::Data::new(cfg.clone()))
             .service(auth::login_flow::login_v2_start)
             .service(auth::login_flow::login_v2_browser)
+            .service(auth::login_flow::login_v2_browser_path)
             .service(auth::login_flow::login_v2_poll)
     })
     .bind("127.0.0.1:0")
@@ -113,7 +114,10 @@ async fn login_flow_v2_end_to_end() {
         .as_str()
         .expect("poll token")
         .to_string();
-    assert!(login_url.contains("loginToken="), "login url: {login_url}");
+    assert!(
+        login_url.contains("/index.php/login/v2/flow/"),
+        "path-style login url: {login_url}"
+    );
 
     // 2. Poll before browser approval -> real Nextcloud semantics: 404 with
     //    an empty body (client retries on the status code).
@@ -131,15 +135,16 @@ async fn login_flow_v2_end_to_end() {
         "pending poll body must be empty: {body}"
     );
 
-    // 3. Browser approval with simulated Authelia headers.
-    let token_param = login_url
-        .split("loginToken=")
-        .nth(1)
-        .expect("loginToken query param");
+    // 3. Browser approval with simulated Authelia headers, using the
+    //    path-style URL the client was handed.
+    let flow_path = login_url
+        .split_once("/index.php/")
+        .map(|(_, rest)| format!("/index.php/{rest}"))
+        .expect("login url contains a path");
     let (status, body) = http_request(
         addr,
         "GET",
-        &format!("/index.php/login/v2?loginToken={token_param}"),
+        &flow_path,
         &[
             ("Remote-User", "alice"),
             ("Remote-Email", "alice@example.com"),
@@ -207,6 +212,109 @@ async fn login_flow_v2_end_to_end() {
         app_password,
         &hashes[0]
     ));
+
+    handle.abort();
+    std::fs::remove_dir_all(&data_dir).ok();
+}
+
+/// iOS-shaped Login Flow v2: the start response hands out a path-style
+/// login URL with 128-char tokens, and the client polls with the token in
+/// the QUERY STRING and an empty body — exactly what the iOS client sends
+/// (nextcloud/server#50619: without the query fallback the poll answered
+/// 400 and the app spun forever). The legacy query-style approval route is
+/// exercised here too, for in-flight-session compatibility.
+#[actix_web::test]
+async fn login_flow_v2_ios_query_poll() {
+    let data_dir = temp_data_dir("login-v2-ios");
+    let cfg = test_config(data_dir.clone());
+    let pool = db::init_pool(&data_dir).await.expect("init pool");
+
+    let server = HttpServer::new(move || {
+        App::new()
+            .app_data(web::Data::new(pool.clone()))
+            .app_data(web::Data::new(cfg.clone()))
+            .service(auth::login_flow::login_v2_start)
+            .service(auth::login_flow::login_v2_browser)
+            .service(auth::login_flow::login_v2_browser_path)
+            .service(auth::login_flow::login_v2_poll)
+    })
+    .bind("127.0.0.1:0")
+    .expect("bind");
+    let addr = *server.addrs().first().expect("addr");
+    let handle = actix_web::rt::spawn(server.run());
+    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+
+    // 1. Start: path-style login URL, 128-char tokens, documented endpoint.
+    let (status, body) = http_request(
+        addr,
+        "POST",
+        "/index.php/login/v2",
+        &[("User-Agent", "Nextcloud iOS Test")],
+        "",
+    )
+    .await;
+    assert_eq!(status, 200, "start: {body}");
+    let start: serde_json::Value = serde_json::from_str(&body).expect("start json");
+    let login_url = start["login"].as_str().expect("login url");
+    let login_token = login_url
+        .rsplit_once("/index.php/login/v2/flow/")
+        .map(|(_, t)| t)
+        .expect("path-style login url");
+    assert_eq!(login_token.len(), 128, "128-char login token");
+    let poll_token = start["poll"]["token"]
+        .as_str()
+        .expect("poll token")
+        .to_string();
+    assert_eq!(poll_token.len(), 128, "128-char poll token");
+    assert!(
+        start["poll"]["endpoint"]
+            .as_str()
+            .expect("endpoint")
+            .ends_with("/index.php/login/v2/poll"),
+        "poll endpoint shape"
+    );
+
+    // 2. iOS-style poll: token in the query string, empty body, pending
+    //    approval -> 404 (this used to be a 400, which killed the handshake).
+    let (status, body) = http_request(
+        addr,
+        "POST",
+        &format!("/index.php/login/v2/poll?token={poll_token}"),
+        &[],
+        "",
+    )
+    .await;
+    assert_eq!(status, 404, "iOS pending poll: {body}");
+
+    // 3. Approval through the legacy query-style route (simulated Authelia
+    //    headers) — in-flight sessions must keep working.
+    let (status, body) = http_request(
+        addr,
+        "GET",
+        &format!("/index.php/login/v2?loginToken={login_token}"),
+        &[
+            ("Remote-User", "ios-user"),
+            ("Remote-Email", "ios-user@example.com"),
+        ],
+        "",
+    )
+    .await;
+    assert_eq!(status, 200, "browser approval: {body}");
+    assert!(body.contains("Signed in as"), "approval page: {body}");
+
+    // 4. iOS-style poll after approval -> one-shot app password delivery.
+    let (status, body) = http_request(
+        addr,
+        "POST",
+        &format!("/index.php/login/v2/poll?token={poll_token}"),
+        &[],
+        "",
+    )
+    .await;
+    assert_eq!(status, 200, "iOS final poll: {body}");
+    let result: serde_json::Value = serde_json::from_str(&body).expect("final json");
+    assert_eq!(result["loginName"], "ios-user");
+    assert!(result["appPassword"].as_str().is_some());
 
     handle.abort();
     std::fs::remove_dir_all(&data_dir).ok();
@@ -388,6 +496,7 @@ async fn login_flow_v2_local_login_fallback() {
             .app_data(web::Data::new(cfg.clone()))
             .service(auth::login_flow::login_v2_start)
             .service(auth::login_flow::login_v2_browser)
+            .service(auth::login_flow::login_v2_browser_path)
             .service(auth::login_flow::login_v2_poll)
             .service(
                 web::resource("/login")
@@ -426,7 +535,7 @@ async fn login_flow_v2_local_login_fallback() {
         let slash = after_scheme.find('/').expect("login url has a path");
         format!("/{}", &after_scheme[slash + 1..])
     };
-    assert!(login_path.starts_with("/index.php/login/v2?loginToken="));
+    assert!(login_path.starts_with("/index.php/login/v2/flow/"));
 
     // 2. Browser opens the login URL with no SSO headers -> redirected to
     //    the local login page, preserving the target.

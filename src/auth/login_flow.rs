@@ -11,8 +11,11 @@ use crate::auth::users;
 use crate::config::AppConfig;
 use crate::error::AppError;
 
-/// Login Flow v2 session TTL (Nextcloud clients poll for ~15 minutes).
-const LOGIN_FLOW_TTL_SECS: i64 = 15 * 60;
+/// Login Flow v2 session TTL. The official Nextcloud server keeps the
+/// handshake alive for 20 minutes ("The token will be valid for 20
+/// minutes" - developer manual, Login Flow v2); match it so slow human
+/// approvals never expire mid-flow.
+const LOGIN_FLOW_TTL_SECS: i64 = 20 * 60;
 
 /// `POST /index.php/login/v2` — start a Login Flow v2 handshake.
 ///
@@ -25,8 +28,8 @@ pub async fn login_v2_start(
     pool: web::Data<sqlx::SqlitePool>,
     config: web::Data<AppConfig>,
 ) -> Result<HttpResponse, AppError> {
-    let poll_token = random_token(64);
-    let login_token = random_token(64);
+    let poll_token = random_token(128);
+    let login_token = random_token(128);
     let device_name = req
         .headers()
         .get("User-Agent")
@@ -61,7 +64,7 @@ pub async fn login_v2_start(
 
     let base = config.server.external_url.trim_end_matches('/');
     Ok(HttpResponse::Ok().json(json!({
-        "login": format!("{base}/index.php/login/v2?loginToken={login_token}"),
+        "login": format!("{base}/index.php/login/v2/flow/{login_token}"),
         "poll": {
             "token": poll_token,
             "endpoint": format!("{base}/index.php/login/v2/poll"),
@@ -88,7 +91,29 @@ pub async fn login_v2_browser(
     config: web::Data<AppConfig>,
     query: web::Query<LoginBrowserQuery>,
 ) -> Result<HttpResponse, AppError> {
-    let login_token = query.login_token.trim();
+    approve_login_flow(req, pool, config, query.login_token.trim()).await
+}
+
+/// Path-style browser approval step: the shape the official server
+/// returns in the start response's `login` URL, which the iOS client
+/// opens in its system browser.
+#[actix_web::get("/index.php/login/v2/flow/{login_token}")]
+pub async fn login_v2_browser_path(
+    req: HttpRequest,
+    pool: web::Data<sqlx::SqlitePool>,
+    config: web::Data<AppConfig>,
+    path: web::Path<String>,
+) -> Result<HttpResponse, AppError> {
+    approve_login_flow(req, pool, config, path.as_str().trim()).await
+}
+
+/// Shared approval logic behind both browser routes.
+async fn approve_login_flow(
+    req: HttpRequest,
+    pool: web::Data<sqlx::SqlitePool>,
+    config: web::Data<AppConfig>,
+    login_token: &str,
+) -> Result<HttpResponse, AppError> {
     if login_token.is_empty() {
         return Ok(HttpResponse::BadRequest().body(render_page(
             "Missing login token",
@@ -184,6 +209,7 @@ struct PollSession {
 /// (the session row is then deleted, exposing the plaintext password once).
 #[actix_web::post("/index.php/login/v2/poll")]
 pub async fn login_v2_poll(
+    req: HttpRequest,
     pool: web::Data<sqlx::SqlitePool>,
     config: web::Data<AppConfig>,
     body: web::Bytes,
@@ -197,6 +223,12 @@ pub async fn login_v2_poll(
         .or_else(|| {
             serde_urlencoded::from_str::<PollForm>(&body_str)
                 .ok()
+                .map(|f| f.token)
+        })
+        .or_else(|| {
+            req.uri()
+                .query()
+                .and_then(|q| serde_urlencoded::from_str::<PollForm>(q).ok())
                 .map(|f| f.token)
         });
 

@@ -112,6 +112,7 @@ async fn run() -> anyhow::Result<()> {
             .service(api::status::status_php)
             .service(auth::login_flow::login_v2_start)
             .service(auth::login_flow::login_v2_browser)
+            .service(auth::login_flow::login_v2_browser_path)
             .service(auth::login_flow::login_v2_poll)
             // WebDAV storage engine
             .service(
