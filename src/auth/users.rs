@@ -10,15 +10,25 @@ use crate::error::AppError;
 /// Row shape for the `users` table (see `docs/reference/DATABASE_SCHEMA.md`).
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct UserRow {
+    /// UUIDv7 primary key (`users.id`).
     pub id: String,
+    /// Login name; unique, case-insensitive.
     pub username: String,
+    /// Contact email (used for notifications and password resets).
     pub email: String,
+    /// Name shown in the UI and to sync clients; defaults to the username.
     pub display_name: String,
+    /// `admin` or `user` — gates the admin console.
     pub role: String,
+    /// `active` or `offboarded` — offboarded accounts cannot log in.
     pub status: String,
+    /// Storage quota in bytes (`quota_bytes` from config when unset).
     pub quota_bytes: i64,
+    /// Bytes currently counted against the quota.
     pub used_bytes: i64,
+    /// Creation timestamp (ISO-8601 UTC).
     pub created_at: String,
+    /// Last-update timestamp (ISO-8601 UTC).
     pub updated_at: String,
 }
 
@@ -42,6 +52,11 @@ pub fn now_utc() -> String {
 }
 
 /// Provision `<data_dir>/users/<username>/{files,uploads,trashbin}` on disk.
+///
+/// # Errors
+///
+/// `AppError::Io` when any of the three subdirectories cannot be created
+/// under the user's root.
 pub fn provision_directories(config: &AppConfig, username: &str) -> Result<(), AppError> {
     let root = config.server.data_dir.join("users").join(username);
     for sub in ["files", "uploads", "trashbin"] {

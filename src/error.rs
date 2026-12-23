@@ -8,45 +8,62 @@ use actix_web::http::StatusCode;
 /// reserve `anyhow` for one-shot startup code in `main`.
 #[derive(Debug, thiserror::Error)]
 pub enum AppError {
+    /// Configuration could not be loaded or is invalid (HTTP 500).
     #[error("configuration error: {0}")]
     Config(String),
 
+    /// SQLx database failure (HTTP 503).
     #[error("database error: {0}")]
     Database(#[from] sqlx::Error),
 
+    /// An embedded migration failed to apply (HTTP 503).
     #[error("migration error: {0}")]
     Migration(#[from] sqlx::migrate::MigrateError),
 
+    /// Filesystem or socket I/O failure (HTTP 503).
     #[error("i/o error: {0}")]
     Io(#[from] std::io::Error),
 
+    /// Missing or invalid credentials (HTTP 401, with a `Basic realm`
+    /// challenge so WebDAV clients retry with the supplied credentials).
     #[error("unauthorized: {0}")]
     Unauthorized(String),
 
+    /// Authenticated but not permitted to perform this action (HTTP 403).
     #[error("forbidden: {0}")]
     Forbidden(String),
 
+    /// The requested resource does not exist (HTTP 404).
     #[error("not found: {0}")]
     NotFound(String),
 
+    /// The resource existed but has been deleted (HTTP 410).
     #[error("gone: {0}")]
     Gone(String),
 
+    /// The operation conflicts with the current state, e.g. a restore over
+    /// an occupied path (HTTP 409).
     #[error("conflict: {0}")]
     Conflict(String),
 
+    /// The method is not allowed for the target resource (HTTP 405).
     #[error("method not allowed: {0}")]
     MethodNotAllowed(String),
 
+    /// Malformed request data (HTTP 400).
     #[error("bad request: {0}")]
     BadRequest(String),
 
+    /// A conditional request's precondition failed, e.g. a stale ETag (HTTP
+    /// 412).
     #[error("precondition failed: {0}")]
     PreconditionFailed(String),
 
+    /// The write would exceed the user's quota (HTTP 507).
     #[error("insufficient storage: {0}")]
     InsufficientStorage(String),
 
+    /// Catch-all internal failure (HTTP 500).
     #[error("internal error: {0}")]
     Internal(String),
 }

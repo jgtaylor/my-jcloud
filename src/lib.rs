@@ -1,3 +1,4 @@
+#![warn(missing_docs)]
 //! `my-jcloud` — a lightweight, Nextcloud-compatible cloud storage server.
 //!
 //! Single-binary delivery: askama templates and `sqlx::migrate!` migrations

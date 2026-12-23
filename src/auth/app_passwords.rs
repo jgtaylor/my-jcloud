@@ -24,6 +24,11 @@ pub fn random_token(len: usize) -> String {
 }
 
 /// Hash an app password with Argon2id (argon2 0.6 PHC string format).
+///
+/// # Errors
+///
+/// `AppError::Internal` when Argon2id fails (delegated to
+/// [`passwords::hash_password`](crate::auth::passwords::hash_password)).
 pub fn hash_app_password(plain: &str) -> Result<String, AppError> {
     crate::auth::passwords::hash_password(plain)
 }

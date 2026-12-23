@@ -103,6 +103,8 @@ pub async fn show(
 /// successful sign-in.
 #[derive(Deserialize)]
 pub struct RedirectQuery {
+    /// Where to send the user after a successful sign-in (open-redirect
+    /// filtered to same-origin paths).
     #[serde(default)]
     pub redirect: String,
 }

@@ -138,8 +138,11 @@ pub fn ui_auth_error(err: AppError, req: &HttpRequest) -> HttpResponse {
 
 /// Shared context fields for authenticated pages.
 pub struct PageContext {
+    /// Login name, shown in the nav bar.
     pub user_name: String,
+    /// Display name, preferred over the login name everywhere else.
     pub user_display: String,
+    /// Whether to render the admin console link.
     pub is_admin: bool,
 }
 
@@ -160,16 +163,23 @@ impl PageContext {
 /// who owns the link, what it points at, whether a password protects it,
 /// when it expires, and how often it has been downloaded.
 pub struct ShareListRow {
+    /// The public link's token (also its URL path segment).
     pub token: String,
+    /// Owner's username.
     pub owner: String,
     /// Path of the shared item relative to the owner's root.
     pub path: String,
+    /// Whether the shared item is a folder (folder shares list children;
+    /// file shares serve the file directly).
     pub is_dir: bool,
+    /// Whether an Argon2id password protects the link.
     pub password_set: bool,
     /// Human-readable expiry: `Never`, `expires YYYY-MM-DD`, or
     /// `expired YYYY-MM-DD`.
     pub expiry_display: String,
+    /// Whether the expiry date has passed.
     pub expired: bool,
+    /// Number of successful downloads through the link.
     pub downloads: i64,
     /// Creation date (`YYYY-MM-DD`).
     pub created_display: String,

@@ -200,6 +200,10 @@ fn capabilities_payload(config: &AppConfig) -> &'static (String, Value) {
     })
 }
 
+/// `GET /ocs/v1.php/cloud/capabilities` and `/ocs/v2.php/cloud/capabilities`
+///
+/// Reports server capabilities (version, dav, webdav, files sharing, …) in
+/// both OCS XML and JSON forms; desktop clients use it for feature gates.
 pub async fn capabilities(req: HttpRequest, config: web::Data<AppConfig>) -> HttpResponse {
     let (data_xml, data_json) = capabilities_payload(&config);
     ocs_response(&req, data_xml, data_json, true)

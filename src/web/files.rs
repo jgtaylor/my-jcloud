@@ -392,6 +392,12 @@ pub struct RenameForm {
     to: String,
 }
 
+/// `POST /files/rename` — rename an entry within its parent directory.
+///
+/// See [`RenameForm`] for the request shape. Renames on disk, re-points the
+/// metadata index, propagates ETags on both sides and re-points any public
+/// shares that referenced the old path. JSON clients get
+/// `{"ok":true,…}`; the browser gets the files page back.
 pub async fn rename(
     req: HttpRequest,
     pool: web::Data<sqlx::SqlitePool>,

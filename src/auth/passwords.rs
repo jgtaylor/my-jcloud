@@ -5,6 +5,11 @@ use crate::error::AppError;
 ///
 /// Shared by app passwords (Nextcloud clients) and local login passwords
 /// (the Authelia-less fallback auth channel).
+///
+/// # Errors
+///
+/// `AppError::Internal` when Argon2id fails to produce a hash — the only
+/// failure mode is an allocation or parameter problem inside argon2 itself.
 pub fn hash_password(plain: &str) -> Result<String, AppError> {
     use argon2::PasswordHasher;
     Ok(argon2::Argon2::default()

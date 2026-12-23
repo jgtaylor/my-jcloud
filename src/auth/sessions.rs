@@ -28,6 +28,12 @@ const SECRET_FILE: &str = "db/session_secret";
 /// Uses the configured value when present; otherwise reads the persisted
 /// secret file, or generates a fresh 256-bit one and writes it (mode 0600).
 /// Called once at startup (and in tests) before the config is shared.
+///
+/// # Errors
+///
+/// `AppError::Io` when the secret file's parent directory cannot be created
+/// or the secret file cannot be written. Reading an existing secret file is
+/// best-effort and never fails the call.
 pub fn ensure_secret(config: &mut AppConfig) -> Result<(), AppError> {
     if !config.auth.session_secret.trim().is_empty() {
         return Ok(());

@@ -108,6 +108,12 @@ fn canonical_root(root: &Path) -> PathBuf {
 /// 3. A dangling final symlink (which `canonicalize()` cannot resolve) is
 ///    checked by reading its target and requiring the target's nearest
 ///    existing ancestor to stay inside the jail.
+///
+/// # Errors
+///
+/// `AppError::NotFound` when the path escapes the user jail — a lexical
+/// `..`/absolute component, a canonicalised ancestor outside the root, or no
+/// existing ancestor to anchor a not-yet-created target.
 pub fn resolve_within(root: &Path, rel_path: &str) -> Result<PathBuf, AppError> {
     let rel = rel_path.trim_matches('/');
     if rel.is_empty() {
@@ -629,12 +635,19 @@ pub async fn subtree_used_bytes(
 /// deletes rows before re-syncing — without a snapshot the shares die with
 /// the old rows even though the files themselves survive.
 pub struct ShareSnapshot {
+    /// `public_shares.id` — restored as-is so counts survive the cycle.
     pub id: String,
+    /// The link token (URL path segment).
     pub token: String,
+    /// Path of the shared item relative to the owner's root at snapshot time.
     pub rel_path: String,
+    /// Argon2id hash of the share password, when one was set.
     pub password_hash: Option<String>,
+    /// Expiry timestamp (end of that day, UTC), when one was set.
     pub expires_at: Option<String>,
+    /// Downloads counted so far; preserved across the rebuild.
     pub download_count: i64,
+    /// Creation timestamp (ISO-8601 UTC).
     pub created_at: String,
 }
 
@@ -941,7 +954,12 @@ pub enum RangePlan {
     /// `Content-Range: bytes */<total>`.
     Unsatisfiable,
     /// A single satisfiable range (inclusive, 0-based).
-    Single { start: u64, end: u64 },
+    Single {
+        /// First byte served (inclusive).
+        start: u64,
+        /// Last byte served (inclusive).
+        end: u64,
+    },
 }
 
 /// Parse a `Range` header value (RFC 9110 §14.2) against a resource of

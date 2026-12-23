@@ -21,9 +21,13 @@ use serde::{Deserialize, Serialize};
 #[serde(default)]
 #[derive(Default)]
 pub struct AppConfig {
+    /// `[server]` — bind address, port, external URL and data directory.
     pub server: ServerConfig,
+    /// `[auth]` — proxy trust, auto-provisioning and the session secret.
     pub auth: AuthConfig,
+    /// `[ssh_rsync]` — the embedded rsync-over-SSH server.
     pub ssh_rsync: SshRsyncConfig,
+    /// `[retention]` — archive and trashbin purging windows.
     pub retention: RetentionConfig,
 }
 
@@ -31,9 +35,14 @@ pub struct AppConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ServerConfig {
+    /// Address the HTTP server binds to (default `0.0.0.0`).
     pub bind_address: String,
+    /// TCP port the HTTP server binds to (default 8080).
     pub port: u16,
+    /// Public base URL of this server, used to build absolute share links.
     pub external_url: String,
+    /// Root of all persistent state: the SQLite database, per-user file
+    /// trees and offboarding archives live underneath it.
     pub data_dir: PathBuf,
     /// Version string reported by `/status.php` and the OCS capabilities
     /// `core.server` block. The version feeds client feature gates (the
@@ -95,8 +104,11 @@ impl Default for AuthConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SshRsyncConfig {
+    /// Start the embedded SSH/rsync server at all (default false).
     pub enabled: bool,
+    /// Address the SSH server binds to.
     pub bind_address: String,
+    /// TCP port the SSH server binds to (Nextcloud convention: 2222).
     pub port: u16,
     /// Path to the persistent Ed25519 host key (auto-generated if missing).
     pub host_key_path: PathBuf,
@@ -140,6 +152,12 @@ impl AppConfig {
     /// otherwise `/config/config.toml` is used if it exists (missing file is
     /// not an error). `MYJCLOUD_*` environment variables (e.g.
     /// `MYJCLOUD_SERVER__PORT=9000`) always take final precedence.
+    ///
+    /// # Errors
+    ///
+    /// `Err` when an explicitly requested config file does not exist, or when
+    /// the merged TOML + environment values fail to deserialize into
+    /// `AppConfig` (bad types or unknown keys).
     pub fn load(config_path: Option<&PathBuf>) -> Result<AppConfig> {
         let mut figment = Figment::from(Serialized::defaults(AppConfig::default()));
 
@@ -175,6 +193,11 @@ impl AppConfig {
 
     /// Create required data directories if they do not exist:
     /// `<data_dir>`, `<data_dir>/db`, `<data_dir>/users`, `<data_dir>/archives`.
+    ///
+    /// # Errors
+    ///
+    /// `AppError::Io` when any directory (or a parent of one) cannot be
+    /// created — typically permissions or a regular file blocking the path.
     pub fn ensure_data_dirs(&self) -> Result<()> {
         for dir in [
             self.server.data_dir.clone(),
