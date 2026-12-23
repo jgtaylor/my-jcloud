@@ -38,12 +38,13 @@ Detail and rationale: `docs/history/PROJECT_STATUS.md` §§3–4.
   transferred ~14k/100k files before a reboot; resumes etag-based).
 - [ ] **V2** — Android Login Flow v2 without the spurious alert.
 - [ ] After V1/V2: `git push origin main`.
-- [ ] **Security review fixes** — `docs/reviews/Muse-Glimmer-SEC-ARCH-REVIEW.md`
-  (frozen, 2026-12-20) lists 7 critical/high findings (jail escapes on
-  `/files/download` and `resolve_within`/`resolve_dir`, unvalidated delete
-  name, default-on proxy-header trust, no username validation, rsync `sh -c`
-  without flag allowlist, stored XSS via inline serving) plus medium/low
-  items. **None verified fixed yet** — triage into `planning/` and fix there.
+- [x] **Security review fixes** — `docs/reviews/Muse-Glimmer-SEC-ARCH-REVIEW.md`
+  (frozen, 2026-12-20) listed 7 critical/high findings. **All fixed
+  2026-12-23** (uncommitted): shared normalise-first jail resolver wired into
+  download/delete/mkdir, username validation, `proxy_mode = false` default +
+  group-driven role sync, rsync argv exec with flag deny list + `--safe-links`
+  + quota pre-check + shell/pty rejection, CSP + `nosniff` for inline
+  HTML/SVG. Per-finding evidence: `docs/planning/SECURITY_TRIAGE.md`.
 - [x] **`jcloud-media` audit fixes** — all 12 findings from
   `docs/reviews/JCLOUD-MEDIA-AUDIT-2026-12-22.md` fixed and regression-
   tested (EXIF panics, LE rationals, Ogg channels/sample-rate, full MP4
@@ -64,12 +65,15 @@ Detail and rationale: `docs/history/PROJECT_STATUS.md` §§3–4.
 
 ## Verified state (latest)
 
-- **Tests:** 95/95 green on `main` — lib unit (22 in `jcloud-media`, incl.
-  the 2026-12-22 audit regression fixtures), `auth_flow`, `discovery`,
-  `ssh_rsync`, `web_ui`, `webdav` (breakdown: `docs/history/PROJECT_STATUS.md` §3).
+- **Tests:** 103/103 green on `main` + uncommitted security fixes — lib unit
+  (28 in `my-jcloud`, incl. the 8 `jail_tests` resolver regressions, and the
+  rsync flag-validation tests), `auth_flow`, `discovery`, `ssh_rsync`,
+  `web_ui`, `webdav`, plus 22 in `jcloud-media` (incl. the 2026-12-22 audit
+  regression fixtures). Breakdown: `docs/history/PROJECT_STATUS.md` §3.
 - **Clippy:** `--all-targets -D warnings` clean. `cargo fmt --check` clean
-  for `crates/`; two pre-existing unformatted files remain untouched
-  (`tests/webdav.rs`, `examples/hash_password.rs`).
+  for the whole tree (the pre-existing `src/`/`tests/` formatting drift was
+  formatted in the security-fix pass; older note about two untouched files is
+  superseded).
 - **Uncommitted local work:** Trixie→dev-pod stack (`deploy/dev/`, pod-based
   Caddy + Authelia + my-jcloud via podman-compose, `*.localhost`,
   `tls internal`) and the §2.6y media audit fixes — both verified live /
@@ -87,9 +91,9 @@ and tested, backed by a live 100k-file stress test and first-authenticated
 WebDAV verification. What stands between it and "MVP done" is the live
 desktop-client sync (V1) and the Android check (V2). Roughly 75–80% of the
 remaining surface is optional polish (D9–D15) or optional product features
-(D16–D25); none of it blocks official-client sync. **Exception:** the frozen
-security review's critical findings are new and should be triaged before
-pushing.
+(D16–D25); none of it blocks official-client sync. The frozen security
+review's 7 critical/high findings are **all fixed** (2026-12-23, uncommitted —
+see `docs/planning/SECURITY_TRIAGE.md`).
 
-Recommended path: security-review triage → V1/V2 → push → D9 → pick P3
+Recommended path: commit security fixes → V1/V2 → push → D9 → pick P3
 features by demand.

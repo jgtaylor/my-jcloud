@@ -77,7 +77,7 @@ For a production-style stack (Caddy + Authelia + Podman Compose), see
 
 | Key | Default | Purpose |
 | --- | --- | --- |
-| `proxy_mode` | `true` | Trust `Remote-User` headers from Caddy + Authelia |
+| `proxy_mode` | `false` | Trust `Remote-User` headers from Caddy + Authelia (set `true` explicitly when running behind the proxy; the shipped deploy configs do) |
 | `auto_create_users` | `true` | Provision a `users` row on first header login |
 | `default_quota_gb` | `25` | Quota applied to new users |
 | `admin_group` | `jcloud-admins` | `Remote-Groups` members who become admins |
@@ -96,6 +96,6 @@ Current state: [`docs/STATUS.md`](docs/STATUS.md).
 ## Development
 
 ```sh
-cargo check && cargo test      # 85 tests: unit + integration (web, dav, ssh, auth)
+cargo check && cargo test      # 103 tests: unit + integration (web, dav, ssh, auth)
 cargo run -- --config config.toml
 ```

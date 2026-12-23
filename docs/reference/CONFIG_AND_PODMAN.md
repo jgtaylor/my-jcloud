@@ -32,6 +32,9 @@ version = "30.0.0.1"
 # Trust Remote-User / Remote-Email / Remote-Groups from Caddy + Authelia.
 # Optional: when headers are absent (no Authelia), my-jcloud falls back to
 # its built-in login page (/login) with locally stored Argon2id passwords.
+# The built-in default is false (the headers are trivially spoofable, so
+# trusting them is only safe behind the reverse proxy) — a Caddy + Authelia
+# deployment must set this to true explicitly, as this file does.
 proxy_mode = true
 auto_create_users = true
 default_quota_gb = 25
@@ -117,7 +120,7 @@ A complete reverse-proxy deployment lives in `deploy/`:
 | `deploy/Caddyfile` | App domain: SSO-protected web UI (`forward_auth`), Nextcloud client endpoints bypass it; separate vhost for the Authelia portal. |
 | `deploy/authelia/config/configuration.yml` | Authelia server config (sessions, storage, ACL rules incl. the `jcloud-admins` gate on `/admin`). |
 | `deploy/authelia/config/users_database.yml` | Authelia users with Argon2id password hashes. |
-| `deploy/my-jcloud/config.toml` | Optional app config (matches built-in defaults). |
+| `deploy/my-jcloud/config.toml` | Optional app config (enables `proxy_mode`, which the built-in defaults leave off). |
 | `deploy/README.md` | Quickstart + traffic-flow explanation. |
 
 Quickstart:
