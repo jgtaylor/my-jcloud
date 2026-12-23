@@ -209,7 +209,15 @@ async fn run() -> anyhow::Result<()> {
             .service(web::resource("/files/tree").route(web::get().to(ui::files::tree_json)))
             .service(web::resource("/files/meta").route(web::get().to(ui::files::meta_json)))
             .service(
+                // triage #8: actix's `FormConfig` defaults to a 32 KiB body
+                // limit, which silently capped editor saves far below the
+                // 2 MiB the editor advertises. Raise it for this route to
+                // cover EDIT_MAX_BYTES at worst-case percent-encoding
+                // expansion (3×) plus envelope overhead.
                 web::resource("/files/edit")
+                    .app_data(
+                        web::FormConfig::default().limit(my_jcloud::web::files::EDIT_FORM_MAX_BODY),
+                    )
                     .route(web::get().to(ui::files::edit_form))
                     .route(web::post().to(ui::files::edit_save)),
             )

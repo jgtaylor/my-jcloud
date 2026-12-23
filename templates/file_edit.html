@@ -119,12 +119,21 @@
             })
                 .then(function (res) {
                     return res.json().catch(function () { return null; }).then(function (data) {
-                        return { ok: res.ok, data: data };
+                        return { ok: res.ok, status: res.status, data: data };
                     });
                 })
                 .then(function (out) {
                     if (!out.ok) {
-                        throw new Error((out.data && (out.data.message || out.data.error)) || ('HTTP ' + out.data));
+                        // actix rejects an oversize/unsupported form body
+                        // before the app's JSON error shape exists — give the
+                        // user the reason instead of a bare "HTTP 413".
+                        var msg = (out.data && (out.data.message || out.data.error)) || null;
+                        if (!msg && out.status === 413) {
+                            msg = 'too large to save in the editor (2 MiB limit) — download and edit it instead';
+                        } else if (!msg && out.status === 415) {
+                            msg = 'unsupported content type for editor save';
+                        }
+                        throw new Error(msg || ('HTTP ' + out.status));
                     }
                     original = contentEl.value;
                     if (statusEl) {

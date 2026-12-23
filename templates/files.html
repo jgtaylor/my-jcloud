@@ -1125,11 +1125,11 @@
                 function sendChunk(attempt) {
                     var isLast = chunkIdx === chunks.length - 1;
                     var fd = new FormData();
-                    fd.append('dir', dir);
+                    fd.append('dir', encodeURIComponent(dir));
                     // Empty-folder markers ride with the last chunk.
                     if (isLast) {
                         for (var d = 0; d < dirs.length; d++) {
-                            fd.append('dname', dirs[d].rel);
+                            fd.append('dname', encodeURIComponent(dirs[d].rel));
                         }
                     }
                     var chunkBytes = 0;

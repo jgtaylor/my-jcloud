@@ -153,7 +153,13 @@ async fn spawn_server(data_dir: PathBuf) -> TestServer {
             .service(web::resource("/files/tree").route(web::get().to(ui::files::tree_json)))
             .service(web::resource("/files/meta").route(web::get().to(ui::files::meta_json)))
             .service(
+                // Mirrors main.rs: actix's FormConfig defaults to 32 KiB,
+                // which capped editor saves below the 2 MiB the editor
+                // advertises (triage #8). Keep in sync with main.rs.
                 web::resource("/files/edit")
+                    .app_data(
+                        web::FormConfig::default().limit(my_jcloud::web::files::EDIT_FORM_MAX_BODY),
+                    )
                     .route(web::get().to(ui::files::edit_form))
                     .route(web::post().to(ui::files::edit_save)),
             )
@@ -724,6 +730,82 @@ async fn file_editor_roundtrip() {
     )
     .await;
     assert_eq!(status, 404, "save to missing file");
+
+    server._handle.abort();
+    std::fs::remove_dir_all(&data_dir).ok();
+}
+
+/// Editor saves above actix's 32 KiB `FormConfig` default: the errors audit
+/// (finding 1 / triage #8) found the editor advertised a 2 MiB limit while
+/// every urlencoded save above ~32 KiB failed with a bare 413 and no test
+/// covered it. A ~100 KiB save must succeed (200 + exact content) and an
+/// oversize (> 2 MiB) save must be rejected by the app (400), proving the
+/// load/save symmetry the audit asked for.
+#[actix_web::test]
+async fn editor_roundtrip_over_32k() {
+    let data_dir = temp_data_dir("editor-big");
+    let server = spawn_server(data_dir.clone()).await;
+    let h = headers("editorbig", "editorbig@example.com");
+    let mut json_h = h.clone();
+    json_h.push(("Accept".to_string(), "application/json".to_string()));
+
+    // ~112 KiB of text — above the old 32 KiB transport cap, below the
+    // 2 MiB editor limit.
+    let big: String = "lorem ipsum dolor sit amet, consectetur adipiscing elit.\n".repeat(2048);
+    assert!(big.len() > 32 * 1024 && big.len() < 2 * 1024 * 1024);
+
+    let (ctype, body) = multipart("", &[("file", Some("big.txt"), big.as_bytes().to_vec())]);
+    let upload_h: Vec<(String, String)> = vec![
+        ("Remote-User".to_string(), "editorbig".to_string()),
+        (
+            "Remote-Email".to_string(),
+            "editorbig@example.com".to_string(),
+        ),
+        ("Content-Type".to_string(), ctype),
+    ];
+    let (status, _) = http(server.addr, "POST", "/files/upload", &upload_h, &body).await;
+    assert_eq!(status, 200, "upload");
+
+    // Save different content of a comparable size through the editor form.
+    let replacement: String = "EDITED-LINE\n"
+        .repeat(big.len() / 12 + 1)
+        .chars()
+        .take(big.len())
+        .collect();
+    let (status, _) = http(
+        server.addr,
+        "POST",
+        "/files/edit",
+        &json_h,
+        &urlencoded_body(&[("file", "big.txt"), ("content", &replacement)]),
+    )
+    .await;
+    assert_eq!(status, 200, "save over the old 32 KiB cap");
+    assert_eq!(
+        std::fs::read_to_string(data_dir.join("users/editorbig/files/big.txt"))
+            .expect("saved file"),
+        replacement
+    );
+
+    // The editor page pre-fills an oversize file's *content* past 2 MiB:
+    // the save must be rejected by the app with 400 (load/save symmetry),
+    // not silently written.
+    let oversize: String = "x".repeat(2 * 1024 * 1024 + 16);
+    let (status, _) = http(
+        server.addr,
+        "POST",
+        "/files/edit",
+        &json_h,
+        &urlencoded_body(&[("file", "big.txt"), ("content", &oversize)]),
+    )
+    .await;
+    assert_eq!(status, 400, "oversize save rejected");
+    assert_eq!(
+        std::fs::read_to_string(data_dir.join("users/editorbig/files/big.txt"))
+            .expect("saved file"),
+        replacement,
+        "oversize save left the old content intact"
+    );
 
     server._handle.abort();
     std::fs::remove_dir_all(&data_dir).ok();

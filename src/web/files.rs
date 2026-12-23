@@ -102,12 +102,29 @@ pub(crate) fn auth_error(err: AppError, req: &HttpRequest) -> HttpResponse {
     }
 }
 
-fn resolve_dir(root: &Path, dir: &str) -> Result<PathBuf, AppError> {
-    let dir = storage::percent_decode(dir).trim_matches('/').to_string();
+/// Decode one request-supplied relative path exactly once.
+///
+/// Query and form parameters are already decoded by actix (it runs
+/// `form_urlencoded` on them), so handlers pass those through untouched;
+/// multipart `dir`/`dname` fields arrive raw and the UI sends them
+/// `encodeURIComponent`-encoded, so this is the single decode point for
+/// them. Either way a path component containing a literal `%XX` survives —
+/// the old layering decoded query/form values two-to-three times and the
+/// multipart `dir` zero times, so `notes%20final`-style names mis-resolved
+/// (errors-audit finding 2 / triage #9).
+fn decode_rel(raw: &str) -> String {
+    storage::percent_decode(raw).trim_matches('/').to_string()
+}
+
+/// Jail-resolve an already-decoded relative path. `rel` arrives decoded by
+/// its transport boundary (actix for query/form params via the handlers'
+/// untouched values, `decode_rel` for multipart fields) — this function
+/// only resolves, never decodes, so decoding happens exactly once.
+fn resolve_dir(root: &Path, rel: &str) -> Result<PathBuf, AppError> {
     // The shared normalise-first resolver (webdav::storage) rejects `..`
     // lexically and canonicalises the nearest existing ancestor, so paths
     // that do not exist yet cannot escape the jail (SEC-ARCH review #2).
-    storage::resolve_within(root, &dir)
+    storage::resolve_within(root, rel.trim_matches('/'))
 }
 
 /// Sanitize a client-supplied relative path into safe `/`-separated
@@ -131,13 +148,15 @@ pub async fn list(
 ) -> HttpResponse {
     let dir = dir.dir.clone();
     match web_context(&req, pool.get_ref(), &config).await {
-        Ok((user, root)) => match resolve_dir(&root, &dir) {
-            Ok(_dir_path) => {
-                let rel = storage::percent_decode(&dir).trim_matches('/').to_string();
-                render_files(&user, &rel)
+        Ok((user, root)) => {
+            // actix already decoded `dir` (form_urlencoded); pass it through
+            // untouched — one decode per transport boundary (triage #9).
+            let rel = dir.trim_matches('/').to_string();
+            match resolve_dir(&root, &rel) {
+                Ok(_dir_path) => render_files(&user, &rel),
+                Err(err) => err.error_response(),
             }
-            Err(err) => err.error_response(),
-        },
+        }
         Err(err) => ui_auth_error(err, &req),
     }
 }
@@ -149,9 +168,7 @@ pub async fn download(
     config: web::Data<AppConfig>,
     file: web::Query<FileQuery>,
 ) -> HttpResponse {
-    let rel = storage::percent_decode(&file.file)
-        .trim_matches('/')
-        .to_string();
+    let rel = file.file.trim_matches('/').to_string();
     match web_context(&req, pool.get_ref(), &config).await {
         Ok((_user, root)) => {
             // Through the shared jail resolver (SEC-ARCH review #1): without
@@ -533,9 +550,7 @@ pub async fn create_share(
 ) -> HttpResponse {
     match web_context(&req, pool.get_ref(), &config).await {
         Ok((user, _root)) => {
-            let rel = storage::percent_decode(&form.file)
-                .trim_matches('/')
-                .to_string();
+            let rel = form.file.trim_matches('/').to_string();
             let result: Result<String, AppError> = async {
                 let file_id: Option<i64> = sqlx::query_scalar(
                     "SELECT file_id FROM files_metadata WHERE user_id = ? AND rel_path = ?",
@@ -769,7 +784,11 @@ pub async fn upload(
                     }
                     match disposition_name.as_deref() {
                         Some("dir") => {
-                            dir = String::from_utf8_lossy(&buf).trim_matches('/').to_string();
+                            // The UI sends `dir`/`dname` percent-encoded (the
+                            // query/form paths already arrive actix-decoded);
+                            // decode exactly once here — the single decode
+                            // point for multipart fields (triage #9).
+                            dir = decode_rel(&String::from_utf8_lossy(&buf));
                             target_dir = Some(resolve_dir(&root, &dir)?);
                         }
                         Some("mtime") => {
@@ -779,7 +798,8 @@ pub async fn upload(
                             let target_dir = target_dir.as_ref().ok_or_else(|| {
                                 AppError::BadRequest("'dir' field missing".to_string())
                             })?;
-                            let rel = sanitize_rel_path(&String::from_utf8_lossy(&buf));
+                            let rel =
+                                sanitize_rel_path(&decode_rel(&String::from_utf8_lossy(&buf)));
                             if rel.is_empty() {
                                 continue;
                             }
@@ -937,10 +957,13 @@ pub async fn upload(
         // changes the digest, so nothing short-circuited. One bottom-up pass
         // per touched directory afterwards converges to the same ETags.
         let mut touched: Vec<String> = Vec::new();
-        for name in &saved {
-            let abs = root.join(&dir).join(name);
-            crate::webdav::storage::sync_entry_row(pool.get_ref(), &user.id, &root, &abs).await?;
-            track_touched_parent(&mut touched, &root, &abs);
+        for path in &saved_paths {
+            // Index the committed path, not a re-join of `dir` onto root: the
+            // re-join used the raw multipart value, so a name containing `%`
+            // indexed a path that was never committed (503 after the bytes
+            // were written — triage #9).
+            crate::webdav::storage::sync_entry_row(pool.get_ref(), &user.id, &root, path).await?;
+            track_touched_parent(&mut touched, &root, path);
         }
         // Index empty folders (their etag is the digest of no children).
         for dir_path in &dnames {
@@ -1002,7 +1025,20 @@ pub async fn upload(
 // ---------------------------------------------------------------------------
 
 /// Largest text file the in-browser editor accepts (2 MiB).
-const EDIT_MAX_BYTES: i64 = 2 * 1024 * 1024;
+pub const EDIT_MAX_BYTES: i64 = 2 * 1024 * 1024;
+
+/// Maximum *urlencoded* body size `POST /files/edit` will accept.
+///
+/// The editor posts `file=<rel>&content=<text>` with
+/// `encodeURIComponent`, whose worst-case expansion is 3× (every byte →
+/// `%XX`), so this must cover `EDIT_MAX_BYTES` at full expansion plus
+/// envelope overhead. actix-web's `FormConfig` defaults to 32 KiB
+/// (`actix-web-4.23.0/src/types/form.rs`), which silently capped saves far
+/// below the advertised editor limit (errors-audit finding 1 / triage #8):
+/// any text file between ~32 KiB and 2 MiB opened, rendered, and then
+/// failed on save with a bare 413. Set per-route in `main.rs` via
+/// `web::FormConfig::default().limit(EDIT_FORM_MAX_BODY)`.
+pub const EDIT_FORM_MAX_BODY: usize = 3 * 2 * 1024 * 1024 + 64 * 1024;
 
 /// Last-modified time of a path as Unix epoch seconds (0 when unknown).
 fn mtime_epoch(meta: &std::fs::Metadata) -> i64 {
@@ -1041,7 +1077,7 @@ pub async fn tree_json(
     let dir = dir.dir.clone();
     let result: Result<Vec<TreeEntryJson>, AppError> = async {
         let (user, root) = web_context(&req, pool.get_ref(), &config).await?;
-        let rel = storage::percent_decode(&dir).trim_matches('/').to_string();
+        let rel = dir.trim_matches('/').to_string();
         let dir_path = resolve_dir(&root, &rel)?;
         if !dir_path.is_dir() {
             return Err(AppError::NotFound(format!("'{rel}' is not a directory")));
@@ -1330,9 +1366,7 @@ pub async fn thumb(
     file: web::Query<ThumbQuery>,
 ) -> HttpResponse {
     let width = (file.w.unwrap_or(THUMB_DEFAULT) as u32).clamp(THUMB_MIN, THUMB_MAX);
-    let rel = storage::percent_decode(&file.file)
-        .trim_matches('/')
-        .to_string();
+    let rel = file.file.trim_matches('/').to_string();
 
     let result: Result<ThumbServed, AppError> = async {
         let (user, root) = web_context(&req, pool.get_ref(), &config).await?;
@@ -1545,7 +1579,7 @@ pub async fn meta_json(
     let file = file.file.clone();
     let result: Result<MetaJson, AppError> = async {
         let (user, root) = web_context(&req, pool.get_ref(), &config).await?;
-        let rel = storage::percent_decode(&file).trim_matches('/').to_string();
+        let rel = file.trim_matches('/').to_string();
         if rel.is_empty() {
             return Err(AppError::BadRequest("'file' is required".to_string()));
         }
@@ -1778,9 +1812,7 @@ pub async fn details_fragment(
 ) -> HttpResponse {
     let result: Result<DetailsTemplate, AppError> = async {
         let (_user, root) = web_context(&req, pool.get_ref(), &config).await?;
-        let rel = storage::percent_decode(&file.file)
-            .trim_matches('/')
-            .to_string();
+        let rel = file.file.trim_matches('/').to_string();
         if rel.is_empty() {
             return Err(AppError::BadRequest("'file' is required".to_string()));
         }
@@ -2038,7 +2070,7 @@ pub async fn edit_form(
     let file = file.file.clone();
     match web_context(&req, pool.get_ref(), &config).await {
         Ok((user, root)) => {
-            let rel = storage::percent_decode(&file).trim_matches('/').to_string();
+            let rel = file.trim_matches('/').to_string();
             let download_href = crate::web::url_encode_path(&rel);
             // Media files (images / video / audio) get an HTML5 preview
             // player instead of the text editor.
@@ -2103,9 +2135,7 @@ pub async fn edit_save(
 ) -> HttpResponse {
     match web_context(&req, pool.get_ref(), &config).await {
         Ok((user, root)) => {
-            let rel = storage::percent_decode(&form.file)
-                .trim_matches('/')
-                .to_string();
+            let rel = form.file.trim_matches('/').to_string();
             let result: Result<i64, AppError> = async {
                 let abs = resolve_dir(&root, &rel)?;
                 let meta = std::fs::metadata(&abs).map_err(|_| AppError::NotFound(rel.clone()))?;
@@ -2116,6 +2146,17 @@ pub async fn edit_save(
                 }
                 let old_size = meta.len() as i64;
                 let new_size = form.content.len() as i64;
+                // Load/save symmetry (triage #8): the editor advertises
+                // EDIT_MAX_BYTES, so reject oversize saves here too — the
+                // transport limit (EDIT_FORM_MAX_BODY) only bounds the
+                // *encoded* body, and a heavily-escaped payload could slip
+                // decoded content past it.
+                if new_size > EDIT_MAX_BYTES {
+                    return Err(AppError::BadRequest(format!(
+                        "file is too large to edit ({}; download it instead)",
+                        size_display(new_size)
+                    )));
+                }
                 // Same quota rule as uploads/DAV PUT: the rewritten file's
                 // size delta counts against the quota, enforced before the
                 // write so a rejected save leaves the old content intact.
