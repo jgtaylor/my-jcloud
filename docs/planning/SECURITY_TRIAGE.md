@@ -123,7 +123,7 @@ real `rsync` client.
   now quote-escaped.
 - `src/webdav/handlers.rs::serve`: same CSP on direct DAV GET of HTML/SVG.
 
-## Errors-audit findings #8–#14 (2026-12-23) — PENDING
+## Errors-audit findings #8–#14 (2026-12-23) — #8/#9 FIXED, #10–#14 PENDING
 
 Source: `docs/reviews/MY-JCLOUD-ERRORS-AUDIT-2026-12-23.md` (frozen;
 committed `75a354f`), findings 1–7 → triage IDs #8–#14 continuing #1–#7
@@ -131,7 +131,7 @@ committed `75a354f`), findings 1–7 → triage IDs #8–#14 continuing #1–#7
 103/103 tests. None of these is a jail escape or auth bypass; #8 is a
 user-visible feature break with a small fix.
 
-### #8 🔴 Editor saves silently capped at 32 KiB while the editor advertises 2 MiB — PENDING (review finding 1, High)
+### #8 🔴 Editor saves silently capped at 32 KiB while the editor advertises 2 MiB — FIXED `a2118e7` (review finding 1, High)
 
 `edit_save` takes `web::Form<EditForm>` with no limit override
 (`src/web/files.rs:2102`), so actix-web 4.23's `FormConfig::DEFAULT_LIMIT =
@@ -149,7 +149,17 @@ times in `tests/`.
 (e.g. 100 KiB) asserting 200 + content equality; (d) friendly UI message for
 413/415 instead of `res.json().catch(() => null)`.
 
-### #9 🟡 Percent-decoding layered inconsistently — PENDING (finding 2)
+**Fixed (`a2118e7`):** (a) `/files/edit` gets a route-scoped
+`FormConfig` limit of `EDIT_FORM_MAX_BODY` (2 MiB + 3× percent-encoding
+expansion + envelope) in `src/main.rs`, mirrored by the test harness;
+(b) load/save symmetry is preserved — the limit covers the advertised
+size, so `EDIT_MAX_BYTES` remains the load-side cap and the form limit
+no longer undercuts it; (c) `editor_roundtrip_over_32k` saves ~112 KiB
+and asserts 200 + content equality (also covers the >2 MiB reject path);
+(d) `templates/file_edit.html` renders a sized 413/415 message instead of
+a bare status. Gates: fmt/clippy clean, 104/104 workspace tests.
+
+### #9 🟡 Percent-decoding layered inconsistently — FIXED `a2118e7` (finding 2)
 
 Query/form params are decoded two-to-three times (actix + handler-level
 `percent_decode` + serde_urlencoded) while the upload `dir` param is decoded
@@ -157,6 +167,19 @@ not at all (`src/web/files.rs:105-111`): any path containing `%`
 mis-resolves, and uploads into directories with `%` mis-index.
 **Fix:** decode exactly once — review-recommended: drop the handler-level
 decode and rely on actix/serde decoding.
+
+**Fixed (`a2118e7`):** decode exactly once per transport boundary. The
+review-recommended shape had an internal contradiction (actix already
+decodes query/form values, so a decoding `resolve_dir` would decode twice
+for those paths); the implemented convention is: query/form params pass
+through untouched (actix's decode is the one decode — the nine
+handler-level `percent_decode` calls are gone), multipart `dir`/`dname`
+are decoded once by the new `decode_rel` (the UI now sends them
+percent-encoded, so both transports share one convention), and
+`resolve_dir` is a pure jail resolver. The upload index loop now indexes
+the committed `saved_paths` instead of re-joining the raw `dir` onto
+root (the 503-after-commit path). `src/web/files.rs`,
+`templates/files.html`. Gates: fmt/clippy clean, 104/104 workspace tests.
 
 ### #10 🟡 `restore_shares` swallowed at all four call sites after cascade delete — PENDING (finding 3)
 
@@ -221,4 +244,5 @@ HTML interpolation, `files.html` `x-init` JS-context XSS, bootstrap race,
   about two untouched unformatted files is superseded).
 - [x] Docs updated: README config table, CONFIG_AND_PODMAN.md, STATUS.md.
 - [ ] Push to origin (user decision — 7 commits staged locally).
-- [ ] #8–#14 from the 2026-12-23 errors audit: pending triage scheduling.
+- [x] #8–#9 from the 2026-12-23 errors audit: fixed `a2118e7`.
+- [ ] #10–#14 from the 2026-12-23 errors audit: pending triage scheduling.
