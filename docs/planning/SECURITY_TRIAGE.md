@@ -4,16 +4,18 @@
 > **Authoritative for:** current fix status of each review finding, verified
 > against the code (not against the review's own claims).
 
-Date: 2026-12-23 · Tree: `ca46b12` + security fixes (uncommitted) ·
-Tests: 103/103 green · clippy `-D warnings` clean · `cargo fmt --check` clean.
+Date: 2026-12-23 · Tree: `75a354f` — security fixes committed `c255f5a`,
+recorded in `2bc8228` · Tests: 103/103 green · clippy `-D warnings` clean ·
+`cargo fmt --check` clean.
 
 ## Verdict
 
-**All seven Critical/High findings are FIXED** (2026-12-23). Post-review
-commits (`ca46b12` media rework, `415c507` trixie base, D24 rsync path-rewrite
-`1e8491b`, Caddyfile `Remote-*` stripping) improved usability and added one
-defence-in-depth strip, but had fixed none of the findings; the fixes below
-close each exploit path and are covered by regression tests.
+**All seven Critical/High findings are FIXED** (2026-12-23, committed
+`c255f5a`). Post-review commits (`ca46b12` media rework, `415c507` trixie
+base, D24 rsync path-rewrite `1e8491b`, Caddyfile `Remote-*` stripping)
+improved usability and added one defence-in-depth strip, but had fixed none
+of the findings; the fixes below close each exploit path and are covered by
+regression tests.
 
 Partial mitigations already in place before this round (credited, not counted
 as fixes): Caddyfile strips `Remote-*` on the Nextcloud-client paths;
@@ -121,6 +123,81 @@ real `rsync` client.
   now quote-escaped.
 - `src/webdav/handlers.rs::serve`: same CSP on direct DAV GET of HTML/SVG.
 
+## Errors-audit findings #8–#14 (2026-12-23) — PENDING
+
+Source: `docs/reviews/MY-JCLOUD-ERRORS-AUDIT-2026-12-23.md` (frozen;
+committed `75a354f`), findings 1–7 → triage IDs #8–#14 continuing #1–#7
+(existing IDs unchanged). Baseline at audit time: check/clippy clean,
+103/103 tests. None of these is a jail escape or auth bypass; #8 is a
+user-visible feature break with a small fix.
+
+### #8 🔴 Editor saves silently capped at 32 KiB while the editor advertises 2 MiB — PENDING (review finding 1, High)
+
+`edit_save` takes `web::Form<EditForm>` with no limit override
+(`src/web/files.rs:2102`), so actix-web 4.23's `FormConfig::DEFAULT_LIMIT =
+32_768` applies: any urlencoded text file above ~32 KiB fails extraction
+with a bare 413 (actix's body, not the app's `{error,message}` JSON) that
+the editor renders as "Save failed" with no size hint — while
+`EDIT_MAX_BYTES` (2 MiB, `files.rs:1005`) is only enforced when *loading*
+the editor, and `edit_save` never re-checks it (quota check only). No test
+covers the gap: `file_editor_roundtrip` saves ~49 bytes; `413` appears zero
+times in `tests/`.
+
+**Fix (per review):** (a) route-scoped (or global) `FormConfig` limit ≥
+`EDIT_MAX_BYTES` + envelope overhead; (b) explicit `EDIT_MAX_BYTES` check in
+`edit_save` so load and save agree; (c) round-trip test saving >32 KiB
+(e.g. 100 KiB) asserting 200 + content equality; (d) friendly UI message for
+413/415 instead of `res.json().catch(() => null)`.
+
+### #9 🟡 Percent-decoding layered inconsistently — PENDING (finding 2)
+
+Query/form params are decoded two-to-three times (actix + handler-level
+`percent_decode` + serde_urlencoded) while the upload `dir` param is decoded
+not at all (`src/web/files.rs:105-111`): any path containing `%`
+mis-resolves, and uploads into directories with `%` mis-index.
+**Fix:** decode exactly once — review-recommended: drop the handler-level
+decode and rely on actix/serde decoding.
+
+### #10 🟡 `restore_shares` swallowed at all four call sites after cascade delete — PENDING (finding 3)
+
+The share row is already cascade-deleted by the time `restore_shares` runs
+(`src/web/files.rs:429-431` and three more sites), so a failure is dropped
+and the handler reports success for a share that did not come back.
+**Fix:** propagate the error (all four handlers already return `Result`), or
+make share restore part of the same mutation.
+
+### #11 🟡 Trashbin purge frees quota for entries whose fs deletion failed — PENDING (finding 4)
+
+`src/webdav/trashbin.rs:130-157`: the quota delta is released for rows even
+when the blocking filesystem delete failed, so quota drifts downward
+(silently under-counting used bytes).
+**Fix:** collect `(path, Result)` inside the blocking task; delete rows (and
+free quota) only for successful removals — retry or surface the rest.
+
+### #12 🟡 Admin write paths report success for changes that may not have landed — PENDING (finding 5)
+
+`src/web/admin.rs:238, 284-306`: admin writes (offboard et al.) can report
+success after a partial persistence failure.
+**Fix:** propagate both offboard writes — the match arm already returns a
+`Result`; no new plumbing needed.
+
+### #13 🟡 Filesystem errors collapsed to 404 at most sites while delete inverts it — PENDING (finding 6)
+
+`src/webdav/handlers.rs:30-35` plus seven more sites map io errors to 404
+(a permission error reads as "not found"); the delete handler maps them the
+other way, so behaviour is inconsistent across the DAV surface.
+**Fix:** promote `fs_error` to a shared helper (pub in `webdav::storage` or
+`error.rs`) and classify consistently — 404 for not-found, 500 (or 403)
+otherwise.
+
+### #14 🟡 ssh_rsync pump tasks swallow channel-write failures; vanishing client can orphan a blocked child — PENDING (finding 7)
+
+`src/ssh_rsync/mod.rs:388-405`: channel-write errors are dropped and `expect`
+calls can panic a task; a client that disappears mid-transfer can leave the
+rsync child blocked on a dead channel forever (process leak until exit).
+**Fix:** on write error, kill the child and break out of the pump; replace
+the `expect`s with logged errors.
+
 ## Medium / Low (not re-verified; triage when scheduling)
 
 Chunked-upload quota bypass, symlink-loop walks (`sync_subtree`/`etag_of`/
@@ -136,10 +213,12 @@ HTML interpolation, `files.html` `x-init` JS-context XSS, bootstrap race,
 
 ## Review checklist
 
-- [x] All 7 Critical/High fixed with regression tests (103/103 green).
+- [x] All 7 Critical/High fixed with regression tests (103/103 green) —
+  committed `c255f5a`, recorded `2bc8228`.
 - [x] `cargo clippy --all-targets -- -D warnings` clean.
 - [x] `cargo fmt --check` clean (whole tree — the pre-existing drift in
   `src/`/`tests/` was formatted in the same pass; the older STATUS.md note
   about two untouched unformatted files is superseded).
 - [x] Docs updated: README config table, CONFIG_AND_PODMAN.md, STATUS.md.
-- [ ] Commit + push (user decision).
+- [ ] Push to origin (user decision — 7 commits staged locally).
+- [ ] #8–#14 from the 2026-12-23 errors audit: pending triage scheduling.
