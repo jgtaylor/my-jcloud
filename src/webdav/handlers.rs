@@ -165,7 +165,16 @@ pub async fn uploads_id(
     path: web::Path<(String, String)>,
 ) -> HttpResponse {
     let (username, upload_id) = path.into_inner();
-    dispatch(req, payload, pool, config, username, upload_id, DavTree::Staging).await
+    dispatch(
+        req,
+        payload,
+        pool,
+        config,
+        username,
+        upload_id,
+        DavTree::Staging,
+    )
+    .await
 }
 
 /// `/remote.php/dav/uploads/{username}/{upload_id}/{path:.*}`
@@ -291,16 +300,10 @@ async fn run(
         }
         "GET" => serve(&headers, &abs, false).await,
         "HEAD" => serve(&headers, &abs, true).await,
-        "PUT" => {
-            put(payload, &headers, pool, &user, &root, &abs, tree).await
-        }
+        "PUT" => put(payload, &headers, pool, &user, &root, &abs, tree).await,
         "MKCOL" => mkcol(pool, &user, &root, &abs, tree).await,
-        "DELETE" => {
-            delete(pool, config, &user, tree, &root, &abs, &rel).await
-        }
-        "MOVE" => {
-            move_resource(req, pool, config, &user, &abs, &rel, tree).await
-        }
+        "DELETE" => delete(pool, config, &user, tree, &root, &abs, &rel).await,
+        "MOVE" => move_resource(req, pool, config, &user, &abs, &rel, tree).await,
         "COPY" => copy_resource(req, pool, config, &user, &abs, &rel).await,
         "OPTIONS" => Ok(options()),
         _ => Err(AppError::NotFound(format!(
@@ -325,8 +328,7 @@ pub(crate) async fn serve(
     abs: &Path,
     head_only: bool,
 ) -> Result<HttpResponse, AppError> {
-    let meta = std::fs::metadata(abs)
-        .map_err(|_| AppError::NotFound(abs.display().to_string()))?;
+    let meta = std::fs::metadata(abs).map_err(|_| AppError::NotFound(abs.display().to_string()))?;
     if meta.is_dir() {
         // HEAD on a collection answers 200 with no body — the Nextcloud
         // desktop client's connection check HEADs the user root and reads
@@ -350,22 +352,28 @@ pub(crate) async fn serve(
     // Conditional GET/HEAD: an `If-None-Match` that matches the current ETag
     // answers 304 Not Modified with no body.
     if let Some(inm) = headers.get("If-None-Match").and_then(|v| v.to_str().ok())
-        && etag_list_matches(inm, &etag) {
-            let mut response = HttpResponse::NotModified();
-            response.insert_header(("ETag", etag));
-            return Ok(response.finish());
-        }
+        && etag_list_matches(inm, &etag)
+    {
+        let mut response = HttpResponse::NotModified();
+        response.insert_header(("ETag", etag));
+        return Ok(response.finish());
+    }
 
     let content_type = storage::mime_for(abs);
     let last_modified = storage::http_date(&meta);
     let total = meta.len();
     let mut response = HttpResponse::Ok();
     response
-        .content_type(content_type)
+        .content_type(content_type.clone())
         .insert_header(("ETag", etag))
         .insert_header(("Last-Modified", last_modified))
         .insert_header(("Accept-Ranges", "bytes"))
         .insert_header(("Content-Length", total));
+    if storage::inline_xss_risk(&content_type) {
+        // Direct GET of an uploaded HTML/SVG executes it in the app origin;
+        // a script-less CSP neutralises the stored XSS (SEC-ARCH review #7).
+        response.insert_header(("Content-Security-Policy", storage::INLINE_XSS_CSP));
+    }
     if head_only {
         return Ok(response.finish());
     }
@@ -374,33 +382,31 @@ pub(crate) async fn serve(
     // restarting from scratch (rclone and similar tools rely on this).
     // Only single ranges are served; unsatisfiable ranges answer 416.
     if let Some(range_value) = headers.get("Range").and_then(|v| v.to_str().ok())
-        && let Some(plan) = storage::parse_range(range_value, total) {
-            match plan {
-                storage::RangePlan::Unsatisfiable => {
-                    let mut resp = response;
-                    resp.insert_header(("Content-Range", format!("bytes */{total}")));
-                    resp.insert_header(("Content-Length", 0));
-                    return Ok(resp
-                        .status(actix_web::http::StatusCode::RANGE_NOT_SATISFIABLE)
-                        .finish());
-                }
-                storage::RangePlan::Single { start, end } => {
-                    let len = end - start + 1;
-                    let mut resp = response;
-                    resp.insert_header((
-                        "Content-Range",
-                        format!("bytes {start}-{end}/{total}"),
-                    ));
-                    resp.insert_header(("Content-Length", len));
-                    let mut file = tokio::fs::File::open(abs).await?;
-                    use tokio::io::{AsyncReadExt, AsyncSeekExt};
-                    file.seek(std::io::SeekFrom::Start(start)).await?;
-                    return Ok(resp
-                        .status(actix_web::http::StatusCode::PARTIAL_CONTENT)
-                        .streaming(tokio_util::io::ReaderStream::new(file.take(len))));
-                }
+        && let Some(plan) = storage::parse_range(range_value, total)
+    {
+        match plan {
+            storage::RangePlan::Unsatisfiable => {
+                let mut resp = response;
+                resp.insert_header(("Content-Range", format!("bytes */{total}")));
+                resp.insert_header(("Content-Length", 0));
+                return Ok(resp
+                    .status(actix_web::http::StatusCode::RANGE_NOT_SATISFIABLE)
+                    .finish());
+            }
+            storage::RangePlan::Single { start, end } => {
+                let len = end - start + 1;
+                let mut resp = response;
+                resp.insert_header(("Content-Range", format!("bytes {start}-{end}/{total}")));
+                resp.insert_header(("Content-Length", len));
+                let mut file = tokio::fs::File::open(abs).await?;
+                use tokio::io::{AsyncReadExt, AsyncSeekExt};
+                file.seek(std::io::SeekFrom::Start(start)).await?;
+                return Ok(resp
+                    .status(actix_web::http::StatusCode::PARTIAL_CONTENT)
+                    .streaming(tokio_util::io::ReaderStream::new(file.take(len))));
             }
         }
+    }
 
     // Stream the file from disk; ReaderStream yields `Result<Bytes, io::Error>`.
     let file = tokio::fs::File::open(abs).await?;
@@ -439,10 +445,7 @@ pub(crate) fn etag_list_matches(requested: &str, current: &str) -> bool {
 /// stateless entity-tag-list form only (`(etag, etag)`); state-carrying
 /// forms (`[ID, tag]`) are ignored — the desktop client uses plain
 /// `If-Match` on non-NEW PUTs, and full state tracking is out of scope.
-fn check_precondition(
-    headers: &HeaderMap,
-    current_etag: &str,
-) -> Result<bool, AppError> {
+fn check_precondition(headers: &HeaderMap, current_etag: &str) -> Result<bool, AppError> {
     // An `If` header takes precedence over `If-Match` (RFC 9110 §9.4).
     if let Some(if_header) = headers.get("If").and_then(|v| v.to_str().ok()) {
         let trimmed = if_header.trim();
@@ -453,9 +456,7 @@ fn check_precondition(
         let inner = trimmed
             .strip_prefix('(')
             .and_then(|s| s.strip_suffix(')'))
-            .ok_or_else(|| {
-                AppError::BadRequest(format!("malformed If header: {if_header}"))
-            })?;
+            .ok_or_else(|| AppError::BadRequest(format!("malformed If header: {if_header}")))?;
         return Ok(etag_list_matches(inner, current_etag));
     }
     if let Some(if_match) = headers.get("If-Match").and_then(|v| v.to_str().ok()) {
@@ -484,11 +485,12 @@ async fn current_etag(
     if rel.is_empty() {
         return Ok(Some(storage::etag_of(abs).await?));
     }
-    let row: Option<String> = sqlx::query_scalar("SELECT etag FROM files_metadata WHERE user_id = ? AND rel_path = ?")
-        .bind(&user.id)
-        .bind(&rel)
-        .fetch_optional(pool)
-        .await?;
+    let row: Option<String> =
+        sqlx::query_scalar("SELECT etag FROM files_metadata WHERE user_id = ? AND rel_path = ?")
+            .bind(&user.id)
+            .bind(&rel)
+            .fetch_optional(pool)
+            .await?;
     Ok(Some(match row {
         Some(etag) => etag,
         None => storage::etag_of(abs).await?,
@@ -525,17 +527,18 @@ fn parse_oc_mtime(headers: &HeaderMap) -> Result<Option<SystemTime>, AppError> {
     let Some(raw) = headers.get("X-OC-Mtime").and_then(|v| v.to_str().ok()) else {
         return Ok(None);
     };
-    let secs: i64 = raw.trim().parse().map_err(|_| {
-        AppError::BadRequest(format!("invalid X-OC-Mtime value: {raw}"))
-    })?;
+    let secs: i64 = raw
+        .trim()
+        .parse()
+        .map_err(|_| AppError::BadRequest(format!("invalid X-OC-Mtime value: {raw}")))?;
     let st = if secs >= 0 {
         SystemTime::UNIX_EPOCH.checked_add(std::time::Duration::from_secs(secs as u64))
     } else {
         SystemTime::UNIX_EPOCH.checked_sub(std::time::Duration::from_secs((-secs) as u64))
     };
-    Ok(Some(
-        st.ok_or_else(|| AppError::BadRequest("X-OC-Mtime out of range".into()))?,
-    ))
+    Ok(Some(st.ok_or_else(|| {
+        AppError::BadRequest("X-OC-Mtime out of range".into())
+    })?))
 }
 
 /// Build one `<d:response>` propstat block for an entry. `prefix` is the
@@ -790,13 +793,14 @@ async fn put(
     // Nextcloud answers 507 Insufficient Storage for this (QuotaPlugin).
     if user.quota_bytes >= 0
         && let Some(raw) = headers.get("OC-Total-Length").and_then(|v| v.to_str().ok())
-            && let Ok(total) = raw.trim().parse::<i64>()
-                && user.used_bytes + total > user.quota_bytes {
-                    return Err(AppError::InsufficientStorage(format!(
-                        "upload of {total} bytes exceeds quota (limit {} bytes)",
-                        user.quota_bytes
-                    )));
-                }
+        && let Ok(total) = raw.trim().parse::<i64>()
+        && user.used_bytes + total > user.quota_bytes
+    {
+        return Err(AppError::InsufficientStorage(format!(
+            "upload of {total} bytes exceeds quota (limit {} bytes)",
+            user.quota_bytes
+        )));
+    }
 
     let parent = abs
         .parent()
@@ -818,8 +822,7 @@ async fn put(
     let mut file = tokio::fs::File::create(abs).await?;
     let mut written: i64 = 0;
     while let Some(chunk) = payload.next().await {
-        let chunk =
-            chunk.map_err(|e| AppError::Internal(format!("request body error: {e}")))?;
+        let chunk = chunk.map_err(|e| AppError::Internal(format!("request body error: {e}")))?;
         written += chunk.len() as i64;
         if user.quota_bytes >= 0 && user.used_bytes - old_size + written > user.quota_bytes {
             drop(file);
@@ -914,10 +917,11 @@ async fn delete(
     rel: &str,
 ) -> Result<HttpResponse, AppError> {
     if rel.is_empty() {
-        return Err(AppError::Forbidden("cannot delete the files root".to_string()));
+        return Err(AppError::Forbidden(
+            "cannot delete the files root".to_string(),
+        ));
     }
-    let meta = std::fs::metadata(abs)
-        .map_err(|_| AppError::NotFound(abs.display().to_string()))?;
+    let meta = std::fs::metadata(abs).map_err(|_| AppError::NotFound(abs.display().to_string()))?;
 
     // Files-tree deletes go to the trashbin (D1, Nextcloud semantics): the
     // entry is relocated under <trashbin>/<id>, indexed out, and its bytes
@@ -993,7 +997,9 @@ async fn move_resource(
     tree: DavTree,
 ) -> Result<HttpResponse, AppError> {
     if rel.is_empty() {
-        return Err(AppError::Forbidden("cannot move the files root".to_string()));
+        return Err(AppError::Forbidden(
+            "cannot move the files root".to_string(),
+        ));
     }
     let (target_user, dest_rel) = parse_destination(&req, &user.username)?;
     if target_user != user.username {
@@ -1008,15 +1014,12 @@ async fn move_resource(
     // exists on disk (real Nextcloud synthesizes it too, see UploadFolder).
     // Treat it — and a MOVE of the staging directory itself — as the
     // assembly trigger.
-    let virtual_file_node = tree == DavTree::Staging
-        && abs.file_name().and_then(|n| n.to_str()) == Some(".file");
+    let virtual_file_node =
+        tree == DavTree::Staging && abs.file_name().and_then(|n| n.to_str()) == Some(".file");
     let meta = if virtual_file_node {
         None
     } else {
-        Some(
-            std::fs::metadata(abs)
-                .map_err(|_| AppError::NotFound(abs.display().to_string()))?,
-        )
+        Some(std::fs::metadata(abs).map_err(|_| AppError::NotFound(abs.display().to_string()))?)
     };
     let is_dir = meta.map(|m| m.is_dir()).unwrap_or(false);
 
@@ -1028,12 +1031,13 @@ async fn move_resource(
     // Precondition (D2): honor `If-Match`/`If` on the source so a stale
     // client move does not clobber a concurrently-changed file (412).
     if let Some(current) = current_etag(pool, user, &files_root, abs).await?
-        && !check_precondition(req.headers(), &current)? {
-            return Err(AppError::PreconditionFailed(format!(
-                "If-Match/If precondition failed for {}",
-                abs.display()
-            )));
-        }
+        && !check_precondition(req.headers(), &current)?
+    {
+        return Err(AppError::PreconditionFailed(format!(
+            "If-Match/If precondition failed for {}",
+            abs.display()
+        )));
+    }
 
     let dest_abs = storage::resolve_within(&files_root, &dest_rel)?;
     let dest_parent = dest_abs
@@ -1052,17 +1056,24 @@ async fn move_resource(
         } else {
             abs.to_path_buf()
         };
-        let entries = std::fs::read_dir(&staging_dir).map_err(|_| {
-            AppError::NotFound("upload staging directory not found".to_string())
-        })?;
+        let entries = std::fs::read_dir(&staging_dir)
+            .map_err(|_| AppError::NotFound("upload staging directory not found".to_string()))?;
         let mut parts: Vec<PathBuf> = entries
             .filter_map(|e| e.ok())
             .map(|e| e.path())
             .filter(|p| p.file_name().and_then(|n| n.to_str()) != Some(".file"))
             .collect();
         parts.sort_by(|a, b| {
-            let an = a.file_name().unwrap_or_default().to_string_lossy().to_string();
-            let bn = b.file_name().unwrap_or_default().to_string_lossy().to_string();
+            let an = a
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_string();
+            let bn = b
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_string();
             let (a_num, b_num) = (an.parse::<u64>().ok(), bn.parse::<u64>().ok());
             match (a_num, b_num) {
                 (Some(x), Some(y)) => x.cmp(&y),
@@ -1095,7 +1106,9 @@ async fn move_resource(
         storage::sync_entry(pool, &user.id, &files_root, &dest_abs).await?;
         // The assembled file counts toward quota for the first time
         // (staging chunks were never counted).
-        let dest_size = std::fs::metadata(&dest_abs).map(|m| m.len() as i64).unwrap_or(0);
+        let dest_size = std::fs::metadata(&dest_abs)
+            .map(|m| m.len() as i64)
+            .unwrap_or(0);
         storage::adjust_used_bytes(pool, &user.id, dest_size).await?;
 
         // The desktop client hard-requires an OC-FileID response header on
@@ -1121,13 +1134,12 @@ async fn move_resource(
         return Ok(response.finish());
     }
 
-    if dest_abs.exists()
-        && is_dir && dest_abs.is_dir() {
-            return Err(AppError::Conflict(
-                "destination directory already exists".to_string(),
-            ));
-        }
-        // File over file: allowed (overwrite).
+    if dest_abs.exists() && is_dir && dest_abs.is_dir() {
+        return Err(AppError::Conflict(
+            "destination directory already exists".to_string(),
+        ));
+    }
+    // File over file: allowed (overwrite).
 
     std::fs::rename(abs, &dest_abs)?;
 
@@ -1178,7 +1190,9 @@ async fn copy_resource(
     rel: &str,
 ) -> Result<HttpResponse, AppError> {
     if rel.is_empty() {
-        return Err(AppError::Forbidden("cannot copy the files root".to_string()));
+        return Err(AppError::Forbidden(
+            "cannot copy the files root".to_string(),
+        ));
     }
     let (target_user, dest_rel) = parse_destination(&req, &user.username)?;
     if target_user != user.username {
@@ -1186,8 +1200,7 @@ async fn copy_resource(
             "cannot copy across users (target: {target_user})"
         )));
     }
-    let meta = std::fs::metadata(abs)
-        .map_err(|_| AppError::NotFound(abs.display().to_string()))?;
+    let meta = std::fs::metadata(abs).map_err(|_| AppError::NotFound(abs.display().to_string()))?;
     let is_dir = meta.is_dir();
 
     let files_root = storage::user_root(config, &user.username);

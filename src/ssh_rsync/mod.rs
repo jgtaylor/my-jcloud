@@ -16,8 +16,8 @@ use std::time::Duration;
 
 use crate::config::AppConfig;
 use russh::keys::HashAlg;
-use russh::server::{Auth, ChannelOpenHandle, Server as _, Session, VerifiedPublicKey};
 use russh::server::Msg;
+use russh::server::{Auth, ChannelOpenHandle, Server as _, Session, VerifiedPublicKey};
 use russh::{Channel, ChannelId};
 use tokio::net::TcpListener;
 use tokio::sync::Mutex;
@@ -113,6 +113,39 @@ impl russh::server::Handler for RsyncHandler {
         Ok(())
     }
 
+    // Spec §3.1: only `exec_request` is allowed. The russh defaults for the
+    // requests below accept the channel without spawning anything (and, for
+    // shell/pty, without ever answering), so reject them explicitly.
+    // `tcpip_forward` and `channel_open_direct_tcpip` already reject by
+    // default (`false` / an unaccepted open handle) and need no override.
+
+    /// Reject interactive shell requests (spec §3.1).
+    async fn shell_request(
+        &mut self,
+        channel: ChannelId,
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        session.channel_failure(channel)?;
+        Ok(())
+    }
+
+    /// Reject PTY allocation (spec §3.1).
+    #[allow(clippy::too_many_arguments)]
+    async fn pty_request(
+        &mut self,
+        channel: ChannelId,
+        _term: &str,
+        _col_width: u32,
+        _row_height: u32,
+        _pix_width: u32,
+        _pix_height: u32,
+        _modes: &[(russh::Pty, u32)],
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        session.channel_failure(channel)?;
+        Ok(())
+    }
+
     async fn exec_request(
         &mut self,
         channel: ChannelId,
@@ -120,7 +153,20 @@ impl russh::server::Handler for RsyncHandler {
         session: &mut Session,
     ) -> Result<(), Self::Error> {
         let command = String::from_utf8_lossy(data).trim().to_string();
-        if !command.starts_with("rsync --server") {
+        // Strict command parsing (docs/reference/SSH_RSYNC_SPEC.md §3):
+        // tokenize the way a shell would, require `rsync --server`, and
+        // reject the dangerous flags. Everything that passes validation is
+        // later spawned as a direct argv — no shell in between
+        // (SEC-ARCH review #6).
+        let argv: Vec<String> = shell_tokenize(&command);
+        if argv.first().map(String::as_str) != Some("rsync")
+            || argv.get(1).map(String::as_str) != Some("--server")
+        {
+            session.channel_failure(channel)?;
+            return Ok(());
+        }
+        if !validate_rsync_flags(&argv) {
+            tracing::warn!(%command, "rejected rsync command: disallowed flag");
             session.channel_failure(channel)?;
             return Ok(());
         }
@@ -138,10 +184,35 @@ impl russh::server::Handler for RsyncHandler {
         // `rsync --server ... . <path>`, and absolute paths (`/files/`, `/`,
         // `~/x`) used to resolve against the real filesystem root instead of
         // the user's jail (EACCES on mkdir).
-        let Some(command) = rewrite_remote_paths(&command, &root) else {
+        let Some(mut argv) = rewrite_remote_paths(argv, &root) else {
             session.channel_failure(channel)?;
             return Ok(());
         };
+        // Force --safe-links (spec §3) so symlinks planted by a user cannot
+        // point outside the jail.
+        if !argv
+            .iter()
+            .any(|t| t == "--safe-links" || t == "--munge-links")
+        {
+            argv.splice(2..2, [String::from("--safe-links")]);
+        }
+        // Quota pre-check (spec §4): refuse a push into an exhausted quota
+        // before rsync spawns; pulls (`--sender`) are unaffected.
+        if !argv.iter().any(|t| t == "--sender")
+            && let Some(user_id) = self.user_id.as_deref()
+            && let Ok((quota_bytes, used_bytes)) = sqlx::query_as::<_, (i64, i64)>(
+                "SELECT quota_bytes, used_bytes FROM users WHERE id = ?",
+            )
+            .bind(user_id)
+            .fetch_one(&self.shared.pool)
+            .await
+            && quota_bytes >= 0
+            && used_bytes >= quota_bytes
+        {
+            tracing::info!(%username, "rsync push rejected: quota exhausted");
+            session.channel_failure(channel)?;
+            return Ok(());
+        }
         let channel = {
             let mut channels = self.channels.lock().await;
             channels.remove(&channel)
@@ -150,7 +221,7 @@ impl russh::server::Handler for RsyncHandler {
             return Ok(());
         };
         self.dirty = true;
-        tokio::spawn(bridge_exec(root, command, channel));
+        tokio::spawn(bridge_exec(root, argv, channel));
         Ok(())
     }
 }
@@ -166,8 +237,7 @@ impl Drop for RsyncHandler {
         if !self.dirty {
             return;
         }
-        let (Some(user_id), Some(username)) = (self.user_id.clone(), self.username.clone())
-        else {
+        let (Some(user_id), Some(username)) = (self.user_id.clone(), self.username.clone()) else {
             return;
         };
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
@@ -246,8 +316,7 @@ async fn authenticate(
 
     for (user_id, uname, status, key_id, stored_fingerprint, public_key) in rows {
         let canonical = canonical_fingerprint(&public_key);
-        let matches = canonical.as_deref() == Some(presented)
-            || stored_fingerprint == presented;
+        let matches = canonical.as_deref() == Some(presented) || stored_fingerprint == presented;
         if !matches {
             continue;
         }
@@ -275,13 +344,19 @@ async fn authenticate(
 
 /// Run `rsync --server` with the SSH channel piped to the process,
 /// jailed to `root`, then report the exit status.
-async fn bridge_exec(root: std::path::PathBuf, command: String, channel: Channel<Msg>) {
+///
+/// Direct argv execution (SEC-ARCH review #6): the validated token list is
+/// handed to `rsync` itself — no `sh -c`, so shell metacharacters in the
+/// command are inert by construction.
+async fn bridge_exec(root: std::path::PathBuf, argv: Vec<String>, channel: Channel<Msg>) {
     let (mut read_half, write_half) = channel.split();
     let write = Arc::new(write_half);
 
-    let mut child = match tokio::process::Command::new("sh")
-        .arg("-c")
-        .arg(&command)
+    // `argv[0]` is the program name itself (kept in the list for the
+    // validation/rewrite stages); it must not be passed as an argument, or
+    // rsync would treat the leading "rsync" as a source path.
+    let mut child = match tokio::process::Command::new("rsync")
+        .args(&argv[1..])
         .current_dir(root)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
@@ -323,7 +398,9 @@ async fn bridge_exec(root: std::path::PathBuf, command: String, channel: Channel
     });
 
     let status = match child.wait().await {
-        Ok(status) => status.code().unwrap_or(if status.success() { 0 } else { 1 }) as u32,
+        Ok(status) => status
+            .code()
+            .unwrap_or(if status.success() { 0 } else { 1 }) as u32,
         Err(_) => 255,
     };
     let _ = stdout_task.await;
@@ -343,30 +420,57 @@ async fn bridge_exec(root: std::path::PathBuf, command: String, channel: Channel
 /// (pull: `<path>` is the source); the last positional argument is always a
 /// path on this side of the connection, whatever the transfer direction.
 ///
+/// Operates on the tokenised argv (the validated `sh -c` replacement): the
+/// path token is replaced in place, no re-quoting needed.
+///
 /// Returns `None` when the path escapes the jail — the caller then fails the
 /// channel, mirroring how non-rsync commands are refused.
-fn rewrite_remote_paths(command: &str, root: &Path) -> Option<String> {
-    let tokens = shell_tokenize(command);
-    // The program name is the first token; the path argument is the last
-    // positional argument after it. No positional argument (bare
-    // `rsync --server <opts>`) means nothing to rewrite.
+fn rewrite_remote_paths(tokens: Vec<String>, root: &Path) -> Option<Vec<String>> {
+    // The program name and `--server` are the first two tokens; the path
+    // argument is the last positional argument after them. No positional
+    // argument (bare `rsync --server <opts>`) means nothing to rewrite.
     let Some(pos) = tokens
         .iter()
         .rposition(|t| !t.starts_with('-'))
-        .filter(|&i| i > 0)
+        .filter(|&i| i > 1)
     else {
-        return Some(command.to_string());
+        return Some(tokens);
     };
     let resolved = resolve_jail_path(root, &tokens[pos])?;
-    let mut out = Vec::with_capacity(tokens.len());
-    for (i, t) in tokens.iter().enumerate() {
-        out.push(if i == pos {
-            shell_quote(&resolved)
-        } else {
-            shell_quote(t)
-        });
+    let mut out = tokens;
+    out[pos] = resolved;
+    Some(out)
+}
+
+/// Reject the flags `docs/reference/SSH_RSYNC_SPEC.md` §3 forbids: each one
+/// either changes the server's mode (`--daemon`), reads files outside the
+/// jail (`--config`, `--temp-dir`, `--files-from`), or runs another program
+/// (`--rsh`, `-e`, `--rsync-path`). Long options are checked by name, with
+/// or without a `=value`; both the bare and value-attached forms of `-e` are
+/// refused. Short clusters from real clients (`-vlogDtprze.iLsfxCIvu`) pass
+/// through: they are rsync's own option letters and the `--server` side
+/// ignores transport options.
+fn validate_rsync_flags(argv: &[String]) -> bool {
+    const DENIED_LONG: &[&str] = &[
+        "--daemon",
+        "--config",
+        "--rsh",
+        "--rsync-path",
+        "--temp-dir",
+        "--files-from",
+    ];
+    for token in &argv[2..] {
+        if token == "-e" || (token.starts_with("-e") && token.len() > 2) {
+            return false;
+        }
+        if let Some(name) = token.strip_prefix("--") {
+            let full = format!("--{}", name.split('=').next().unwrap_or(name));
+            if DENIED_LONG.contains(&full.as_str()) {
+                return false;
+            }
+        }
     }
-    Some(out.join(" "))
+    true
 }
 
 /// Resolve one server-side rsync path against the user's files root.
@@ -404,9 +508,7 @@ fn resolve_jail_path(root: &Path, raw: &str) -> Option<String> {
 
     if rest == root_str.as_str() {
         rest = "";
-    } else if rest.starts_with(root_str.as_str())
-        && rest[root_str.len()..].starts_with('/')
-    {
+    } else if rest.starts_with(root_str.as_str()) && rest[root_str.len()..].starts_with('/') {
         rest = &rest[root_str.len()..];
     }
 
@@ -501,27 +603,6 @@ fn shell_tokenize(command: &str) -> Vec<String> {
     tokens
 }
 
-/// Quote one token for `sh -c`: plain words pass through untouched,
-/// everything else is single-quoted (embedded quotes use the `'\''` idiom).
-fn shell_quote(token: &str) -> String {
-    const SAFE: &str =
-        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_+./-:,@^=%";
-    if !token.is_empty() && token.chars().all(|c| SAFE.contains(c)) {
-        return token.to_string();
-    }
-    let mut q = String::with_capacity(token.len() + 2);
-    q.push('\'');
-    for c in token.chars() {
-        if c == '\'' {
-            q.push_str("'\\''");
-        } else {
-            q.push(c);
-        }
-    }
-    q.push('\'');
-    q
-}
-
 /// Load the persistent host key, generating an Ed25519 key if missing.
 fn load_or_create_host_key(path: &Path) -> anyhow::Result<russh::keys::PrivateKey> {
     if path.exists() {
@@ -608,12 +689,30 @@ mod tests {
     #[test]
     fn root_forms_address_the_files_root() {
         let r = root();
-        assert_eq!(resolve_jail_path(&r, ""), Some(r.to_string_lossy().into_owned()));
-        assert_eq!(resolve_jail_path(&r, "."), Some(r.to_string_lossy().into_owned()));
-        assert_eq!(resolve_jail_path(&r, "./"), Some(format!("{}/", r.to_string_lossy())));
-        assert_eq!(resolve_jail_path(&r, "/"), Some(format!("{}/", r.to_string_lossy())));
-        assert_eq!(resolve_jail_path(&r, "~"), Some(r.to_string_lossy().into_owned()));
-        assert_eq!(resolve_jail_path(&r, "~/"), Some(format!("{}/", r.to_string_lossy())));
+        assert_eq!(
+            resolve_jail_path(&r, ""),
+            Some(r.to_string_lossy().into_owned())
+        );
+        assert_eq!(
+            resolve_jail_path(&r, "."),
+            Some(r.to_string_lossy().into_owned())
+        );
+        assert_eq!(
+            resolve_jail_path(&r, "./"),
+            Some(format!("{}/", r.to_string_lossy()))
+        );
+        assert_eq!(
+            resolve_jail_path(&r, "/"),
+            Some(format!("{}/", r.to_string_lossy()))
+        );
+        assert_eq!(
+            resolve_jail_path(&r, "~"),
+            Some(r.to_string_lossy().into_owned())
+        );
+        assert_eq!(
+            resolve_jail_path(&r, "~/"),
+            Some(format!("{}/", r.to_string_lossy()))
+        );
     }
 
     #[test]
@@ -623,9 +722,15 @@ mod tests {
         assert_eq!(resolve_jail_path(&r, "/files/"), Some(format!("{rs}/")));
         assert_eq!(resolve_jail_path(&r, "files"), Some(rs.clone()));
         assert_eq!(resolve_jail_path(&r, "/files"), Some(rs.clone()));
-        assert_eq!(resolve_jail_path(&r, "/files/sub/x"), Some(format!("{rs}/sub/x")));
+        assert_eq!(
+            resolve_jail_path(&r, "/files/sub/x"),
+            Some(format!("{rs}/sub/x"))
+        );
         // A literal files directory stays reachable one level deeper.
-        assert_eq!(resolve_jail_path(&r, "/files/files/x"), Some(format!("{rs}/files/x")));
+        assert_eq!(
+            resolve_jail_path(&r, "/files/files/x"),
+            Some(format!("{rs}/files/x"))
+        );
     }
 
     #[test]
@@ -643,10 +748,16 @@ mod tests {
     fn already_absolute_jail_paths_pass_through() {
         let r = root();
         let rs = r.to_string_lossy().into_owned();
-        assert_eq!(resolve_jail_path(&r, &format!("{rs}/x")), Some(format!("{rs}/x")));
+        assert_eq!(
+            resolve_jail_path(&r, &format!("{rs}/x")),
+            Some(format!("{rs}/x"))
+        );
         assert_eq!(resolve_jail_path(&r, &rs), Some(rs.clone()));
         // A sibling of the jail is NOT a prefix match.
-        assert_eq!(resolve_jail_path(&r, "/data/users/alice/files_backup/x"), Some(format!("{rs}/data/users/alice/files_backup/x")));
+        assert_eq!(
+            resolve_jail_path(&r, "/data/users/alice/files_backup/x"),
+            Some(format!("{rs}/data/users/alice/files_backup/x"))
+        );
     }
 
     #[test]
@@ -663,48 +774,103 @@ mod tests {
 
     #[test]
     fn command_rewrite_replaces_only_the_path_argument() {
-        // Real rsync single-quotes remote paths containing spaces.
-        let out =
-            rewrite_remote_paths("rsync --server -vlogDtprze.iLsfxCIvu . '/files/my dir'", &root())
-                .expect("rewrite succeeds");
-        assert!(
-            out.starts_with("rsync --server -vlogDtprze.iLsfxCIvu . "),
-            "prefix preserved: {out}"
-        );
-        assert!(
-            out.ends_with("'/data/users/alice/files/my dir'"),
-            "path rewritten and quoted: {out}"
+        // Real rsync single-quotes remote paths containing spaces; the
+        // tokenizer strips the quotes, the rewrite replaces the token.
+        let out = rewrite_remote_paths(
+            shell_tokenize("rsync --server -vlogDtprze.iLsfxCIvu . '/files/my dir'"),
+            &root(),
+        )
+        .expect("rewrite succeeds");
+        assert_eq!(
+            out,
+            vec![
+                "rsync".to_string(),
+                "--server".to_string(),
+                "-vlogDtprze.iLsfxCIvu".to_string(),
+                ".".to_string(),
+                "/data/users/alice/files/my dir".to_string(),
+            ]
         );
     }
 
     #[test]
     fn sender_mode_paths_are_rewritten_too() {
-        let out =
-            rewrite_remote_paths("rsync --server --sender -vlogDtprze.iLsfxCIvu . /files/Financial/", &root())
-                .expect("rewrite succeeds");
-        assert!(
-            out.ends_with("/data/users/alice/files/Financial/"),
-            "pull source rewritten: {out}"
+        let out = rewrite_remote_paths(
+            shell_tokenize("rsync --server --sender -vlogDtprze.iLsfxCIvu . /files/Financial/"),
+            &root(),
+        )
+        .expect("rewrite succeeds");
+        assert_eq!(
+            out.last().map(String::as_str),
+            Some("/data/users/alice/files/Financial/")
         );
-        // Paths with shell-unsafe characters get quoted.
-        let out =
-            rewrite_remote_paths("rsync --server --sender -vlogDtp . '/files/my dir/'", &root())
-                .expect("rewrite succeeds");
-        assert!(
-            out.ends_with("'/data/users/alice/files/my dir/'"),
-            "quoted: {out}"
+        // Paths with shell-unsafe characters survive tokenisation intact.
+        let out = rewrite_remote_paths(
+            shell_tokenize("rsync --server --sender -vlogDtp . '/files/my dir/'"),
+            &root(),
+        )
+        .expect("rewrite succeeds");
+        assert_eq!(
+            out.last().map(String::as_str),
+            Some("/data/users/alice/files/my dir/")
         );
     }
 
     #[test]
     fn no_path_argument_means_no_rewrite() {
         let cmd = "rsync --server --sender -vlogDtprze.iLsfxCIvu";
-        assert_eq!(rewrite_remote_paths(cmd, &root()), Some(cmd.to_string()));
+        let tokens = shell_tokenize(cmd);
+        assert_eq!(rewrite_remote_paths(tokens.clone(), &root()), Some(tokens));
     }
 
     #[test]
     fn escaping_paths_reject_the_whole_command() {
-        assert!(rewrite_remote_paths("rsync --server -vlogDtp . /../etc", &root()).is_none());
+        assert!(
+            rewrite_remote_paths(shell_tokenize("rsync --server -vlogDtp . /../etc"), &root())
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn rsync_flag_validation() {
+        let ok = |argv: &[&str]| {
+            let v: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
+            validate_rsync_flags(&v)
+        };
+        // Real client command lines pass.
+        assert!(ok(&[
+            "rsync",
+            "--server",
+            "-vlogDtprze.iLsfxCIvu",
+            ".",
+            "/files/x"
+        ]));
+        assert!(ok(&[
+            "rsync", "--server", "--sender", "-vlogDtp", ".", "/files/x"
+        ]));
+        assert!(ok(&["rsync", "--server", "--safe-links", ".", "/files/x"]));
+        // Spec §3 deny list, plain and `=value` forms.
+        assert!(!ok(&["rsync", "--server", "--daemon"]));
+        assert!(!ok(&["rsync", "--server", "--config=/etc/rsyncd.conf"]));
+        assert!(!ok(&["rsync", "--server", "--rsh=ssh"]));
+        assert!(!ok(&["rsync", "--server", "-e", "ssh"]));
+        assert!(!ok(&["rsync", "--server", "-essh"]));
+        assert!(!ok(&["rsync", "--server", "--rsync-path=/bin/sh"]));
+        assert!(!ok(&["rsync", "--server", "--temp-dir=/tmp"]));
+        assert!(!ok(&["rsync", "--server", "--files-from=/etc/passwd"]));
+        // A deny-listed flag anywhere in an otherwise legitimate command
+        // rejects the whole thing.
+        assert!(!ok(&[
+            "rsync", "--server", "-vlogDtp", "--daemon", ".", "/files/x"
+        ]));
+        // An unrelated `=`-bearing option is fine.
+        assert!(ok(&[
+            "rsync",
+            "--server",
+            "--block-size=8192",
+            ".",
+            "/files/x"
+        ]));
     }
 
     #[test]
@@ -724,13 +890,5 @@ mod tests {
             shell_tokenize("rsync --server . 'foo'\\''bar'"),
             vec!["rsync", "--server", ".", "foo'bar"]
         );
-    }
-
-    #[test]
-    fn quoter_round_trips_through_sh() {
-        assert_eq!(shell_quote("plain"), "plain");
-        assert_eq!(shell_quote(""), "''");
-        assert_eq!(shell_quote("a b"), "'a b'");
-        assert_eq!(shell_quote("it's"), "'it'\\''s'");
     }
 }

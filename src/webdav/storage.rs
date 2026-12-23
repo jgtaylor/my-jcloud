@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 use sqlx::SqlitePool;
@@ -9,7 +9,12 @@ use crate::error::AppError;
 
 /// Absolute path of a user's WebDAV/Rsync files root.
 pub fn user_root(config: &AppConfig, username: &str) -> PathBuf {
-    config.server.data_dir.join("users").join(username).join("files")
+    config
+        .server
+        .data_dir
+        .join("users")
+        .join(username)
+        .join("files")
 }
 
 /// Absolute path of a user's chunked-upload staging root
@@ -17,7 +22,12 @@ pub fn user_root(config: &AppConfig, username: &str) -> PathBuf {
 /// Nextcloud's UploadHome layout. Staging lives outside the files tree so
 /// file-tree PROPFIND never lists it and clients never sync it back down.
 pub fn user_uploads_root(config: &AppConfig, username: &str) -> PathBuf {
-    config.server.data_dir.join("users").join(username).join("uploads")
+    config
+        .server
+        .data_dir
+        .join("users")
+        .join(username)
+        .join("uploads")
 }
 
 /// Percent-decode a captured URL path segment (spaces, unicode, etc.).
@@ -29,11 +39,12 @@ pub fn percent_decode(s: &str) -> String {
         if bytes[i] == b'%' && i + 2 < bytes.len() {
             let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).ok();
             if let Some(h) = hex
-                && let Ok(v) = u8::from_str_radix(h, 16) {
-                    out.push(v);
-                    i += 3;
-                    continue;
-                }
+                && let Ok(v) = u8::from_str_radix(h, 16)
+            {
+                out.push(v);
+                i += 3;
+                continue;
+            }
         }
         out.push(bytes[i]);
         i += 1;
@@ -64,24 +75,96 @@ fn canonical_root(root: &Path) -> PathBuf {
 
 /// Resolve a user-relative path to an absolute path inside the given tree
 /// root, rejecting traversal outside the jail.
+///
+/// Normalise-first (SEC-ARCH review #2). The previous implementation
+/// canonicalised the candidate and fell back to the *lexical* path whenever
+/// `canonicalize()` failed (target not yet created). Because `Path::starts_with`
+/// is component-wise, `root.join("../../victim/x")` passed the prefix test in
+/// exactly that case — a create-new-entries-outside-the-jail primitive via DAV
+/// PUT/MKCOL/MOVE and web mkdir. Instead:
+///
+/// 1. `ParentDir`/`RootDir`/`Prefix` components are rejected lexically, before
+///    joining. (`..` that would stay inside the tree is rejected too: clients
+///    send canonical paths and the rsync rewriter resolves `..` itself.)
+/// 2. The candidate is canonicalised when it exists; otherwise the nearest
+///    existing ancestor is canonicalised and re-checked. This catches
+///    symlinked intermediates that leave the tree even when the final target
+///    does not exist yet.
+/// 3. A dangling final symlink (which `canonicalize()` cannot resolve) is
+///    checked by reading its target and requiring the target's nearest
+///    existing ancestor to stay inside the jail.
 pub fn resolve_within(root: &Path, rel_path: &str) -> Result<PathBuf, AppError> {
     let rel = rel_path.trim_matches('/');
-    let candidate = if rel.is_empty() {
-        root.to_path_buf()
-    } else {
-        root.join(rel)
-    };
-    let canonical = candidate
-        .canonicalize()
-        .unwrap_or_else(|_| candidate.clone());
-    let root_canonical = canonical_root(root);
-    if !canonical.starts_with(&root_canonical) {
-        return Err(AppError::NotFound(format!(
-            "path '{}' escapes the user jail",
-            rel_path
-        )));
+    if rel.is_empty() {
+        return Ok(root.to_path_buf());
     }
+    let escape = || AppError::NotFound(format!("path '{rel_path}' escapes the user jail"));
+
+    // 1. Lexical component filter.
+    let mut candidate = root.to_path_buf();
+    for comp in Path::new(rel).components() {
+        match comp {
+            Component::Normal(seg) => candidate.push(seg),
+            Component::CurDir => {}
+            _ => return Err(escape()),
+        }
+    }
+
+    let root_canonical = canonical_root(root);
+
+    // 2. Canonicalise what exists; fall back to the nearest existing ancestor.
+    let anchor = match candidate.canonicalize() {
+        Ok(c) => c,
+        Err(_) => nearest_existing_ancestor(&candidate).ok_or_else(escape)?,
+    };
+    if !anchor.starts_with(&root_canonical) {
+        return Err(escape());
+    }
+
+    // 3. Dangling-symlink guard: components between the anchor and the
+    //    candidate may be symlinks that `canonicalize()` skipped (a dangling
+    //    link canonicalises to nothing). A write through such a link must not
+    //    land outside the jail.
+    if let Ok(rest) = candidate.strip_prefix(&anchor) {
+        let mut walk = anchor.clone();
+        for comp in rest.components() {
+            if let Component::Normal(seg) = comp {
+                walk.push(seg);
+            }
+            if let Ok(meta) = std::fs::symlink_metadata(&walk)
+                && meta.file_type().is_symlink()
+            {
+                let target = std::fs::read_link(&walk).map_err(|_| escape())?;
+                let resolved = if target.is_absolute() {
+                    target
+                } else {
+                    walk.parent().unwrap_or(root).join(target)
+                };
+                let resolved_parent = nearest_existing_ancestor(&resolved).ok_or_else(escape)?;
+                if !resolved_parent.starts_with(&root_canonical) {
+                    return Err(escape());
+                }
+            }
+        }
+    }
+
     Ok(candidate)
+}
+
+/// Canonicalise the nearest existing ancestor of a (possibly non-existent)
+/// path. Returns `None` when nothing in the chain can be canonicalised.
+fn nearest_existing_ancestor(path: &Path) -> Option<PathBuf> {
+    let mut current: PathBuf = path.parent()?.to_path_buf();
+    loop {
+        if let Ok(c) = current.canonicalize() {
+            return Some(c);
+        }
+        let next = current.parent()?;
+        if next == current.as_path() {
+            return None;
+        }
+        current = next.to_path_buf();
+    }
 }
 
 fn short_hash(input: &str) -> String {
@@ -107,11 +190,18 @@ fn etag_of_inner(path: &Path) -> futures_util::future::BoxFuture<'_, Result<Stri
         if meta.is_dir() {
             let mut children: Vec<String> = Vec::new();
             let mut entries = std::fs::read_dir(path)?;
-            let mut names: Vec<PathBuf> =
-                entries.by_ref().filter_map(|e| e.ok()).map(|e| e.path()).collect();
+            let mut names: Vec<PathBuf> = entries
+                .by_ref()
+                .filter_map(|e| e.ok())
+                .map(|e| e.path())
+                .collect();
             names.sort();
             for child in names {
-                let name = child.file_name().unwrap_or_default().to_string_lossy().to_string();
+                let name = child
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .to_string();
                 let child_etag = etag_of(&child).await.unwrap_or_default();
                 children.push(format!("{name}:{child_etag}"));
             }
@@ -123,7 +213,10 @@ fn etag_of_inner(path: &Path) -> futures_util::future::BoxFuture<'_, Result<Stri
                 .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                 .map(|d| d.as_secs())
                 .unwrap_or(0);
-            Ok(format!("\"{}\"", short_hash(&format!("{}|{}", mtime, meta.len()))))
+            Ok(format!(
+                "\"{}\"",
+                short_hash(&format!("{}|{}", mtime, meta.len()))
+            ))
         }
     })
 }
@@ -135,6 +228,23 @@ pub fn mime_for(path: &Path) -> String {
         .essence_str()
         .to_string()
 }
+
+/// Content types that execute script in the app origin when served inline
+/// (SEC-ARCH review #7: an uploaded `evil.html` or `.svg` would otherwise run
+/// with the server's origin privileges). Anything served inline with one of
+/// these MIME types gets [`INLINE_XSS_CSP`].
+pub fn inline_xss_risk(content_type: &str) -> bool {
+    matches!(
+        content_type,
+        "text/html" | "image/svg+xml" | "application/xhtml+xml"
+    )
+}
+
+/// CSP for user content served inline: no scripts at all (kills `<script>`,
+/// inline handlers, and SVG scripts), inline styles allowed, nothing loaded
+/// from anywhere else, no framing. Applied per-response — the app UI itself
+/// needs its own scripts.
+pub const INLINE_XSS_CSP: &str = "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'";
 
 /// Directory ETag derived from its *indexed* children: hash of the sorted
 /// `name:etag` list, exactly the shape `etag_of` produces for a directory —
@@ -517,7 +627,15 @@ pub async fn snapshot_shares(
     user_id: &str,
     prefix: &str,
 ) -> Result<Vec<ShareSnapshot>, AppError> {
-    type Row = (String, String, String, Option<String>, Option<String>, i64, String);
+    type Row = (
+        String,
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+        i64,
+        String,
+    );
     let rows: Vec<Row> = if prefix.is_empty() {
         sqlx::query_as::<_, Row>(
             "SELECT ps.id, ps.token, fm.rel_path, ps.password_hash, ps.expires_at, \
@@ -648,10 +766,7 @@ pub async fn adjust_used_bytes(
 /// bytes also count toward quota). One-shot reindex paths (rsync completion,
 /// admin re-index, web-UI bulk upload) use this; per-write paths use
 /// `adjust_used_bytes` deltas instead.
-pub async fn recompute_used_bytes(
-    pool: &SqlitePool,
-    user_id: &str,
-) -> Result<(), AppError> {
+pub async fn recompute_used_bytes(pool: &SqlitePool, user_id: &str) -> Result<(), AppError> {
     let total: i64 = sqlx::query_scalar(
         "SELECT COALESCE(SUM(size_bytes), 0) FROM files_metadata \
          WHERE user_id = ? AND is_dir = 0",
@@ -659,10 +774,11 @@ pub async fn recompute_used_bytes(
     .bind(user_id)
     .fetch_one(pool)
     .await?;
-    let trash: i64 = sqlx::query_scalar("SELECT COALESCE(SUM(size_bytes), 0) FROM trashbin WHERE user_id = ?")
-        .bind(user_id)
-        .fetch_one(pool)
-        .await?;
+    let trash: i64 =
+        sqlx::query_scalar("SELECT COALESCE(SUM(size_bytes), 0) FROM trashbin WHERE user_id = ?")
+            .bind(user_id)
+            .fetch_one(pool)
+            .await?;
     sqlx::query("UPDATE users SET used_bytes = ?, updated_at = ? WHERE id = ?")
         .bind(total + trash)
         .bind(now_utc())
@@ -693,10 +809,7 @@ const STALE_PART_MAX_AGE: std::time::Duration = std::time::Duration::from_secs(6
 ///
 /// Returns the number of removed paths (staging files and emptied
 /// directories) across all users.
-pub async fn sweep_stale_parts(
-    pool: &SqlitePool,
-    config: &AppConfig,
-) -> Result<usize, AppError> {
+pub async fn sweep_stale_parts(pool: &SqlitePool, config: &AppConfig) -> Result<usize, AppError> {
     let cutoff = std::time::SystemTime::now()
         .checked_sub(STALE_PART_MAX_AGE)
         .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
@@ -888,10 +1001,139 @@ mod range_tests {
     use super::*;
     #[test]
     fn parse_basics() {
-        assert!(matches!(parse_range("bytes=0-3", 10), Some(RangePlan::Single{start:0,end:3})));
-        assert!(matches!(parse_range("bytes=7-", 10), Some(RangePlan::Single{start:7,end:9})));
-        assert!(matches!(parse_range("bytes=-2", 10), Some(RangePlan::Single{start:8,end:9})));
-        assert!(matches!(parse_range("bytes=20-25", 10), Some(RangePlan::Unsatisfiable)));
+        assert!(matches!(
+            parse_range("bytes=0-3", 10),
+            Some(RangePlan::Single { start: 0, end: 3 })
+        ));
+        assert!(matches!(
+            parse_range("bytes=7-", 10),
+            Some(RangePlan::Single { start: 7, end: 9 })
+        ));
+        assert!(matches!(
+            parse_range("bytes=-2", 10),
+            Some(RangePlan::Single { start: 8, end: 9 })
+        ));
+        assert!(matches!(
+            parse_range("bytes=20-25", 10),
+            Some(RangePlan::Unsatisfiable)
+        ));
         assert!(parse_range("items=0-3", 10).is_none());
+    }
+}
+
+/// Jail-resolution regression tests (SEC-ARCH review #2): every case the
+/// old canonicalize-or-lexical fallback got wrong, plus the cases it got
+/// right (kept as guard rails).
+#[cfg(test)]
+mod jail_tests {
+    use super::*;
+
+    /// Build a fresh jail tree: `<tmp>/users/alice/files` as the root and
+    /// `<tmp>/users/victim/files` as the neighbour to escape into.
+    fn jail(name: &str) -> (PathBuf, PathBuf) {
+        let tmp =
+            std::env::temp_dir().join(format!("my-jcloud-jail-{name}-{}", std::process::id()));
+        let root = tmp.join("users/alice/files");
+        let victim = tmp.join("users/victim/files");
+        std::fs::create_dir_all(&root).expect("create root");
+        std::fs::create_dir_all(&victim).expect("create victim");
+        std::fs::write(victim.join("secret.txt"), b"victim secret").expect("victim file");
+        (tmp, root)
+    }
+
+    fn cleanup(tmp: &Path) {
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[test]
+    fn inside_paths_resolve() {
+        let (tmp, root) = jail("inside");
+        assert_eq!(resolve_within(&root, "").unwrap(), root);
+        std::fs::create_dir(root.join("sub")).unwrap();
+        assert_eq!(resolve_within(&root, "sub").unwrap(), root.join("sub"));
+        assert_eq!(resolve_within(&root, "a/b/c").unwrap(), root.join("a/b/c"));
+        cleanup(&tmp);
+    }
+
+    #[test]
+    fn dotdot_is_rejected_lexically() {
+        let (tmp, root) = jail("dotdot");
+        // The classic escape: exists or not, `..` components are refused.
+        assert!(resolve_within(&root, "../victim/secret.txt").is_err());
+        assert!(resolve_within(&root, "../../etc/passwd").is_err());
+        // Even a `..` that would stay inside is rejected (clients send
+        // canonical paths; strictness is the point).
+        std::fs::create_dir(root.join("sub")).unwrap();
+        assert!(resolve_within(&root, "sub/../x").is_err());
+        cleanup(&tmp);
+    }
+
+    #[test]
+    fn create_new_outside_jail_is_rejected() {
+        // The old bypass: the target does not exist, canonicalize() fails,
+        // and the lexical fallback let `root/../../victim/x` through.
+        let (tmp, root) = jail("create-new");
+        assert!(resolve_within(&root, "newdir/deeper/newfile").is_ok());
+        assert!(resolve_within(&root, "../../victim/secret.txt").is_err());
+        assert!(resolve_within(&root, "x/../../../victim/y").is_err());
+        cleanup(&tmp);
+    }
+
+    #[test]
+    fn symlinked_intermediate_outside_is_rejected() {
+        let (tmp, root) = jail("symlink-mid");
+        // root/escape -> ../victim/files (a real, existing outside dir)
+        std::fs::create_dir(root.join("link")).unwrap();
+        std::fs::remove_dir(root.join("link")).unwrap();
+        std::os::unix::fs::symlink("../victim/files", root.join("escape")).expect("symlink");
+        // The link itself resolves outside -> rejected...
+        assert!(resolve_within(&root, "escape").is_err());
+        // ...and so does anything created through it, even when the final
+        // component does not exist yet (the canonicalize-failure case).
+        assert!(resolve_within(&root, "escape/newfile").is_err());
+        cleanup(&tmp);
+    }
+
+    #[test]
+    fn existing_target_outside_is_rejected() {
+        let (tmp, root) = jail("symlink-exists");
+        std::os::unix::fs::symlink("../victim/files/secret.txt", root.join("steal"))
+            .expect("symlink");
+        assert!(resolve_within(&root, "steal").is_err());
+        cleanup(&tmp);
+    }
+
+    #[test]
+    fn dangling_symlink_target_outside_is_rejected() {
+        let (tmp, root) = jail("symlink-dangle");
+        // A dangling link whose target would live outside the jail.
+        std::os::unix::fs::symlink("../../victim/files/nope.txt", root.join("dangle"))
+            .expect("symlink");
+        assert!(resolve_within(&root, "dangle").is_err());
+        assert!(resolve_within(&root, "dangle/sub/x").is_err());
+        cleanup(&tmp);
+    }
+
+    #[test]
+    fn dangling_symlink_target_inside_is_accepted() {
+        let (tmp, root) = jail("symlink-dangle-in");
+        std::os::unix::fs::symlink("real-later", root.join("dangle-in")).expect("symlink");
+        // Target does not exist yet but resolves inside the jail: fine.
+        assert!(resolve_within(&root, "dangle-in").is_ok());
+        assert!(resolve_within(&root, "dangle-in/child").is_ok());
+        cleanup(&tmp);
+    }
+
+    #[test]
+    fn absolute_and_traversal_shapes_never_escape() {
+        let (tmp, root) = jail("shapes");
+        // Leading slashes are trimmed, then `..` is rejected lexically.
+        assert!(resolve_within(&root, "/../../etc/passwd").is_err());
+        assert!(resolve_within(&root, "../..").is_err());
+        assert!(resolve_within(&root, "sub/..").is_err());
+        // Empty components between slashes collapse harmlessly inside.
+        std::fs::create_dir(root.join("sub")).unwrap();
+        assert!(resolve_within(&root, "sub//deep//x").is_ok());
+        cleanup(&tmp);
     }
 }

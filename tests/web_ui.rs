@@ -2,8 +2,8 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 
 use actix_web::{App, HttpServer, web};
-use my_jcloud::{auth, config, db};
 use my_jcloud::web as ui;
+use my_jcloud::{auth, config, db};
 
 fn temp_data_dir(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("my-jcloud-web-{}-{}", name, std::process::id()));
@@ -65,13 +65,19 @@ async fn http_raw_bytes<K: AsRef<str>, V: AsRef<str>>(
     }
     request.push_str(&format!("Content-Length: {}\r\n", body.len()));
     request.push_str("\r\n");
-    stream.write_all(request.as_bytes()).await.expect("write request");
+    stream
+        .write_all(request.as_bytes())
+        .await
+        .expect("write request");
     if !body.is_empty() {
         stream.write_all(body).await.expect("write body");
     }
 
     let mut response = Vec::new();
-    stream.read_to_end(&mut response).await.expect("read response");
+    stream
+        .read_to_end(&mut response)
+        .await
+        .expect("read response");
     response
 }
 
@@ -98,6 +104,9 @@ struct TestServer {
 async fn spawn_server(data_dir: PathBuf) -> TestServer {
     let mut cfg = config::AppConfig::default();
     cfg.server.data_dir = data_dir.clone();
+    // The tests simulate the Caddy + Authelia deployment: header auth must
+    // be explicitly enabled now that it defaults to off (SEC-ARCH #4).
+    cfg.auth.proxy_mode = true;
     cfg.server.external_url = "http://jcloud.test".to_string();
     auth::sessions::ensure_secret(&mut cfg).expect("session secret");
     let pool = db::init_pool(&data_dir).await.expect("init pool");
@@ -107,7 +116,9 @@ async fn spawn_server(data_dir: PathBuf) -> TestServer {
             .app_data(web::Data::new(pool.clone()))
             .app_data(web::Data::new(cfg.clone()))
             .service(my_jcloud::api::status::healthz)
-            .service(web::resource("/").route(web::get().to(|| async { web::Redirect::to("/files") })))
+            .service(
+                web::resource("/").route(web::get().to(|| async { web::Redirect::to("/files") })),
+            )
             .service(
                 web::resource("/login")
                     .route(web::get().to(ui::login::show))
@@ -121,39 +132,94 @@ async fn spawn_server(data_dir: PathBuf) -> TestServer {
             .service(web::resource("/files").route(web::get().to(ui::files::list)))
             .service(web::resource("/files/download").route(web::get().to(ui::files::download)))
             .service(web::resource("/files/thumb").route(web::get().to(ui::files::thumb)))
-            .service(web::resource("/files/details").route(web::get().to(ui::files::details_fragment)))
+            .service(
+                web::resource("/files/details").route(web::get().to(ui::files::details_fragment)),
+            )
             .service(web::resource("/files/mkdir").route(web::post().to(ui::files::mkdir)))
             .service(web::resource("/files/upload").route(web::post().to(ui::files::upload)))
             .service(web::resource("/files/rename").route(web::post().to(ui::files::rename)))
             .service(web::resource("/files/delete").route(web::post().to(ui::files::delete)))
             .service(web::resource("/files/trash").route(web::get().to(ui::trashbin::trash)))
-            .service(web::resource("/files/trash/restore").route(web::post().to(ui::trashbin::restore)))
+            .service(
+                web::resource("/files/trash/restore").route(web::post().to(ui::trashbin::restore)),
+            )
             .service(web::resource("/files/trash/purge").route(web::post().to(ui::trashbin::purge)))
             .service(web::resource("/files/trash/empty").route(web::post().to(ui::trashbin::empty)))
             .service(web::resource("/files/share").route(web::post().to(ui::files::create_share)))
-            .service(web::resource("/files/share-dismiss").route(web::post().to(ui::files::dismiss_share)))
+            .service(
+                web::resource("/files/share-dismiss")
+                    .route(web::post().to(ui::files::dismiss_share)),
+            )
             .service(web::resource("/files/tree").route(web::get().to(ui::files::tree_json)))
             .service(web::resource("/files/meta").route(web::get().to(ui::files::meta_json)))
-            .service(web::resource("/files/edit").route(web::get().to(ui::files::edit_form)).route(web::post().to(ui::files::edit_save)))
-            .service(web::resource("/files/share-delete").route(web::post().to(ui::files::delete_share)))
-            .service(web::resource("/s/{token}").route(web::get().to(ui::share::show)).route(web::post().to(ui::share::show)))
+            .service(
+                web::resource("/files/edit")
+                    .route(web::get().to(ui::files::edit_form))
+                    .route(web::post().to(ui::files::edit_save)),
+            )
+            .service(
+                web::resource("/files/share-delete").route(web::post().to(ui::files::delete_share)),
+            )
+            .service(
+                web::resource("/s/{token}")
+                    .route(web::get().to(ui::share::show))
+                    .route(web::post().to(ui::share::show)),
+            )
             .service(web::resource("/s/{token}/children").route(web::get().to(ui::share::children)))
-            .service(web::resource("/s/{token}/download").route(web::get().to(ui::share::download)).route(web::post().to(ui::share::download)))
-            .service(web::resource("/s/{token}/download.zip").route(web::get().to(ui::share::download_zip)))
+            .service(
+                web::resource("/s/{token}/download")
+                    .route(web::get().to(ui::share::download))
+                    .route(web::post().to(ui::share::download)),
+            )
+            .service(
+                web::resource("/s/{token}/download.zip")
+                    .route(web::get().to(ui::share::download_zip)),
+            )
             .service(web::resource("/settings").route(web::get().to(ui::settings::show)))
-            .service(web::resource("/settings/app-password").route(web::post().to(ui::settings::create_app_password)))
-            .service(web::resource("/settings/password").route(web::post().to(ui::settings::change_password)))
-            .service(web::resource("/settings/profile").route(web::post().to(ui::settings::save_profile)))
-            .service(web::resource("/settings/ssh-key").route(web::post().to(ui::settings::add_ssh_key)))
-            .service(web::resource("/settings/ssh-key-delete").route(web::post().to(ui::settings::delete_ssh_key)))
-            .service(web::resource("/settings/share-delete").route(web::post().to(ui::settings::share_delete)))
-            .service(web::resource("/settings/app-password-delete").route(web::post().to(ui::settings::delete_app_password)))
-            .service(web::resource("/settings/app-password-rotate").route(web::post().to(ui::settings::rotate_app_password)))
+            .service(
+                web::resource("/settings/app-password")
+                    .route(web::post().to(ui::settings::create_app_password)),
+            )
+            .service(
+                web::resource("/settings/password")
+                    .route(web::post().to(ui::settings::change_password)),
+            )
+            .service(
+                web::resource("/settings/profile")
+                    .route(web::post().to(ui::settings::save_profile)),
+            )
+            .service(
+                web::resource("/settings/ssh-key").route(web::post().to(ui::settings::add_ssh_key)),
+            )
+            .service(
+                web::resource("/settings/ssh-key-delete")
+                    .route(web::post().to(ui::settings::delete_ssh_key)),
+            )
+            .service(
+                web::resource("/settings/share-delete")
+                    .route(web::post().to(ui::settings::share_delete)),
+            )
+            .service(
+                web::resource("/settings/app-password-delete")
+                    .route(web::post().to(ui::settings::delete_app_password)),
+            )
+            .service(
+                web::resource("/settings/app-password-rotate")
+                    .route(web::post().to(ui::settings::rotate_app_password)),
+            )
             .service(web::resource("/admin").route(web::get().to(ui::admin::dashboard)))
-            .service(web::resource("/admin/edit").route(web::get().to(ui::admin::edit_user_form)).route(web::post().to(ui::admin::edit_user_save)))
+            .service(
+                web::resource("/admin/edit")
+                    .route(web::get().to(ui::admin::edit_user_form))
+                    .route(web::post().to(ui::admin::edit_user_save)),
+            )
             .service(web::resource("/admin/user").route(web::post().to(ui::admin::create_user)))
-            .service(web::resource("/admin/password").route(web::post().to(ui::admin::set_password)))
-            .service(web::resource("/admin/share-delete").route(web::post().to(ui::admin::share_delete)))
+            .service(
+                web::resource("/admin/password").route(web::post().to(ui::admin::set_password)),
+            )
+            .service(
+                web::resource("/admin/share-delete").route(web::post().to(ui::admin::share_delete)),
+            )
             .service(web::resource("/admin/offboard").route(web::post().to(ui::admin::offboard)))
             .service(web::resource("/admin/onboard").route(web::post().to(ui::admin::onboard)))
             .service(web::resource("/admin/reindex").route(web::post().to(ui::admin::reindex)))
@@ -179,6 +245,16 @@ fn headers(user: &str, email: &str) -> Vec<(String, String)> {
             "application/x-www-form-urlencoded".to_string(),
         ),
     ]
+}
+
+/// Header auth for a member of the configured admin group. Role now follows
+/// `admin_group` membership on every header login (SEC-ARCH #4), so an admin
+/// authenticating without the group would be demoted; real Authelia always
+/// injects `Remote-Groups`, and these tests simulate that deployment.
+fn admin_headers(user: &str, email: &str) -> Vec<(String, String)> {
+    let mut h = headers(user, email);
+    h.push(("Remote-Groups".to_string(), "jcloud-admins".to_string()));
+    h
 }
 
 fn form_body(pairs: &[(&str, &str)]) -> Vec<u8> {
@@ -214,15 +290,17 @@ async fn file_browser_flow() {
     )
     .await;
     assert_eq!(status, 200, "mkdir");
-    assert!(data_dir
-        .join("users/browser/files/Reports")
-        .is_dir(), "folder created on disk");
+    assert!(
+        data_dir.join("users/browser/files/Reports").is_dir(),
+        "folder created on disk"
+    );
 
     // Upload a file into it (multipart).
     let boundary = "----jcloudtestboundary";
     let mut multipart: Vec<u8> = Vec::new();
     multipart.extend_from_slice(
-        format!("--{boundary}\r\nContent-Disposition: form-data; name=\"dir\"\r\n\r\nReports\r\n").as_bytes(),
+        format!("--{boundary}\r\nContent-Disposition: form-data; name=\"dir\"\r\n\r\nReports\r\n")
+            .as_bytes(),
     );
     multipart.extend_from_slice(
         format!(
@@ -238,10 +316,7 @@ async fn file_browser_flow() {
         "POST",
         "/files/upload",
         &[
-            (
-                "Remote-User".to_string(),
-                "browser".to_string(),
-            ),
+            ("Remote-User".to_string(), "browser".to_string()),
             (
                 "Content-Type".to_string(),
                 format!("multipart/form-data; boundary={boundary}"),
@@ -283,7 +358,14 @@ async fn file_browser_flow() {
         .await
         .expect("share row");
 
-    let (status, body) = http(server.addr, "GET", &format!("/s/{token}"), &[] as &[(&str, &str)], b"").await;
+    let (status, body) = http(
+        server.addr,
+        "GET",
+        &format!("/s/{token}"),
+        &[] as &[(&str, &str)],
+        b"",
+    )
+    .await;
     assert_eq!(status, 200, "share page (public)");
     assert!(String::from_utf8_lossy(&body).contains("quarter.txt"));
 
@@ -314,7 +396,12 @@ async fn file_browser_flow() {
     // headers, no session cookie, no Basic credentials).
     let raw = http_raw(server.addr, "GET", "/files", &[] as &[(&str, &str)], b"").await;
     assert_eq!(
-        raw.lines().next().unwrap().split_whitespace().nth(1).unwrap_or("0"),
+        raw.lines()
+            .next()
+            .unwrap()
+            .split_whitespace()
+            .nth(1)
+            .unwrap_or("0"),
         "302",
         "no credentials -> redirect"
     );
@@ -398,23 +485,16 @@ async fn files_tree_and_meta_json() {
     assert_eq!(status, 200, "mkdir");
 
     let note = b"# Original\n\nFirst draft.\n".to_vec();
-    let (ctype, body) = multipart(
-        "Docs",
-        &[("file", Some("note.md"), note.clone())],
-    );
+    let (ctype, body) = multipart("Docs", &[("file", Some("note.md"), note.clone())]);
     let upload_h: Vec<(String, String)> = vec![
         ("Remote-User".to_string(), "treemaster".to_string()),
-        ("Remote-Email".to_string(), "treemaster@example.com".to_string()),
+        (
+            "Remote-Email".to_string(),
+            "treemaster@example.com".to_string(),
+        ),
         ("Content-Type".to_string(), ctype),
     ];
-    let (status, _) = http(
-        server.addr,
-        "POST",
-        "/files/upload",
-        &upload_h,
-        &body,
-    )
-    .await;
+    let (status, _) = http(server.addr, "POST", "/files/upload", &upload_h, &body).await;
     assert_eq!(status, 200, "upload into Docs");
 
     let (ctype, body) = multipart(
@@ -423,28 +503,17 @@ async fn files_tree_and_meta_json() {
     );
     let upload_h2: Vec<(String, String)> = vec![
         ("Remote-User".to_string(), "treemaster".to_string()),
-        ("Remote-Email".to_string(), "treemaster@example.com".to_string()),
+        (
+            "Remote-Email".to_string(),
+            "treemaster@example.com".to_string(),
+        ),
         ("Content-Type".to_string(), ctype),
     ];
-    let (status, _) = http(
-        server.addr,
-        "POST",
-        "/files/upload",
-        &upload_h2,
-        &body,
-    )
-    .await;
+    let (status, _) = http(server.addr, "POST", "/files/upload", &upload_h2, &body).await;
     assert_eq!(status, 200, "upload to root");
 
     // Root listing: the folder sorts before the files.
-    let (status, body) = http(
-        server.addr,
-        "GET",
-        "/files/tree?dir=",
-        &json_h,
-        b"",
-    )
-    .await;
+    let (status, body) = http(server.addr, "GET", "/files/tree?dir=", &json_h, b"").await;
     assert_eq!(status, 200, "tree root");
     let root: serde_json::Value = serde_json::from_slice(&body).expect("tree json");
     let entries = root["entries"].as_array().expect("entries array");
@@ -454,14 +523,7 @@ async fn files_tree_and_meta_json() {
     assert_eq!(entries[1]["name"], "blob.bin");
 
     // Subdirectory listing with human-readable size + timestamps.
-    let (status, body) = http(
-        server.addr,
-        "GET",
-        "/files/tree?dir=Docs",
-        &json_h,
-        b"",
-    )
-    .await;
+    let (status, body) = http(server.addr, "GET", "/files/tree?dir=Docs", &json_h, b"").await;
     assert_eq!(status, 200, "tree subdir");
     let sub: serde_json::Value = serde_json::from_slice(&body).expect("tree json");
     let sub_entries = sub["entries"].as_array().expect("entries");
@@ -514,23 +576,9 @@ async fn files_tree_and_meta_json() {
     assert!(!bin["editable"].as_bool().unwrap());
 
     // Unknown directory / file -> 404 JSON.
-    let (status, _) = http(
-        server.addr,
-        "GET",
-        "/files/tree?dir=Nope",
-        &json_h,
-        b"",
-    )
-    .await;
+    let (status, _) = http(server.addr, "GET", "/files/tree?dir=Nope", &json_h, b"").await;
     assert_eq!(status, 404, "tree of missing dir");
-    let (status, _) = http(
-        server.addr,
-        "GET",
-        "/files/meta?file=nope.md",
-        &json_h,
-        b"",
-    )
-    .await;
+    let (status, _) = http(server.addr, "GET", "/files/meta?file=nope.md", &json_h, b"").await;
     assert_eq!(status, 404, "meta of missing file");
 
     server._handle.abort();
@@ -553,49 +601,35 @@ async fn file_editor_roundtrip() {
     let (ctype, body) = multipart(
         "",
         &[
-            ("file", Some("note.md"), b"# Original\n\nFirst draft.\n".to_vec()),
+            (
+                "file",
+                Some("note.md"),
+                b"# Original\n\nFirst draft.\n".to_vec(),
+            ),
             // 0xFF is invalid UTF-8 — a genuinely binary payload.
             ("file", Some("blob.bin"), vec![0xFF, 0xFE, 0xFD, 0x00]),
         ],
     );
     let upload_h: Vec<(String, String)> = vec![
         ("Remote-User".to_string(), "editorman".to_string()),
-        ("Remote-Email".to_string(), "editorman@example.com".to_string()),
+        (
+            "Remote-Email".to_string(),
+            "editorman@example.com".to_string(),
+        ),
         ("Content-Type".to_string(), ctype),
     ];
-    let (status, _) = http(
-        server.addr,
-        "POST",
-        "/files/upload",
-        &upload_h,
-        &body,
-    )
-    .await;
+    let (status, _) = http(server.addr, "POST", "/files/upload", &upload_h, &body).await;
     assert_eq!(status, 200, "upload");
 
     // The editor page pre-fills the file.
-    let (status, body) = http(
-        server.addr,
-        "GET",
-        "/files/edit?file=note.md",
-        &h,
-        b"",
-    )
-    .await;
+    let (status, body) = http(server.addr, "GET", "/files/edit?file=note.md", &h, b"").await;
     assert_eq!(status, 200, "editor page");
     let html = String::from_utf8_lossy(&body);
     assert!(html.contains("# Original"), "content pre-filled");
     assert!(html.contains("note.md"), "file named");
 
     // Capture the pre-edit ETag.
-    let (status, body) = http(
-        server.addr,
-        "GET",
-        "/files/meta?file=note.md",
-        &json_h,
-        b"",
-    )
-    .await;
+    let (status, body) = http(server.addr, "GET", "/files/meta?file=note.md", &json_h, b"").await;
     assert_eq!(status, 200);
     let before: serde_json::Value = serde_json::from_slice(&body).expect("meta json");
     let etag_before = before["etag"].as_str().unwrap().to_string();
@@ -606,10 +640,13 @@ async fn file_editor_roundtrip() {
         "POST",
         "/files/edit",
         &form_json,
-        &urlencoded_body(&[(
-            "file",
-            "note.md",
-        ), ("content", "# Edited\n\nSecond draft, much longer than before.\n")]),
+        &urlencoded_body(&[
+            ("file", "note.md"),
+            (
+                "content",
+                "# Edited\n\nSecond draft, much longer than before.\n",
+            ),
+        ]),
     )
     .await;
     assert_eq!(status, 200, "save");
@@ -620,14 +657,7 @@ async fn file_editor_roundtrip() {
     );
 
     // The ETag changed (the content length changed).
-    let (status, body) = http(
-        server.addr,
-        "GET",
-        "/files/meta?file=note.md",
-        &json_h,
-        b"",
-    )
-    .await;
+    let (status, body) = http(server.addr, "GET", "/files/meta?file=note.md", &json_h, b"").await;
     assert_eq!(status, 200);
     let after: serde_json::Value = serde_json::from_slice(&body).expect("meta json");
     assert_ne!(
@@ -649,17 +679,13 @@ async fn file_editor_roundtrip() {
     );
     let upload_h: Vec<(String, String)> = vec![
         ("Remote-User".to_string(), "editorman".to_string()),
-        ("Remote-Email".to_string(), "editorman@example.com".to_string()),
+        (
+            "Remote-Email".to_string(),
+            "editorman@example.com".to_string(),
+        ),
         ("Content-Type".to_string(), ctype),
     ];
-    let (status, _) = http(
-        server.addr,
-        "POST",
-        "/files/upload",
-        &upload_h,
-        &body,
-    )
-    .await;
+    let (status, _) = http(server.addr, "POST", "/files/upload", &upload_h, &body).await;
     assert_eq!(status, 200, "nested upload");
     let (status, body) = http(
         server.addr,
@@ -672,7 +698,10 @@ async fn file_editor_roundtrip() {
     assert_eq!(status, 200, "nested editor page");
     let page = String::from_utf8_lossy(&body);
     assert!(page.contains(">Docs</span>"), "Docs crumb links");
-    assert!(page.contains("/files?dir=Docs/Invoices"), "Invoices crumb deep-links");
+    assert!(
+        page.contains("/files?dir=Docs/Invoices"),
+        "Invoices crumb deep-links"
+    );
     assert!(page.contains(">Invoices</span>"), "Invoices crumb links");
     assert!(
         page.contains("aria-current=\"page\""),
@@ -722,14 +751,7 @@ async fn share_json_create_and_revoke() {
         ("Remote-Email".to_string(), "sharer@example.com".to_string()),
         ("Content-Type".to_string(), ctype),
     ];
-    let (status, _) = http(
-        server.addr,
-        "POST",
-        "/files/upload",
-        &upload_h,
-        &body,
-    )
-    .await;
+    let (status, _) = http(server.addr, "POST", "/files/upload", &upload_h, &body).await;
     assert_eq!(status, 200, "upload");
 
     // Create a password-protected share through the JSON endpoint.
@@ -745,7 +767,10 @@ async fn share_json_create_and_revoke() {
     let created: serde_json::Value = serde_json::from_slice(&body).expect("share json");
     let token = created["token"].as_str().unwrap().to_string();
     let url = created["url"].as_str().unwrap().to_string();
-    assert!(url.ends_with(&format!("/s/{token}")), "url points at the share");
+    assert!(
+        url.ends_with(&format!("/s/{token}")),
+        "url points at the share"
+    );
 
     // The detail payload lists the share as password-protected.
     let (status, body) = http(
@@ -762,7 +787,12 @@ async fn share_json_create_and_revoke() {
     assert_eq!(shares.len(), 1);
     assert_eq!(shares[0]["token"].as_str().unwrap(), token);
     assert!(shares[0]["password_protected"].as_bool().unwrap());
-    assert!(shares[0]["url"].as_str().unwrap().ends_with(&format!("/s/{token}")));
+    assert!(
+        shares[0]["url"]
+            .as_str()
+            .unwrap()
+            .ends_with(&format!("/s/{token}"))
+    );
 
     // The public page works.
     let (status, _) = http(
@@ -851,16 +881,13 @@ async fn share_directory_tree() {
     .await;
     assert_eq!(status, 200, "mkdir Reports/Sub");
 
-    let upload = |dir: &'static str, name: &'static str, content: &'static str| {
-        async move {
-            let (ctype, body) =
-                multipart(dir, &[( "file", Some(name), content.as_bytes().to_vec())]);
-            let hdrs = vec![
-                ("Remote-User".to_string(), "dirowner".to_string()),
-                ("Content-Type".to_string(), ctype),
-            ];
-            http(server.addr, "POST", "/files/upload", &hdrs, &body).await
-        }
+    let upload = |dir: &'static str, name: &'static str, content: &'static str| async move {
+        let (ctype, body) = multipart(dir, &[("file", Some(name), content.as_bytes().to_vec())]);
+        let hdrs = vec![
+            ("Remote-User".to_string(), "dirowner".to_string()),
+            ("Content-Type".to_string(), ctype),
+        ];
+        http(server.addr, "POST", "/files/upload", &hdrs, &body).await
     };
     let (status, _) = upload("Reports", "quarter.txt", "Q3 numbers look good").await;
     assert_eq!(status, 200, "upload quarter.txt");
@@ -868,12 +895,7 @@ async fn share_directory_tree() {
     assert_eq!(status, 200, "upload deep.txt");
 
     /// Create a share through the JSON endpoint and return its token.
-    async fn create_share(
-        addr: SocketAddr,
-        file: &str,
-        password: &str,
-        expires: &str,
-    ) -> String {
+    async fn create_share(addr: SocketAddr, file: &str, password: &str, expires: &str) -> String {
         let mut h = headers("dirowner", "dirowner@example.com");
         h.push(("Accept".to_string(), "application/json".to_string()));
         let mut pairs: Vec<(&str, &str)> = vec![("file", file)];
@@ -883,8 +905,7 @@ async fn share_directory_tree() {
         if !expires.is_empty() {
             pairs.push(("expires", expires));
         }
-        let (status, body) =
-            http(addr, "POST", "/files/share", &h, &urlencoded_body(&pairs)).await;
+        let (status, body) = http(addr, "POST", "/files/share", &h, &urlencoded_body(&pairs)).await;
         assert_eq!(status, 200, "share created");
         let json: serde_json::Value = serde_json::from_slice(&body).expect("share json");
         json["token"].as_str().unwrap_or_default().to_string()
@@ -990,7 +1011,9 @@ async fn share_directory_tree() {
     )
     .await;
     assert!(
-        String::from_utf8_lossy(&raw).to_ascii_lowercase().contains("content-disposition"),
+        String::from_utf8_lossy(&raw)
+            .to_ascii_lowercase()
+            .contains("content-disposition"),
         "zip disposition"
     );
     let sep = raw
@@ -999,13 +1022,19 @@ async fn share_directory_tree() {
         .map(|i| i + 4)
         .unwrap_or(raw.len());
     let zip = &raw[sep..];
-    assert!(zip.windows(4).any(|w| w == b"PK\x03\x04"), "zip local file header");
+    assert!(
+        zip.windows(4).any(|w| w == b"PK\x03\x04"),
+        "zip local file header"
+    );
     assert!(
         zip.windows(4).any(|w| w == b"PK\x05\x06"),
         "zip end-of-central-directory"
     );
     let text = String::from_utf8_lossy(zip);
-    assert!(text.contains("quarter.txt"), "zip contains the top-level file");
+    assert!(
+        text.contains("quarter.txt"),
+        "zip contains the top-level file"
+    );
     assert!(
         text.contains("Sub/deep.txt"),
         "zip contains the nested file"
@@ -1040,7 +1069,10 @@ async fn share_directory_tree() {
     assert_eq!(status, 200, "locked folder landing");
     let html = String::from_utf8_lossy(&body).to_string();
     assert!(html.contains("Access Password"), "password form shown");
-    assert!(!html.contains("quarter.txt"), "contents hidden while locked");
+    assert!(
+        !html.contains("quarter.txt"),
+        "contents hidden while locked"
+    );
 
     let (status, body) = http(
         server.addr,
@@ -1189,14 +1221,16 @@ async fn reindex_preserves_shares() {
     // Seed an admin (the first user bootstraps as one, but be explicit).
     let mut cfg = config::AppConfig::default();
     cfg.server.data_dir = data_dir.clone();
+    // The tests simulate the Caddy + Authelia deployment: header auth must
+    // be explicitly enabled now that it defaults to off (SEC-ARCH #4).
+    cfg.auth.proxy_mode = true;
     auth::users::create_user(&pool, &cfg, "reidxadmin", "reidxadmin@example.com", "admin")
         .await
         .expect("admin");
     let admin_h = headers("reidxadmin", "reidxadmin@example.com");
 
     // A shared file and a shared directory with a nested file.
-    let (ctype, body) =
-        multipart("", &[("file", Some("top.txt"), b"top payload".to_vec())]);
+    let (ctype, body) = multipart("", &[("file", Some("top.txt"), b"top payload".to_vec())]);
     let upload_h = vec![
         ("Remote-User".to_string(), "reidxadmin".to_string()),
         ("Content-Type".to_string(), ctype),
@@ -1357,6 +1391,9 @@ async fn aborted_upload_leaves_no_orphans() {
     let pool = db::init_pool(&server.data_dir).await.expect("pool");
     let mut cfg = config::AppConfig::default();
     cfg.server.data_dir = data_dir.clone();
+    // The tests simulate the Caddy + Authelia deployment: header auth must
+    // be explicitly enabled now that it defaults to off (SEC-ARCH #4).
+    cfg.auth.proxy_mode = true;
     auth::users::create_user(&pool, &cfg, "abortadmin", "abortadmin@example.com", "admin")
         .await
         .expect("user");
@@ -1438,6 +1475,9 @@ async fn upload_leaves_no_staging_dirs() {
     let pool = db::init_pool(&server.data_dir).await.expect("pool");
     let mut cfg = config::AppConfig::default();
     cfg.server.data_dir = data_dir.clone();
+    // The tests simulate the Caddy + Authelia deployment: header auth must
+    // be explicitly enabled now that it defaults to off (SEC-ARCH #4).
+    cfg.auth.proxy_mode = true;
     auth::users::create_user(&pool, &cfg, "pruneadmin", "pruneadmin@example.com", "admin")
         .await
         .expect("user");
@@ -1446,7 +1486,11 @@ async fn upload_leaves_no_staging_dirs() {
     let (ctype, body) = multipart(
         "",
         &[
-            ("file", Some("Staging/Deep/note.txt"), b"staged content".to_vec()),
+            (
+                "file",
+                Some("Staging/Deep/note.txt"),
+                b"staged content".to_vec(),
+            ),
             ("file", Some("flat.txt"), b"flat content".to_vec()),
         ],
     );
@@ -1499,6 +1543,9 @@ async fn upload_batched_etags_match_reindex() {
     let pool = db::init_pool(&server.data_dir).await.expect("pool");
     let mut cfg = config::AppConfig::default();
     cfg.server.data_dir = data_dir.clone();
+    // The tests simulate the Caddy + Authelia deployment: header auth must
+    // be explicitly enabled now that it defaults to off (SEC-ARCH #4).
+    cfg.auth.proxy_mode = true;
     auth::users::create_user(&pool, &cfg, "etaguser", "etaguser@example.com", "admin")
         .await
         .expect("user");
@@ -1553,7 +1600,10 @@ async fn upload_batched_etags_match_reindex() {
     assert_eq!(status, 200, "reindex");
 
     let after = all_etags(&pool).await;
-    assert_eq!(before, after, "batched upload propagation converges with the re-index");
+    assert_eq!(
+        before, after,
+        "batched upload propagation converges with the re-index"
+    );
 
     server._handle.abort();
     std::fs::remove_dir_all(&data_dir).ok();
@@ -1569,6 +1619,9 @@ async fn sweep_stale_parts_deletes_orphans() {
     let pool = db::init_pool(&data_dir).await.expect("pool");
     let mut cfg = config::AppConfig::default();
     cfg.server.data_dir = data_dir.clone();
+    // The tests simulate the Caddy + Authelia deployment: header auth must
+    // be explicitly enabled now that it defaults to off (SEC-ARCH #4).
+    cfg.auth.proxy_mode = true;
     auth::users::create_user(&pool, &cfg, "sweepuser", "sweepuser@example.com", "admin")
         .await
         .expect("user");
@@ -1595,8 +1648,7 @@ async fn sweep_stale_parts_deletes_orphans() {
         .set_times(std::fs::FileTimes::new().set_modified(old_time))
         .unwrap();
     // A fresh staging file: an upload could be in flight — must survive.
-    std::fs::write(root.join("fresh.1797691729000000000.part"), b"in flight")
-        .expect("fresh part");
+    std::fs::write(root.join("fresh.1797691729000000000.part"), b"in flight").expect("fresh part");
     // A genuine user file that merely ends in .part — must survive.
     std::fs::write(root.join("archive.part"), b"user data").expect("user file");
 
@@ -1624,11 +1676,23 @@ async fn sweep_stale_parts_deletes_orphans() {
         "stale file + its emptied hidden dir + the pre-existing empty hidden dir"
     );
     assert!(!old.exists(), "stale staging file removed");
-    assert!(!root.join(".Old").exists(), "its emptied hidden dir removed");
+    assert!(
+        !root.join(".Old").exists(),
+        "its emptied hidden dir removed"
+    );
     assert!(!empty_hidden.exists(), "empty hidden dir removed");
-    assert!(root.join("fresh.1797691729000000000.part").exists(), "fresh staging file survives");
-    assert!(root.join("archive.part").exists(), "user .part file survives");
-    assert!(root.join("sub").join("keep.txt").exists(), "untouched user dir survives");
+    assert!(
+        root.join("fresh.1797691729000000000.part").exists(),
+        "fresh staging file survives"
+    );
+    assert!(
+        root.join("archive.part").exists(),
+        "user .part file survives"
+    );
+    assert!(
+        root.join("sub").join("keep.txt").exists(),
+        "untouched user dir survives"
+    );
 
     let after: i64 = sqlx::query_scalar("SELECT used_bytes FROM users WHERE id = ?")
         .bind(&user_id)
@@ -1652,6 +1716,9 @@ async fn share_listing_panels() {
     // Seed an admin and a regular user.
     let mut cfg = config::AppConfig::default();
     cfg.server.data_dir = data_dir.clone();
+    // The tests simulate the Caddy + Authelia deployment: header auth must
+    // be explicitly enabled now that it defaults to off (SEC-ARCH #4).
+    cfg.auth.proxy_mode = true;
     auth::users::create_user(&pool, &cfg, "overlord", "overlord@example.com", "admin")
         .await
         .expect("admin");
@@ -1677,7 +1744,13 @@ async fn share_listing_panels() {
     upload(server.addr, "overlord", "overlord-notes.txt").await;
 
     /// Create a share through the JSON endpoint and return its token.
-    async fn create_share(addr: SocketAddr, user: &str, file: &str, password: &str, expires: &str) -> String {
+    async fn create_share(
+        addr: SocketAddr,
+        user: &str,
+        file: &str,
+        password: &str,
+        expires: &str,
+    ) -> String {
         let mut h = headers(user, &format!("{user}@example.com"));
         h.push(("Accept".to_string(), "application/json".to_string()));
         let mut pairs: Vec<(&str, &str)> = vec![("file", file)];
@@ -1694,11 +1767,19 @@ async fn share_listing_panels() {
     }
 
     let m_password = create_share(
-        server.addr, "mallory", "mallory-report.txt", "pw1", "2099-01-02",
+        server.addr,
+        "mallory",
+        "mallory-report.txt",
+        "pw1",
+        "2099-01-02",
     )
     .await;
     let m_expired = create_share(
-        server.addr, "mallory", "mallory-report.txt", "", "2000-01-01",
+        server.addr,
+        "mallory",
+        "mallory-report.txt",
+        "",
+        "2000-01-01",
     )
     .await;
     let o_open = create_share(server.addr, "overlord", "overlord-notes.txt", "", "").await;
@@ -1709,9 +1790,18 @@ async fn share_listing_panels() {
     let html = String::from_utf8_lossy(&body).to_string();
     assert!(html.contains("Public Share Links"), "shares panel heading");
     assert!(html.contains("mallory-report.txt"), "mallory's item listed");
-    assert!(html.contains("overlord-notes.txt"), "overlord's item listed");
-    assert!(html.contains(&format!("/s/{m_password}")), "mallory share link");
-    assert!(html.contains(&format!("/s/{o_open}")), "overlord share link");
+    assert!(
+        html.contains("overlord-notes.txt"),
+        "overlord's item listed"
+    );
+    assert!(
+        html.contains(&format!("/s/{m_password}")),
+        "mallory share link"
+    );
+    assert!(
+        html.contains(&format!("/s/{o_open}")),
+        "overlord share link"
+    );
     // Password state badges.
     assert!(html.contains(">Set<"), "password-set badge");
     assert!(html.contains(">Open<"), "open badge");
@@ -1720,17 +1810,35 @@ async fn share_listing_panels() {
     assert!(html.contains("expired 2000-01-01"), "past expiry shown");
     assert!(html.contains("Never"), "no-expiry share shown");
     assert!(html.contains("3 links"), "share count summary");
-    assert!(html.contains("2 active"), "active count (the expired one excluded)");
+    assert!(
+        html.contains("2 active"),
+        "active count (the expired one excluded)"
+    );
 
     // Settings page: only mallory's own shares.
     let (status, body) = http(server.addr, "GET", "/settings", &mallory_h, b"").await;
     assert_eq!(status, 200, "settings page");
     let html = String::from_utf8_lossy(&body).to_string();
-    assert!(html.contains("My Public Share Links"), "shares card heading");
-    assert!(html.contains(&format!("/s/{m_password}")), "own share listed");
-    assert!(html.contains(&format!("/s/{m_expired}")), "expired own share listed");
-    assert!(!html.contains(&format!("/s/{o_open}")), "other user's share hidden");
-    assert!(!html.contains("overlord-notes.txt"), "other user's item hidden");
+    assert!(
+        html.contains("My Public Share Links"),
+        "shares card heading"
+    );
+    assert!(
+        html.contains(&format!("/s/{m_password}")),
+        "own share listed"
+    );
+    assert!(
+        html.contains(&format!("/s/{m_expired}")),
+        "expired own share listed"
+    );
+    assert!(
+        !html.contains(&format!("/s/{o_open}")),
+        "other user's share hidden"
+    );
+    assert!(
+        !html.contains("overlord-notes.txt"),
+        "other user's item hidden"
+    );
 
     // A non-admin cannot reach the admin console.
     let (status, _) = http(server.addr, "GET", "/admin", &mallory_h, b"").await;
@@ -1753,8 +1861,14 @@ async fn share_listing_panels() {
     let (status, body) = http(server.addr, "GET", "/settings", &mallory_h, b"").await;
     assert_eq!(status, 200);
     let html = String::from_utf8_lossy(&body).to_string();
-    assert!(!html.contains(&format!("/s/{m_password}")), "revoked share gone");
-    assert!(html.contains(&format!("/s/{m_expired}")), "sibling share remains");
+    assert!(
+        !html.contains(&format!("/s/{m_password}")),
+        "revoked share gone"
+    );
+    assert!(
+        html.contains(&format!("/s/{m_expired}")),
+        "sibling share remains"
+    );
 
     // Settings revoke is owner-scoped: another user's token 404s.
     let (status, _) = http(
@@ -1784,14 +1898,20 @@ async fn share_listing_panels() {
     let (status, body) = http(server.addr, "GET", "/settings", &mallory_h, b"").await;
     assert_eq!(status, 200);
     let html = String::from_utf8_lossy(&body).to_string();
-    assert!(html.contains("No public share links yet."), "empty state after revokes");
+    assert!(
+        html.contains("No public share links yet."),
+        "empty state after revokes"
+    );
 
     // Admin console empty state for the revoked shares.
     let (status, body) = http(server.addr, "GET", "/admin", &admin_h, b"").await;
     assert_eq!(status, 200);
     let html = String::from_utf8_lossy(&body).to_string();
     assert!(html.contains("1 links"), "only overlord's share remains");
-    assert!(!html.contains(&format!("/s/{m_password}")), "revoked share gone from admin view");
+    assert!(
+        !html.contains(&format!("/s/{m_password}")),
+        "revoked share gone from admin view"
+    );
 
     server._handle.abort();
     std::fs::remove_dir_all(&data_dir).ok();
@@ -1828,9 +1948,7 @@ async fn upload_multi_file_interleaved_mtimes() {
     assert_eq!(ok["saved"].as_array().unwrap().len(), 2);
 
     for (name, want) in [("alpha.txt", old), ("beta.txt", new)] {
-        let path = data_dir
-            .join("users/uploadmaster/files")
-            .join(name);
+        let path = data_dir.join("users/uploadmaster/files").join(name);
         let meta = std::fs::metadata(&path).unwrap();
         let secs = meta
             .modified()
@@ -1884,8 +2002,12 @@ async fn upload_directory_tree_preserves_structure() {
     let ok: serde_json::Value = serde_json::from_slice(&resp).expect("upload json");
     assert!(ok["ok"].as_bool().unwrap());
     let saved = ok["saved"].as_array().expect("saved array");
-    let expected: serde_json::Value =
-        serde_json::json!(["README.md", "Photos/2024/beach.jpg", "Photos/notes.txt", "trav.txt"]);
+    let expected: serde_json::Value = serde_json::json!([
+        "README.md",
+        "Photos/2024/beach.jpg",
+        "Photos/notes.txt",
+        "trav.txt"
+    ]);
     assert_eq!(
         saved,
         expected.as_array().unwrap(),
@@ -1904,7 +2026,10 @@ async fn upload_directory_tree_preserves_structure() {
         std::fs::read_to_string(files_root.join("Photos/notes.txt")).unwrap(),
         "field notes\n"
     );
-    assert_eq!(std::fs::read_to_string(files_root.join("README.md")).unwrap(), "# top level\n");
+    assert_eq!(
+        std::fs::read_to_string(files_root.join("README.md")).unwrap(),
+        "# top level\n"
+    );
     // The `../trav.txt` segment was sanitized to `trav.txt` in the root.
     assert!(files_root.join("trav.txt").is_file());
     assert!(!data_dir.join("users/foldermaster/trav.txt").exists());
@@ -1939,7 +2064,10 @@ async fn upload_directory_tree_preserves_structure() {
         .map(|e| e["name"].as_str().unwrap())
         .collect();
     assert!(names.contains(&"Photos"), "folder present: {names:?}");
-    assert!(names.contains(&"EmptyFolder"), "empty folder present: {names:?}");
+    assert!(
+        names.contains(&"EmptyFolder"),
+        "empty folder present: {names:?}"
+    );
     assert!(names.contains(&"README.md"));
     assert!(names.contains(&"trav.txt"));
 
@@ -1969,7 +2097,10 @@ async fn upload_directory_tree_preserves_structure() {
     assert_eq!(status, 200, "dir meta");
     let dir_meta: serde_json::Value = serde_json::from_slice(&body).expect("meta json");
     assert!(dir_meta["is_dir"].as_bool().unwrap());
-    assert!(dir_meta["indexed"].as_bool().unwrap(), "intermediate dir indexed");
+    assert!(
+        dir_meta["indexed"].as_bool().unwrap(),
+        "intermediate dir indexed"
+    );
 
     // Empty folder is indexed too.
     let (status, body) = http(
@@ -1983,7 +2114,10 @@ async fn upload_directory_tree_preserves_structure() {
     assert_eq!(status, 200, "empty dir meta");
     let empty_meta: serde_json::Value = serde_json::from_slice(&body).expect("meta json");
     assert!(empty_meta["is_dir"].as_bool().unwrap());
-    assert!(empty_meta["indexed"].as_bool().unwrap(), "empty folder indexed");
+    assert!(
+        empty_meta["indexed"].as_bool().unwrap(),
+        "empty folder indexed"
+    );
 
     server._handle.abort();
     std::fs::remove_dir_all(&data_dir).ok();
@@ -2000,11 +2134,15 @@ async fn upload_preserves_mtime() {
     let boundary = "----jcloudtestboundary";
     let mut multipart: Vec<u8> = Vec::new();
     multipart.extend_from_slice(
-        format!("--{boundary}\r\nContent-Disposition: form-data; name=\"dir\"\r\n\r\n\r\n").as_bytes(),
+        format!("--{boundary}\r\nContent-Disposition: form-data; name=\"dir\"\r\n\r\n\r\n")
+            .as_bytes(),
     );
     // 1600000000 = 2020-09-13T08:26:40Z, as File.lastModified/1000.
     multipart.extend_from_slice(
-        format!("--{boundary}\r\nContent-Disposition: form-data; name=\"mtime\"\r\n\r\n1600000000\r\n").as_bytes(),
+        format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"mtime\"\r\n\r\n1600000000\r\n"
+        )
+        .as_bytes(),
     );
     multipart.extend_from_slice(
         format!(
@@ -2034,8 +2172,8 @@ async fn upload_preserves_mtime() {
     let uploaded = data_dir.join("users/upman/files/stamped.txt");
     assert!(uploaded.is_file(), "file written to disk");
     let meta = std::fs::metadata(&uploaded).expect("uploaded file");
-    let expected = std::time::SystemTime::UNIX_EPOCH
-        + std::time::Duration::from_secs(1_600_000_000);
+    let expected =
+        std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000);
     assert_eq!(
         meta.modified().expect("mtime"),
         expected,
@@ -2053,7 +2191,14 @@ async fn settings_flow() {
     let server = spawn_server(data_dir.clone()).await;
     let h = headers("settling", "settling@example.com");
 
-    let (status, _) = http(server.addr, "POST", "/settings/app-password", &h, &form_body(&[("device_name", "Laptop")])).await;
+    let (status, _) = http(
+        server.addr,
+        "POST",
+        "/settings/app-password",
+        &h,
+        &form_body(&[("device_name", "Laptop")]),
+    )
+    .await;
     assert_eq!(status, 200, "app password generated");
 
     let pool = db::init_pool(&server.data_dir).await.expect("pool");
@@ -2068,7 +2213,13 @@ async fn settings_flow() {
         "POST",
         "/settings/ssh-key",
         &h,
-        &form_body(&[("title", "workstation"), ("public_key", "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GkUL")]),
+        &form_body(&[
+            ("title", "workstation"),
+            (
+                "public_key",
+                "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GkUL",
+            ),
+        ]),
     )
     .await;
     assert_eq!(status, 200, "ssh key added");
@@ -2235,6 +2386,9 @@ async fn admin_flow() {
     // Seed an admin user.
     let mut cfg = config::AppConfig::default();
     cfg.server.data_dir = data_dir.clone();
+    // The tests simulate the Caddy + Authelia deployment: header auth must
+    // be explicitly enabled now that it defaults to off (SEC-ARCH #4).
+    cfg.auth.proxy_mode = true;
     let admin = auth::users::create_user(&pool, &cfg, "overlord", "overlord@example.com", "admin")
         .await
         .expect("admin");
@@ -2251,7 +2405,11 @@ async fn admin_flow() {
         "POST",
         "/admin/user",
         &h,
-        &form_body(&[("username", "newbie"), ("email", "newbie@example.com"), ("quota_gb", "7")]),
+        &form_body(&[
+            ("username", "newbie"),
+            ("email", "newbie@example.com"),
+            ("quota_gb", "7"),
+        ]),
     )
     .await;
     assert_eq!(status, 200, "create user");
@@ -2285,15 +2443,17 @@ async fn admin_flow() {
     )
     .await;
     assert_eq!(status, 200, "offboard");
-    let status_row: String =
-        sqlx::query_scalar("SELECT status FROM users WHERE id = ?")
-            .bind(&user_id)
-            .fetch_one(&pool)
-            .await
-            .expect("status");
+    let status_row: String = sqlx::query_scalar("SELECT status FROM users WHERE id = ?")
+        .bind(&user_id)
+        .fetch_one(&pool)
+        .await
+        .expect("status");
     assert_eq!(status_row, "offboarded");
     let archives = data_dir.join("archives");
-    assert!(archives.is_dir() && std::fs::read_dir(archives).unwrap().count() == 1, "archive stored");
+    assert!(
+        archives.is_dir() && std::fs::read_dir(archives).unwrap().count() == 1,
+        "archive stored"
+    );
 
     // Re-enable.
     let (status, _) = http(
@@ -2305,12 +2465,11 @@ async fn admin_flow() {
     )
     .await;
     assert_eq!(status, 200, "onboard");
-    let status_row: String =
-        sqlx::query_scalar("SELECT status FROM users WHERE id = ?")
-            .bind(&user_id)
-            .fetch_one(&pool)
-            .await
-            .expect("status");
+    let status_row: String = sqlx::query_scalar("SELECT status FROM users WHERE id = ?")
+        .bind(&user_id)
+        .fetch_one(&pool)
+        .await
+        .expect("status");
     assert_eq!(status_row, "active");
 
     server._handle.abort();
@@ -2328,13 +2487,16 @@ async fn admin_edit_flow() {
 
     let mut cfg = config::AppConfig::default();
     cfg.server.data_dir = data_dir.clone();
+    // The tests simulate the Caddy + Authelia deployment: header auth must
+    // be explicitly enabled now that it defaults to off (SEC-ARCH #4).
+    cfg.auth.proxy_mode = true;
     let admin = auth::users::create_user(&pool, &cfg, "overlord", "overlord@example.com", "admin")
         .await
         .expect("admin");
     let newbie = auth::users::create_user(&pool, &cfg, "newbie", "newbie@example.com", "user")
         .await
         .expect("user");
-    let h = headers("overlord", "overlord@example.com");
+    let h = admin_headers("overlord", "overlord@example.com");
     let plain = headers("newbie", "newbie@example.com");
 
     // --- GET /admin/edit: pre-filled form for admins, 403 for everyone else.
@@ -2370,13 +2532,12 @@ async fn admin_edit_flow() {
         String::from_utf8_lossy(&body).contains("updated"),
         "confirmation message"
     );
-    let row: (String, String, i64) = sqlx::query_as(
-        "SELECT display_name, email, quota_bytes FROM users WHERE id = ?",
-    )
-    .bind(&newbie.id)
-    .fetch_one(&pool)
-    .await
-    .expect("row");
+    let row: (String, String, i64) =
+        sqlx::query_as("SELECT display_name, email, quota_bytes FROM users WHERE id = ?")
+            .bind(&newbie.id)
+            .fetch_one(&pool)
+            .await
+            .expect("row");
     assert_eq!(row.0, "Newton Newbie", "display name changed");
     assert_eq!(row.1, "newton@example.com", "email changed");
     assert_eq!(row.2, 11 * 1024 * 1024 * 1024, "quota changed");
@@ -2391,7 +2552,10 @@ async fn admin_edit_flow() {
     .await
     .expect("audit row");
     assert!(audit.1.contains("display_name"), "diff records the field");
-    assert!(audit.1.contains("Newton Newbie"), "diff records the new value");
+    assert!(
+        audit.1.contains("Newton Newbie"),
+        "diff records the new value"
+    );
     assert!(audit.1.contains("quota_bytes"), "diff records the quota");
 
     // Blank quota means unlimited.
@@ -2452,7 +2616,10 @@ async fn admin_edit_flow() {
         "POST",
         "/settings/profile",
         &plain,
-        &form_body(&[("display_name", "N. Newbie"), ("email", "newton2@example.com")]),
+        &form_body(&[
+            ("display_name", "N. Newbie"),
+            ("email", "newton2@example.com"),
+        ]),
     )
     .await;
     assert_eq!(status, 200, "profile saved");
@@ -2460,13 +2627,12 @@ async fn admin_edit_flow() {
         String::from_utf8_lossy(&body).contains("Profile updated"),
         "confirmation message"
     );
-    let row: (String, String) = sqlx::query_as(
-        "SELECT display_name, email FROM users WHERE id = ?",
-    )
-    .bind(&newbie.id)
-    .fetch_one(&pool)
-    .await
-    .expect("row");
+    let row: (String, String) =
+        sqlx::query_as("SELECT display_name, email FROM users WHERE id = ?")
+            .bind(&newbie.id)
+            .fetch_one(&pool)
+            .await
+            .expect("row");
     assert_eq!(row.0, "N. Newbie");
     assert_eq!(row.1, "newton2@example.com");
 
@@ -2476,7 +2642,10 @@ async fn admin_edit_flow() {
         "POST",
         "/settings/profile",
         &plain,
-        &form_body(&[("display_name", "N. Newbie"), ("email", "overlord@example.com")]),
+        &form_body(&[
+            ("display_name", "N. Newbie"),
+            ("email", "overlord@example.com"),
+        ]),
     )
     .await;
     assert_eq!(status, 400, "duplicate email rejected");
@@ -2655,7 +2824,8 @@ async fn share_password_and_expiry() {
     let boundary = "----jcloudtestboundary";
     let mut multipart: Vec<u8> = Vec::new();
     multipart.extend_from_slice(
-        format!("--{boundary}\r\nContent-Disposition: form-data; name=\"dir\"\r\n\r\nLockers\r\n").as_bytes(),
+        format!("--{boundary}\r\nContent-Disposition: form-data; name=\"dir\"\r\n\r\nLockers\r\n")
+            .as_bytes(),
     );
     multipart.extend_from_slice(
         format!(
@@ -2704,12 +2874,11 @@ async fn share_password_and_expiry() {
     assert_eq!(status, 200, "expiry share created");
 
     let pool = db::init_pool(&server.data_dir).await.expect("pool");
-    let rows: Vec<(String, Option<String>, Option<String>)> = sqlx::query_as(
-        "SELECT token, password_hash, expires_at FROM public_shares ORDER BY rowid",
-    )
-    .fetch_all(&pool)
-    .await
-    .expect("share rows");
+    let rows: Vec<(String, Option<String>, Option<String>)> =
+        sqlx::query_as("SELECT token, password_hash, expires_at FROM public_shares ORDER BY rowid")
+            .fetch_all(&pool)
+            .await
+            .expect("share rows");
     assert_eq!(rows.len(), 2, "two shares");
     let (token_a, hash_a, exp_a) = &rows[0];
     let (token_b, hash_b, exp_b) = &rows[1];
@@ -2717,7 +2886,10 @@ async fn share_password_and_expiry() {
     assert!(exp_a.is_none(), "share A has no expiry");
     assert!(hash_b.is_none(), "share B has no password");
     assert!(
-        exp_b.as_deref().unwrap_or("").starts_with("2020-01-01T23:59:59Z"),
+        exp_b
+            .as_deref()
+            .unwrap_or("")
+            .starts_with("2020-01-01T23:59:59Z"),
         "share B expiry stored end-of-day UTC: {exp_b:?}"
     );
 
@@ -2880,11 +3052,16 @@ async fn local_login_and_session() {
     // Provision a user and give them a local password directly in the DB.
     let mut cfg = config::AppConfig::default();
     cfg.server.data_dir = data_dir.clone();
+    // The tests simulate the Caddy + Authelia deployment: header auth must
+    // be explicitly enabled now that it defaults to off (SEC-ARCH #4).
+    cfg.auth.proxy_mode = true;
     let user = auth::users::create_user(&pool, &cfg, "loginny", "loginny@example.com", "user")
         .await
         .expect("create user");
     let hash = auth::passwords::hash_password("s3cret-pass").expect("hash");
-    auth::users::set_password(&pool, &user.id, &hash).await.expect("set password");
+    auth::users::set_password(&pool, &user.id, &hash)
+        .await
+        .expect("set password");
 
     // Wrong password -> login page re-rendered with an error, no cookie.
     let raw = http_raw(
@@ -2896,7 +3073,12 @@ async fn local_login_and_session() {
     )
     .await;
     assert_eq!(
-        raw.lines().next().unwrap().split_whitespace().nth(1).unwrap_or("0"),
+        raw.lines()
+            .next()
+            .unwrap()
+            .split_whitespace()
+            .nth(1)
+            .unwrap_or("0"),
         "200",
         "wrong password re-renders the login page"
     );
@@ -2913,7 +3095,12 @@ async fn local_login_and_session() {
     )
     .await;
     assert_eq!(
-        raw.lines().next().unwrap().split_whitespace().nth(1).unwrap_or("0"),
+        raw.lines()
+            .next()
+            .unwrap()
+            .split_whitespace()
+            .nth(1)
+            .unwrap_or("0"),
         "302",
         "successful login redirects"
     );
@@ -2924,21 +3111,19 @@ async fn local_login_and_session() {
     let auth_cookie = [("Cookie".to_string(), cookie_pair.clone())];
 
     // The session cookie grants web-UI access.
-    let (status, body) = http(
-        server.addr,
-        "GET",
-        "/files",
-        &auth_cookie,
-        b"",
-    )
-    .await;
+    let (status, body) = http(server.addr, "GET", "/files", &auth_cookie, b"").await;
     assert_eq!(status, 200, "session cookie authorizes /files");
     assert!(String::from_utf8_lossy(&body).contains("loginny"));
 
     // GET /login while already signed in -> straight to /files.
     let raw = http_raw(server.addr, "GET", "/login", &auth_cookie, b"").await;
     assert_eq!(
-        raw.lines().next().unwrap().split_whitespace().nth(1).unwrap_or("0"),
+        raw.lines()
+            .next()
+            .unwrap()
+            .split_whitespace()
+            .nth(1)
+            .unwrap_or("0"),
         "302",
         "already signed in"
     );
@@ -2951,13 +3136,21 @@ async fn local_login_and_session() {
         "/settings/password",
         &[
             ("Cookie".to_string(), cookie_pair.clone()),
-            ("Content-Type".to_string(), "application/x-www-form-urlencoded".to_string()),
+            (
+                "Content-Type".to_string(),
+                "application/x-www-form-urlencoded".to_string(),
+            ),
         ],
         &form_body(&[("current", "wrong"), ("password", "brand-new-1")]),
     )
     .await;
     assert_eq!(
-        raw.lines().next().unwrap().split_whitespace().nth(1).unwrap_or("0"),
+        raw.lines()
+            .next()
+            .unwrap()
+            .split_whitespace()
+            .nth(1)
+            .unwrap_or("0"),
         "403",
         "wrong current password rejected"
     );
@@ -2967,28 +3160,34 @@ async fn local_login_and_session() {
         "/settings/password",
         &[
             ("Cookie".to_string(), cookie_pair.clone()),
-            ("Content-Type".to_string(), "application/x-www-form-urlencoded".to_string()),
+            (
+                "Content-Type".to_string(),
+                "application/x-www-form-urlencoded".to_string(),
+            ),
         ],
         &form_body(&[("current", "s3cret-pass"), ("password", "brand-new-1")]),
     )
     .await;
     assert_eq!(
-        raw.lines().next().unwrap().split_whitespace().nth(1).unwrap_or("0"),
+        raw.lines()
+            .next()
+            .unwrap()
+            .split_whitespace()
+            .nth(1)
+            .unwrap_or("0"),
         "200",
         "password changed"
     );
 
     // Logout revokes the session; the old cookie no longer works.
-    let raw = http_raw(
-        server.addr,
-        "GET",
-        "/logout",
-        &auth_cookie,
-        b"",
-    )
-    .await;
+    let raw = http_raw(server.addr, "GET", "/logout", &auth_cookie, b"").await;
     assert_eq!(
-        raw.lines().next().unwrap().split_whitespace().nth(1).unwrap_or("0"),
+        raw.lines()
+            .next()
+            .unwrap()
+            .split_whitespace()
+            .nth(1)
+            .unwrap_or("0"),
         "302",
         "logout redirects"
     );
@@ -3006,7 +3205,12 @@ async fn local_login_and_session() {
     )
     .await;
     assert_eq!(
-        raw.lines().next().unwrap().split_whitespace().nth(1).unwrap_or("0"),
+        raw.lines()
+            .next()
+            .unwrap()
+            .split_whitespace()
+            .nth(1)
+            .unwrap_or("0"),
         "302",
         "re-login with new password"
     );
@@ -3028,6 +3232,9 @@ async fn bootstrap_claims_existing_user_as_admin() {
     // An existing user provisioned before any local password was set.
     let mut cfg = config::AppConfig::default();
     cfg.server.data_dir = data_dir.clone();
+    // The tests simulate the Caddy + Authelia deployment: header auth must
+    // be explicitly enabled now that it defaults to off (SEC-ARCH #4).
+    cfg.auth.proxy_mode = true;
     let user = auth::users::create_user(
         &pool,
         &cfg,
@@ -3053,12 +3260,20 @@ async fn bootstrap_claims_existing_user_as_admin() {
     )
     .await;
     assert_eq!(
-        raw.lines().next().unwrap().split_whitespace().nth(1).unwrap_or("0"),
+        raw.lines()
+            .next()
+            .unwrap()
+            .split_whitespace()
+            .nth(1)
+            .unwrap_or("0"),
         "302",
         "bootstrap login succeeds"
     );
     let cookie = set_cookie(&raw).expect("session cookie issued");
-    let auth_cookie = [("Cookie".to_string(), cookie.split(';').next().unwrap().to_string())];
+    let auth_cookie = [(
+        "Cookie".to_string(),
+        cookie.split(';').next().unwrap().to_string(),
+    )];
 
     let row: (String, bool) = sqlx::query_as(
         "SELECT role, password_hash IS NOT NULL FROM users WHERE username = 'preexisting'",
@@ -3085,7 +3300,10 @@ async fn bootstrap_claims_existing_user_as_admin() {
         &form_body(&[("username", "latecomer"), ("password", "late-pass")]),
     )
     .await;
-    assert!(raw.contains("Invalid username or password"), "bootstrap closed");
+    assert!(
+        raw.contains("Invalid username or password"),
+        "bootstrap closed"
+    );
     let latecomer_role: String =
         sqlx::query_scalar("SELECT role FROM users WHERE username = 'latecomer'")
             .fetch_one(&pool)
@@ -3107,16 +3325,14 @@ async fn bootstrap_first_user_becomes_admin() {
     let pool = db::init_pool(&server.data_dir).await.expect("pool");
 
     // Fresh install: the login page offers account creation.
-    let raw = http_raw(
-        server.addr,
-        "GET",
-        "/login",
-        &[] as &[(&str, &str)],
-        b"",
-    )
-    .await;
+    let raw = http_raw(server.addr, "GET", "/login", &[] as &[(&str, &str)], b"").await;
     assert_eq!(
-        raw.lines().next().unwrap().split_whitespace().nth(1).unwrap_or("0"),
+        raw.lines()
+            .next()
+            .unwrap()
+            .split_whitespace()
+            .nth(1)
+            .unwrap_or("0"),
         "200",
         "login page renders"
     );
@@ -3136,7 +3352,12 @@ async fn bootstrap_first_user_becomes_admin() {
     )
     .await;
     assert_eq!(
-        raw.lines().next().unwrap().split_whitespace().nth(1).unwrap_or("0"),
+        raw.lines()
+            .next()
+            .unwrap()
+            .split_whitespace()
+            .nth(1)
+            .unwrap_or("0"),
         "302",
         "bootstrap login redirects"
     );
@@ -3154,17 +3375,19 @@ async fn bootstrap_first_user_becomes_admin() {
         .await
         .expect("role");
     assert_eq!(role, "admin");
-    let hashed: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM users WHERE username = 'root-admin' AND password_hash IS NOT NULL")
-            .fetch_one(&pool)
-            .await
-            .expect("hash count");
+    let hashed: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM users WHERE username = 'root-admin' AND password_hash IS NOT NULL",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("hash count");
     assert_eq!(hashed, 1, "argon2 hash stored");
-    let audits: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM lifecycle_audit_log WHERE action = 'SET_PASSWORD'")
-            .fetch_one(&pool)
-            .await
-            .expect("audit count");
+    let audits: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM lifecycle_audit_log WHERE action = 'SET_PASSWORD'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("audit count");
     assert_eq!(audits, 1, "audit trail records the password set");
 
     // The new admin can use the UI with the session cookie.
@@ -3181,6 +3404,9 @@ async fn bootstrap_first_user_becomes_admin() {
     // A second, password-less user cannot log in locally anymore.
     let mut cfg = config::AppConfig::default();
     cfg.server.data_dir = data_dir.clone();
+    // The tests simulate the Caddy + Authelia deployment: header auth must
+    // be explicitly enabled now that it defaults to off (SEC-ARCH #4).
+    cfg.auth.proxy_mode = true;
     auth::users::create_user(&pool, &cfg, "plain-joe", "joe@example.com", "user")
         .await
         .expect("create plain user");
@@ -3198,14 +3424,7 @@ async fn bootstrap_first_user_becomes_admin() {
     );
 
     // The login page is back in normal (non-bootstrap) mode.
-    let raw = http_raw(
-        server.addr,
-        "GET",
-        "/login",
-        &[] as &[(&str, &str)],
-        b"",
-    )
-    .await;
+    let raw = http_raw(server.addr, "GET", "/login", &[] as &[(&str, &str)], b"").await;
     assert!(!raw.contains("Create admin account"), "normal login mode");
 
     // The admin can set a password for the password-less user.
@@ -3219,13 +3438,21 @@ async fn bootstrap_first_user_becomes_admin() {
         "/admin/password",
         &[
             ("Cookie".to_string(), cookie_pair),
-            ("Content-Type".to_string(), "application/x-www-form-urlencoded".to_string()),
+            (
+                "Content-Type".to_string(),
+                "application/x-www-form-urlencoded".to_string(),
+            ),
         ],
         &form_body(&[("id", &user_id), ("password", "joes-new-pass")]),
     )
     .await;
     assert_eq!(
-        raw.lines().next().unwrap().split_whitespace().nth(1).unwrap_or("0"),
+        raw.lines()
+            .next()
+            .unwrap()
+            .split_whitespace()
+            .nth(1)
+            .unwrap_or("0"),
         "200",
         "admin set password"
     );
@@ -3239,7 +3466,12 @@ async fn bootstrap_first_user_becomes_admin() {
     )
     .await;
     assert_eq!(
-        raw.lines().next().unwrap().split_whitespace().nth(1).unwrap_or("0"),
+        raw.lines()
+            .next()
+            .unwrap()
+            .split_whitespace()
+            .nth(1)
+            .unwrap_or("0"),
         "302",
         "user logs in with admin-assigned password"
     );
@@ -3273,7 +3505,10 @@ async fn files_create_rename_delete_flow() {
         .await;
         assert_eq!(status, 200, "mkdir {dir}/{name}");
     }
-    assert!(files_root.join("Projects/2026").is_dir(), "nested folder on disk");
+    assert!(
+        files_root.join("Projects/2026").is_dir(),
+        "nested folder on disk"
+    );
 
     // Upload a file into the deepest folder (relative-path filename).
     let (ctype, body) = multipart(
@@ -3292,14 +3527,24 @@ async fn files_create_rename_delete_flow() {
         "POST",
         "/files/rename",
         &json_h,
-        &form_body(&[("dir", "Projects/2026"), ("from", "spec.md"), ("to", "spec-v2.md")]),
+        &form_body(&[
+            ("dir", "Projects/2026"),
+            ("from", "spec.md"),
+            ("to", "spec-v2.md"),
+        ]),
     )
     .await;
     assert_eq!(status, 200, "rename file");
     let ok: serde_json::Value = serde_json::from_slice(&resp).expect("rename json");
     assert_eq!(ok["rel"], "Projects/2026/spec-v2.md");
-    assert!(files_root.join("Projects/2026/spec-v2.md").is_file(), "file renamed on disk");
-    assert!(!files_root.join("Projects/2026/spec.md").exists(), "old name gone");
+    assert!(
+        files_root.join("Projects/2026/spec-v2.md").is_file(),
+        "file renamed on disk"
+    );
+    assert!(
+        !files_root.join("Projects/2026/spec.md").exists(),
+        "old name gone"
+    );
 
     // Renaming onto an existing name is a conflict; a missing source is 404.
     let (status, _) = http(
@@ -3316,7 +3561,11 @@ async fn files_create_rename_delete_flow() {
         "POST",
         "/files/rename",
         &json_h,
-        &form_body(&[("dir", "Projects/2026"), ("from", "spec-v2.md"), ("to", "blocker")]),
+        &form_body(&[
+            ("dir", "Projects/2026"),
+            ("from", "spec-v2.md"),
+            ("to", "blocker"),
+        ]),
     )
     .await;
     assert_eq!(status, 409, "rename onto existing name conflicts");
@@ -3325,7 +3574,11 @@ async fn files_create_rename_delete_flow() {
         "POST",
         "/files/rename",
         &json_h,
-        &form_body(&[("dir", "Projects/2026"), ("from", "ghost.md"), ("to", "x.md")]),
+        &form_body(&[
+            ("dir", "Projects/2026"),
+            ("from", "ghost.md"),
+            ("to", "x.md"),
+        ]),
     )
     .await;
     assert_eq!(status, 404, "rename missing source");
@@ -3342,7 +3595,10 @@ async fn files_create_rename_delete_flow() {
     assert_eq!(status, 200, "rename directory");
     let ok: serde_json::Value = serde_json::from_slice(&resp).expect("rename json");
     assert_eq!(ok["rel"], "Projects/FY2026");
-    assert!(files_root.join("Projects/FY2026/spec-v2.md").is_file(), "tree moved on disk");
+    assert!(
+        files_root.join("Projects/FY2026/spec-v2.md").is_file(),
+        "tree moved on disk"
+    );
 
     // The renamed descendant is still reachable through the JSON API.
     let (status, body) = http(
@@ -3355,7 +3611,10 @@ async fn files_create_rename_delete_flow() {
     .await;
     assert_eq!(status, 200, "meta of renamed descendant");
     let meta: serde_json::Value = serde_json::from_slice(&body).expect("meta json");
-    assert!(meta["indexed"].as_bool().unwrap(), "descendant row followed the rename");
+    assert!(
+        meta["indexed"].as_bool().unwrap(),
+        "descendant row followed the rename"
+    );
 
     // The tree lists the renamed folder.
     let (status, body) = http(server.addr, "GET", "/files/tree?dir=Projects", &json_h, b"").await;
@@ -3367,7 +3626,10 @@ async fn files_create_rename_delete_flow() {
         .iter()
         .map(|e| e["name"].as_str().unwrap())
         .collect();
-    assert!(names.contains(&"FY2026"), "renamed folder listed: {names:?}");
+    assert!(
+        names.contains(&"FY2026"),
+        "renamed folder listed: {names:?}"
+    );
     assert!(!names.contains(&"2026"), "old folder name gone: {names:?}");
 
     // Delete the folder from the interface: it lands in the trashbin.
@@ -3380,14 +3642,20 @@ async fn files_create_rename_delete_flow() {
     )
     .await;
     assert_eq!(status, 200, "delete directory");
-    assert!(!files_root.join("Projects/FY2026").exists(), "gone from the files tree");
+    assert!(
+        !files_root.join("Projects/FY2026").exists(),
+        "gone from the files tree"
+    );
     let (status, body) = http(server.addr, "GET", "/files/trash", &json_h, b"").await;
     assert_eq!(status, 200, "trashbin list");
     let trash: serde_json::Value = serde_json::from_slice(&body).expect("trash json");
     let entries = trash["entries"].as_array().expect("entries");
     assert_eq!(entries.len(), 1, "one trashed entry");
     assert_eq!(entries[0]["original_path"], "Projects/FY2026");
-    assert!(entries[0]["is_dir"].as_bool().unwrap(), "trashed as a directory");
+    assert!(
+        entries[0]["is_dir"].as_bool().unwrap(),
+        "trashed as a directory"
+    );
 
     server._handle.abort();
     std::fs::remove_dir_all(&data_dir).ok();
@@ -3411,11 +3679,10 @@ async fn upload_quota_enforcement() {
     let (status, _) = http(server.addr, "GET", "/files", &h, b"").await;
     assert_eq!(status, 200, "user bootstrapped");
     let pool = db::init_pool(&data_dir).await.expect("pool");
-    let user_id: String =
-        sqlx::query_scalar("SELECT id FROM users WHERE username = 'quotaman'")
-            .fetch_one(&pool)
-            .await
-            .expect("user id");
+    let user_id: String = sqlx::query_scalar("SELECT id FROM users WHERE username = 'quotaman'")
+        .fetch_one(&pool)
+        .await
+        .expect("user id");
     sqlx::query("UPDATE users SET quota_bytes = 1000, used_bytes = 0 WHERE id = ?")
         .bind(&user_id)
         .execute(&pool)
@@ -3433,7 +3700,10 @@ async fn upload_quota_enforcement() {
     let (ctype, body) = multipart("", &[("file", Some("data.txt"), vec![b'a'; 100])]);
     let up_h: Vec<(String, String)> = vec![
         ("Remote-User".to_string(), "quotaman".to_string()),
-        ("Remote-Email".to_string(), "quotaman@example.com".to_string()),
+        (
+            "Remote-Email".to_string(),
+            "quotaman@example.com".to_string(),
+        ),
         ("Content-Type".to_string(), ctype),
         ("Accept".to_string(), "application/json".to_string()),
     ];
@@ -3452,7 +3722,10 @@ async fn upload_quota_enforcement() {
     );
     let up2_h: Vec<(String, String)> = vec![
         ("Remote-User".to_string(), "quotaman".to_string()),
-        ("Remote-Email".to_string(), "quotaman@example.com".to_string()),
+        (
+            "Remote-Email".to_string(),
+            "quotaman@example.com".to_string(),
+        ),
         ("Content-Type".to_string(), ctype),
         ("Accept".to_string(), "application/json".to_string()),
     ];
@@ -3460,28 +3733,43 @@ async fn upload_quota_enforcement() {
     assert_eq!(status, 507, "over-quota upload -> 507");
     let err: serde_json::Value = serde_json::from_slice(&resp).expect("507 json");
     assert_eq!(err["error"], "insufficient storage");
-    assert!(!files_root.join("extra.txt").exists(), "rejected file not written");
-    assert!(!files_root.join("NeverCreated").exists(), "rejected dname not created");
+    assert!(
+        !files_root.join("extra.txt").exists(),
+        "rejected file not written"
+    );
+    assert!(
+        !files_root.join("NeverCreated").exists(),
+        "rejected dname not created"
+    );
     assert_eq!(used().await, 100, "quota accounting untouched");
 
     // 3. Overwriting data.txt with 300 bytes is a net +200: fits.
     let (ctype, body) = multipart("", &[("file", Some("data.txt"), vec![b'c'; 300])]);
     let up3_h: Vec<(String, String)> = vec![
         ("Remote-User".to_string(), "quotaman".to_string()),
-        ("Remote-Email".to_string(), "quotaman@example.com".to_string()),
+        (
+            "Remote-Email".to_string(),
+            "quotaman@example.com".to_string(),
+        ),
         ("Content-Type".to_string(), ctype),
         ("Accept".to_string(), "application/json".to_string()),
     ];
     let (status, _) = http(server.addr, "POST", "/files/upload", &up3_h, &body).await;
     assert_eq!(status, 200, "shrinking overwrite");
-    assert_eq!(std::fs::read(files_root.join("data.txt")).unwrap(), vec![b'c'; 300]);
+    assert_eq!(
+        std::fs::read(files_root.join("data.txt")).unwrap(),
+        vec![b'c'; 300]
+    );
     assert_eq!(used().await, 300, "overwrite accounted as net delta");
 
     // 4. Growing the overwrite to 900 bytes still fits (300 - 300 + 900).
     let (ctype, body) = multipart("", &[("file", Some("data.txt"), vec![b'd'; 900])]);
     let up4_h: Vec<(String, String)> = vec![
         ("Remote-User".to_string(), "quotaman".to_string()),
-        ("Remote-Email".to_string(), "quotaman@example.com".to_string()),
+        (
+            "Remote-Email".to_string(),
+            "quotaman@example.com".to_string(),
+        ),
         ("Content-Type".to_string(), ctype),
         ("Accept".to_string(), "application/json".to_string()),
     ];
@@ -3494,7 +3782,10 @@ async fn upload_quota_enforcement() {
     let (ctype, body) = multipart("", &[("file", Some("data.txt"), vec![b'e'; 1100])]);
     let up5_h: Vec<(String, String)> = vec![
         ("Remote-User".to_string(), "quotaman".to_string()),
-        ("Remote-Email".to_string(), "quotaman@example.com".to_string()),
+        (
+            "Remote-Email".to_string(),
+            "quotaman@example.com".to_string(),
+        ),
         ("Content-Type".to_string(), ctype),
         ("Accept".to_string(), "application/json".to_string()),
     ];
@@ -3511,7 +3802,10 @@ async fn upload_quota_enforcement() {
     let (ctype, body) = multipart("", &[("file", Some("small.txt"), vec![b'f'; 100])]);
     let up6_h: Vec<(String, String)> = vec![
         ("Remote-User".to_string(), "quotaman".to_string()),
-        ("Remote-Email".to_string(), "quotaman@example.com".to_string()),
+        (
+            "Remote-Email".to_string(),
+            "quotaman@example.com".to_string(),
+        ),
         ("Content-Type".to_string(), ctype),
         ("Accept".to_string(), "application/json".to_string()),
     ];
@@ -3586,7 +3880,10 @@ async fn media_preview_players() {
     );
     let up: Vec<(String, String)> = vec![
         ("Remote-User".to_string(), "mediaman".to_string()),
-        ("Remote-Email".to_string(), "mediaman@example.com".to_string()),
+        (
+            "Remote-Email".to_string(),
+            "mediaman@example.com".to_string(),
+        ),
         ("Content-Type".to_string(), ctype),
     ];
     let (status, _) = http(server.addr, "POST", "/files/upload", &up, &body).await;
@@ -3653,7 +3950,10 @@ async fn media_preview_players() {
     let (ctype, body) = multipart("", &[("file", Some("notes.txt"), b"hello".to_vec())]);
     let up: Vec<(String, String)> = vec![
         ("Remote-User".to_string(), "mediaman".to_string()),
-        ("Remote-Email".to_string(), "mediaman@example.com".to_string()),
+        (
+            "Remote-Email".to_string(),
+            "mediaman@example.com".to_string(),
+        ),
         ("Content-Type".to_string(), ctype),
     ];
     let (status, _) = http(server.addr, "POST", "/files/upload", &up, &body).await;
@@ -3664,9 +3964,17 @@ async fn media_preview_players() {
     assert!(html.contains("editor-content"), "text file still edits");
 
     // Download defaults to attachment; `inline=1` serves it in place.
-    let raw = http_raw(server.addr, "GET", "/files/download?file=photo.png", &h, b"").await;
+    let raw = http_raw(
+        server.addr,
+        "GET",
+        "/files/download?file=photo.png",
+        &h,
+        b"",
+    )
+    .await;
     assert!(
-        raw.to_lowercase().contains("content-disposition: attachment"),
+        raw.to_lowercase()
+            .contains("content-disposition: attachment"),
         "default download is an attachment"
     );
     let raw = http_raw(
@@ -3769,7 +4077,10 @@ async fn server_side_thumbnails_and_page_metadata() {
     );
     let up: Vec<(String, String)> = vec![
         ("Remote-User".to_string(), "thumbber".to_string()),
-        ("Remote-Email".to_string(), "thumbber@example.com".to_string()),
+        (
+            "Remote-Email".to_string(),
+            "thumbber@example.com".to_string(),
+        ),
         ("Content-Type".to_string(), ctype),
     ];
     let (status, _) = http(server.addr, "POST", "/files/upload", &up, &body).await;
@@ -3853,14 +4164,7 @@ async fn server_side_thumbnails_and_page_metadata() {
     // lazy (the details box loads from /files/details on scroll). The page
     // wires the fragment URL and the thumbnail; the titles surface from the
     // fragment itself.
-    let (status, body) = http(
-        server.addr,
-        "GET",
-        "/files/edit?file=tune.mp3",
-        &h,
-        b"",
-    )
-    .await;
+    let (status, body) = http(server.addr, "GET", "/files/edit?file=tune.mp3", &h, b"").await;
     assert_eq!(status, 200, "mp3 preview page");
     let html = String::from_utf8_lossy(&body);
     assert!(
@@ -3868,14 +4172,7 @@ async fn server_side_thumbnails_and_page_metadata() {
         "details fragment wired"
     );
 
-    let (status, body) = http(
-        server.addr,
-        "GET",
-        "/files/details?file=tune.mp3",
-        &h,
-        b"",
-    )
-    .await;
+    let (status, body) = http(server.addr, "GET", "/files/details?file=tune.mp3", &h, b"").await;
     assert_eq!(status, 200, "details fragment");
     let frag = String::from_utf8_lossy(&body);
     assert!(frag.contains("Probe Title"), "ID3 title surfaced");
@@ -3892,47 +4189,19 @@ async fn server_side_thumbnails_and_page_metadata() {
         .collect();
     assert_eq!(gather_entries.len(), 1, "one gather sidecar for one file");
 
-    let (status, _) = http(
-        server.addr,
-        "GET",
-        "/files/edit?file=song.wav",
-        &h,
-        b"",
-    )
-    .await;
+    let (status, _) = http(server.addr, "GET", "/files/edit?file=song.wav", &h, b"").await;
     assert_eq!(status, 200, "wav preview page");
 
-    let (status, body) = http(
-        server.addr,
-        "GET",
-        "/files/details?file=song.wav",
-        &h,
-        b"",
-    )
-    .await;
+    let (status, body) = http(server.addr, "GET", "/files/details?file=song.wav", &h, b"").await;
     assert_eq!(status, 200, "details fragment");
     let frag = String::from_utf8_lossy(&body);
     assert!(frag.contains("Wave Song"), "RIFF INFO title surfaced");
 
-    let (status, _) = http(
-        server.addr,
-        "GET",
-        "/files/edit?file=pic.png",
-        &h,
-        b"",
-    )
-    .await;
+    let (status, _) = http(server.addr, "GET", "/files/edit?file=pic.png", &h, b"").await;
     assert_eq!(status, 200, "png preview page");
 
     // The image thumbnail is wired through the lazy details fragment too.
-    let (status, body) = http(
-        server.addr,
-        "GET",
-        "/files/details?file=pic.png",
-        &h,
-        b"",
-    )
-    .await;
+    let (status, body) = http(server.addr, "GET", "/files/details?file=pic.png", &h, b"").await;
     assert_eq!(status, 200, "details fragment");
     let frag = String::from_utf8_lossy(&body);
     assert!(
@@ -3958,7 +4227,11 @@ async fn trashbin_restore_and_purge() {
         &[
             ("dname", None, b"EmptyDir".to_vec()),
             ("file", Some("keep.txt"), b"keep me".to_vec()),
-            ("file", Some("Docs/report.txt"), b"quarterly report".to_vec()),
+            (
+                "file",
+                Some("Docs/report.txt"),
+                b"quarterly report".to_vec(),
+            ),
         ],
     );
     let mut up_h: Vec<(String, String)> = headers("trashmaster", "trashmaster@example.com");
@@ -3967,7 +4240,14 @@ async fn trashbin_restore_and_purge() {
     assert_eq!(status, 200, "setup upload");
 
     // The management page renders (HTML mode) with the trashbin nav active.
-    let (status, body) = http(server.addr, "GET", "/files/trash", &headers("trashmaster", "trashmaster@example.com"), b"").await;
+    let (status, body) = http(
+        server.addr,
+        "GET",
+        "/files/trash",
+        &headers("trashmaster", "trashmaster@example.com"),
+        b"",
+    )
+    .await;
     assert_eq!(status, 200, "trashbin page");
     let html = String::from_utf8_lossy(&body);
     assert!(html.contains("Trashbin"), "page title");
@@ -4001,7 +4281,10 @@ async fn trashbin_restore_and_purge() {
     let find = |name: &str| entries.iter().find(|e| e["name"] == name).cloned();
     let report = find("report.txt").expect("report entry");
     assert_eq!(report["original_path"], "Docs/report.txt");
-    assert_eq!(report["parent"], "Docs", "nested entry carries its parent path");
+    assert_eq!(
+        report["parent"], "Docs",
+        "nested entry carries its parent path"
+    );
     let empty_dir = find("EmptyDir").expect("empty dir entry");
     assert!(empty_dir["is_dir"].as_bool().unwrap());
     for entry in entries {
@@ -4030,12 +4313,18 @@ async fn trashbin_restore_and_purge() {
     let (status, body) = http(server.addr, "GET", "/files/trash", &json_h, b"").await;
     assert_eq!(status, 200, "trash list reload");
     let trash: serde_json::Value = serde_json::from_slice(&body).expect("trash json");
-    assert_eq!(trash["entries"].as_array().unwrap().len(), 2, "restored entry gone");
+    assert_eq!(
+        trash["entries"].as_array().unwrap().len(),
+        2,
+        "restored entry gone"
+    );
 
     // Restoring onto an occupied original path is a conflict. Re-trash
     // report.txt (creating a fresh entry), occupy its path with a new file,
     // then try to restore the trashed one.
-    let keep_id = find("keep.txt").expect("keep entry")["id"].as_i64().unwrap();
+    let keep_id = find("keep.txt").expect("keep entry")["id"]
+        .as_i64()
+        .unwrap();
     let (status, _) = http(
         server.addr,
         "POST",
@@ -4089,7 +4378,10 @@ async fn trashbin_restore_and_purge() {
     )
     .await;
     assert_eq!(status, 200, "purge");
-    assert!(!trash_root.join(keep_id.to_string()).exists(), "storage freed");
+    assert!(
+        !trash_root.join(keep_id.to_string()).exists(),
+        "storage freed"
+    );
     let (status, body) = http(server.addr, "GET", "/files/trash", &json_h, b"").await;
     assert_eq!(status, 200, "trash list reload");
     let trash: serde_json::Value = serde_json::from_slice(&body).expect("trash json");
@@ -4118,11 +4410,22 @@ async fn trashbin_restore_and_purge() {
     let (status, body) = http(server.addr, "GET", "/files/trash", &json_h, b"").await;
     assert_eq!(status, 200, "trash list reload");
     let trash: serde_json::Value = serde_json::from_slice(&body).expect("trash json");
-    assert_eq!(trash["entries"].as_array().unwrap().len(), 0, "trashbin empty");
+    assert_eq!(
+        trash["entries"].as_array().unwrap().len(),
+        0,
+        "trashbin empty"
+    );
     let leftover: Vec<String> = std::fs::read_dir(&trash_root)
-        .map(|rd| rd.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).collect())
+        .map(|rd| {
+            rd.filter_map(|e| e.ok())
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
         .unwrap_or_default();
-    assert!(leftover.is_empty(), "trashbin storage emptied: {leftover:?}");
+    assert!(
+        leftover.is_empty(),
+        "trashbin storage emptied: {leftover:?}"
+    );
 
     server._handle.abort();
     std::fs::remove_dir_all(&data_dir).ok();

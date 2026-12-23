@@ -25,7 +25,6 @@ pub struct AppConfig {
     pub retention: RetentionConfig,
 }
 
-
 /// `[server]` section.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -59,6 +58,12 @@ impl Default for ServerConfig {
 pub struct AuthConfig {
     /// Trust `Remote-User` / `Remote-Email` / `Remote-Groups` headers
     /// injected by Caddy + Authelia.
+    ///
+    /// Off by default (SEC-ARCH review #4): the headers are trivially
+    /// spoofed (`curl -H 'Remote-User: x'`), so trusting them is only safe
+    /// behind the reverse proxy — deployments that run Caddy + Authelia set
+    /// `proxy_mode = true` explicitly. With it off, the built-in login page
+    /// and app-password Basic auth remain available.
     pub proxy_mode: bool,
     /// Automatically provision a `users` row on first header-authenticated login.
     pub auto_create_users: bool,
@@ -75,7 +80,7 @@ pub struct AuthConfig {
 impl Default for AuthConfig {
     fn default() -> Self {
         Self {
-            proxy_mode: true,
+            proxy_mode: false,
             auto_create_users: true,
             default_quota_gb: 25,
             admin_group: "jcloud-admins".to_string(),

@@ -1,6 +1,6 @@
-use actix_web::{web, App, HttpServer};
-use my_jcloud::{api, auth, config, db, webdav};
+use actix_web::{App, HttpServer, web};
 use my_jcloud::web as ui;
+use my_jcloud::{api, auth, config, db, webdav};
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 
@@ -9,9 +9,8 @@ async fn main() -> std::io::Result<()> {
     // Observability
     tracing_subscriber::registry()
         .with(
-            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
-                "my_jcloud=info,actix_web=warn,sqlx=warn".into()
-            }),
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| "my_jcloud=info,actix_web=warn,sqlx=warn".into()),
         )
         .with(tracing_subscriber::fmt::layer())
         .init();
@@ -81,7 +80,6 @@ async fn run() -> anyhow::Result<()> {
     tracing::info!(%bind, "starting my-jcloud");
 
     HttpServer::new(move || {
-        
         App::new()
             .app_data(web::Data::new(pool.clone()))
             .app_data(web::Data::new(config.clone()))
@@ -93,6 +91,13 @@ async fn run() -> anyhow::Result<()> {
             // streams pass through untouched; `Vary: Accept-Encoding` and
             // `Content-Encoding` are managed by the middleware.
             .wrap(actix_web::middleware::Compress::default())
+            // Hardening headers (SEC-ARCH review #7): never let a browser
+            // MIME-sniff a response body into a different type. Per-response
+            // CSP for inline HTML/SVG is added by the file-serving handlers.
+            .wrap(
+                actix_web::middleware::DefaultHeaders::new()
+                    .add(("X-Content-Type-Options", "nosniff")),
+            )
             .service(api::status::healthz)
             .service(api::status::status_php)
             .service(auth::login_flow::login_v2_start)
@@ -114,8 +119,7 @@ async fn run() -> anyhow::Result<()> {
             // collection. These literals don't overlap the `{username}`
             // routes: a missing or empty username segment never matches.
             .service(
-                web::resource("/remote.php/dav")
-                    .route(web::route().to(webdav::handlers::dav_root)),
+                web::resource("/remote.php/dav").route(web::route().to(webdav::handlers::dav_root)),
             )
             .service(
                 web::resource("/remote.php/dav/")
@@ -160,13 +164,11 @@ async fn run() -> anyhow::Result<()> {
                     .route(web::get().to(api::ocs::capabilities)),
             )
             .service(
-                web::resource("/ocs/v2.php/cloud/user")
-                    .route(web::get().to(api::ocs::ocs_user)),
+                web::resource("/ocs/v2.php/cloud/user").route(web::get().to(api::ocs::ocs_user)),
             )
             .service(
                 // The desktop client only ever calls the v1 user endpoint.
-                web::resource("/ocs/v1.php/cloud/user")
-                    .route(web::get().to(api::ocs::ocs_user)),
+                web::resource("/ocs/v1.php/cloud/user").route(web::get().to(api::ocs::ocs_user)),
             )
             // Web UI (HTMX + askama)
             .service(
@@ -175,8 +177,7 @@ async fn run() -> anyhow::Result<()> {
                 // this path, and a stock Nextcloud answers its DAV root here.
                 // DAV methods resolve to the authenticated user's files root;
                 // anonymous → 401 + Basic challenge so clients prompt.
-                web::resource("/")
-                    .route(web::route().to(webdav::handlers::site_root)),
+                web::resource("/").route(web::route().to(webdav::handlers::site_root)),
             )
             // Local login (Authelia-less fallback channel)
             .service(
@@ -189,90 +190,45 @@ async fn run() -> anyhow::Result<()> {
                     .route(web::get().to(ui::login::logout))
                     .route(web::post().to(ui::login::logout)),
             )
+            .service(web::resource("/files").route(web::get().to(ui::files::list)))
+            .service(web::resource("/files/download").route(web::get().to(ui::files::download)))
+            .service(web::resource("/files/thumb").route(web::get().to(ui::files::thumb)))
             .service(
-                web::resource("/files")
-                    .route(web::get().to(ui::files::list)),
+                web::resource("/files/details").route(web::get().to(ui::files::details_fragment)),
             )
-            .service(
-                web::resource("/files/download")
-                    .route(web::get().to(ui::files::download)),
-            )
-            .service(
-                web::resource("/files/thumb")
-                    .route(web::get().to(ui::files::thumb)),
-            )
-            .service(
-                web::resource("/files/details")
-                    .route(web::get().to(ui::files::details_fragment)),
-            )
-            .service(
-                web::resource("/files/mkdir")
-                    .route(web::post().to(ui::files::mkdir)),
-            )
-            .service(
-                web::resource("/files/upload")
-                    .route(web::post().to(ui::files::upload)),
-            )
-            .service(
-                web::resource("/files/rename")
-                    .route(web::post().to(ui::files::rename)),
-            )
-            .service(
-                web::resource("/files/delete")
-                    .route(web::post().to(ui::files::delete)),
-            )
-            .service(
-                web::resource("/files/share")
-                    .route(web::post().to(ui::files::create_share)),
-            )
+            .service(web::resource("/files/mkdir").route(web::post().to(ui::files::mkdir)))
+            .service(web::resource("/files/upload").route(web::post().to(ui::files::upload)))
+            .service(web::resource("/files/rename").route(web::post().to(ui::files::rename)))
+            .service(web::resource("/files/delete").route(web::post().to(ui::files::delete)))
+            .service(web::resource("/files/share").route(web::post().to(ui::files::create_share)))
             .service(
                 web::resource("/files/share-dismiss")
                     .route(web::post().to(ui::files::dismiss_share)),
             )
             // Client-side file tree (JSON endpoints backing the tree view).
-            .service(
-                web::resource("/files/tree")
-                    .route(web::get().to(ui::files::tree_json)),
-            )
-            .service(
-                web::resource("/files/meta")
-                    .route(web::get().to(ui::files::meta_json)),
-            )
+            .service(web::resource("/files/tree").route(web::get().to(ui::files::tree_json)))
+            .service(web::resource("/files/meta").route(web::get().to(ui::files::meta_json)))
             .service(
                 web::resource("/files/edit")
                     .route(web::get().to(ui::files::edit_form))
                     .route(web::post().to(ui::files::edit_save)),
             )
             .service(
-                web::resource("/files/share-delete")
-                    .route(web::post().to(ui::files::delete_share)),
+                web::resource("/files/share-delete").route(web::post().to(ui::files::delete_share)),
             )
             // Trashbin management (sidebar under All Files).
+            .service(web::resource("/files/trash").route(web::get().to(ui::trashbin::trash)))
             .service(
-                web::resource("/files/trash")
-                    .route(web::get().to(ui::trashbin::trash)),
+                web::resource("/files/trash/restore").route(web::post().to(ui::trashbin::restore)),
             )
-            .service(
-                web::resource("/files/trash/restore")
-                    .route(web::post().to(ui::trashbin::restore)),
-            )
-            .service(
-                web::resource("/files/trash/purge")
-                    .route(web::post().to(ui::trashbin::purge)),
-            )
-            .service(
-                web::resource("/files/trash/empty")
-                    .route(web::post().to(ui::trashbin::empty)),
-            )
+            .service(web::resource("/files/trash/purge").route(web::post().to(ui::trashbin::purge)))
+            .service(web::resource("/files/trash/empty").route(web::post().to(ui::trashbin::empty)))
             .service(
                 web::resource("/s/{token}")
                     .route(web::get().to(ui::share::show))
                     .route(web::post().to(ui::share::show)),
             )
-            .service(
-                web::resource("/s/{token}/children")
-                    .route(web::get().to(ui::share::children)),
-            )
+            .service(web::resource("/s/{token}/children").route(web::get().to(ui::share::children)))
             .service(
                 web::resource("/s/{token}/download")
                     .route(web::get().to(ui::share::download))
@@ -282,17 +238,13 @@ async fn run() -> anyhow::Result<()> {
                 web::resource("/s/{token}/download.zip")
                     .route(web::get().to(ui::share::download_zip)),
             )
-            .service(
-                web::resource("/settings")
-                    .route(web::get().to(ui::settings::show)),
-            )
+            .service(web::resource("/settings").route(web::get().to(ui::settings::show)))
             .service(
                 web::resource("/settings/app-password")
                     .route(web::post().to(ui::settings::create_app_password)),
             )
             .service(
-                web::resource("/settings/ssh-key")
-                    .route(web::post().to(ui::settings::add_ssh_key)),
+                web::resource("/settings/ssh-key").route(web::post().to(ui::settings::add_ssh_key)),
             )
             .service(
                 web::resource("/settings/ssh-key-delete")
@@ -318,46 +270,28 @@ async fn run() -> anyhow::Result<()> {
                 web::resource("/settings/app-password-rotate")
                     .route(web::post().to(ui::settings::rotate_app_password)),
             )
-            .service(
-                web::resource("/admin")
-                    .route(web::get().to(ui::admin::dashboard)),
-            )
+            .service(web::resource("/admin").route(web::get().to(ui::admin::dashboard)))
             .service(
                 web::resource("/admin/edit")
                     .route(web::get().to(ui::admin::edit_user_form))
                     .route(web::post().to(ui::admin::edit_user_save)),
             )
+            .service(web::resource("/admin/user").route(web::post().to(ui::admin::create_user)))
+            .service(web::resource("/admin/offboard").route(web::post().to(ui::admin::offboard)))
+            .service(web::resource("/admin/onboard").route(web::post().to(ui::admin::onboard)))
+            .service(web::resource("/admin/reindex").route(web::post().to(ui::admin::reindex)))
             .service(
-                web::resource("/admin/user")
-                    .route(web::post().to(ui::admin::create_user)),
+                web::resource("/admin/password").route(web::post().to(ui::admin::set_password)),
             )
             .service(
-                web::resource("/admin/offboard")
-                    .route(web::post().to(ui::admin::offboard)),
-            )
-            .service(
-                web::resource("/admin/onboard")
-                    .route(web::post().to(ui::admin::onboard)),
-            )
-            .service(
-                web::resource("/admin/reindex")
-                    .route(web::post().to(ui::admin::reindex)),
-            )
-            .service(
-                web::resource("/admin/password")
-                    .route(web::post().to(ui::admin::set_password)),
-            )
-            .service(
-                web::resource("/admin/share-delete")
-                    .route(web::post().to(ui::admin::share_delete)),
+                web::resource("/admin/share-delete").route(web::post().to(ui::admin::share_delete)),
             )
             // Catch-all: DAV methods on any other path resolve into the
             // authenticated user's files tree, so a client mounted at
             // `webdav://host/` can write children directly. Non-DAV methods
             // keep the default 404. Must stay last — every route above wins.
             .service(
-                web::resource("/{path:.*}")
-                    .route(web::route().to(webdav::handlers::path_fallback)),
+                web::resource("/{path:.*}").route(web::route().to(webdav::handlers::path_fallback)),
             )
     })
     .bind(&bind)?

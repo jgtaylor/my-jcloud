@@ -104,17 +104,10 @@ pub(crate) fn auth_error(err: AppError, req: &HttpRequest) -> HttpResponse {
 
 fn resolve_dir(root: &Path, dir: &str) -> Result<PathBuf, AppError> {
     let dir = storage::percent_decode(dir).trim_matches('/').to_string();
-    let candidate = if dir.is_empty() {
-        root.to_path_buf()
-    } else {
-        root.join(&dir)
-    };
-    let root_canonical = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
-    let canonical = candidate.canonicalize().unwrap_or_else(|_| candidate.clone());
-    if !canonical.starts_with(&root_canonical) {
-        return Err(AppError::NotFound(format!("'{dir}' escapes the user jail")));
-    }
-    Ok(candidate)
+    // The shared normalise-first resolver (webdav::storage) rejects `..`
+    // lexically and canonicalises the nearest existing ancestor, so paths
+    // that do not exist yet cannot escape the jail (SEC-ARCH review #2).
+    storage::resolve_within(root, &dir)
 }
 
 /// Sanitize a client-supplied relative path into safe `/`-separated
@@ -138,15 +131,13 @@ pub async fn list(
 ) -> HttpResponse {
     let dir = dir.dir.clone();
     match web_context(&req, pool.get_ref(), &config).await {
-        Ok((user, root)) => {
-            match resolve_dir(&root, &dir) {
-                Ok(_dir_path) => {
-                    let rel = storage::percent_decode(&dir).trim_matches('/').to_string();
-                    render_files(&user, &rel)
-                }
-                Err(err) => err.error_response(),
+        Ok((user, root)) => match resolve_dir(&root, &dir) {
+            Ok(_dir_path) => {
+                let rel = storage::percent_decode(&dir).trim_matches('/').to_string();
+                render_files(&user, &rel)
             }
-        }
+            Err(err) => err.error_response(),
+        },
         Err(err) => ui_auth_error(err, &req),
     }
 }
@@ -158,10 +149,18 @@ pub async fn download(
     config: web::Data<AppConfig>,
     file: web::Query<FileQuery>,
 ) -> HttpResponse {
-    let rel = storage::percent_decode(&file.file).trim_matches('/').to_string();
+    let rel = storage::percent_decode(&file.file)
+        .trim_matches('/')
+        .to_string();
     match web_context(&req, pool.get_ref(), &config).await {
         Ok((_user, root)) => {
-            let abs = root.join(&rel);
+            // Through the shared jail resolver (SEC-ARCH review #1): without
+            // it, `?file=../../../db/session_secret` read the HMAC key and
+            // any user could stream any other user's files.
+            let abs = match storage::resolve_within(&root, &rel) {
+                Ok(p) => p,
+                Err(err) => return err.error_response(),
+            };
             let meta = match std::fs::metadata(&abs) {
                 Ok(m) => m,
                 Err(_) => return AppError::NotFound(rel.clone()).error_response(),
@@ -175,8 +174,10 @@ pub async fn download(
             // after an interrupt) can be validated instead of re-transferred.
             let etag = storage::etag_of(&abs).await.unwrap_or_default();
             if !etag.is_empty()
-                && let Some(inm) =
-                    req.headers().get("If-None-Match").and_then(|v| v.to_str().ok())
+                && let Some(inm) = req
+                    .headers()
+                    .get("If-None-Match")
+                    .and_then(|v| v.to_str().ok())
                 && crate::webdav::handlers::etag_list_matches(inm, &etag)
             {
                 let mut response = HttpResponse::NotModified();
@@ -191,60 +192,67 @@ pub async fn download(
                 "attachment"
             };
             let mut response = HttpResponse::Ok();
+            response.content_type(content_type.clone()).insert_header((
+                "Content-Disposition",
+                format!(
+                    "{}; filename=\"{}\"",
+                    disposition,
+                    // Escape quotes so a crafted filename cannot break
+                    // out of the header value.
+                    abs.file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .replace('"', "\\\"")
+                ),
+            ));
+            if file.inline == "1" && storage::inline_xss_risk(&content_type) {
+                // Uploaded HTML/SVG rendered in the app origin: a script-less
+                // CSP kills the stored XSS without breaking previews
+                // (SEC-ARCH review #7).
+                response.insert_header(("Content-Security-Policy", storage::INLINE_XSS_CSP));
+            }
             response
-                .content_type(content_type)
-                .insert_header((
-                    "Content-Disposition",
-                    format!(
-                        "{}; filename=\"{}\"",
-                        disposition,
-                        abs.file_name().unwrap_or_default().to_string_lossy()
-                    ),
-                ))
                 .insert_header(("ETag", etag))
                 .insert_header(("Last-Modified", storage::http_date(&meta)))
                 .insert_header(("Accept-Ranges", "bytes"))
                 .insert_header(("Content-Length", total));
             // Byte-range support so interrupted browser downloads can resume.
-            if let Some(range_value) =
-                req.headers().get("Range").and_then(|v| v.to_str().ok())
-                && let Some(plan) = storage::parse_range(range_value, total) {
-                    match plan {
-                        storage::RangePlan::Unsatisfiable => {
-                            response.insert_header(("Content-Range", format!("bytes */{total}")));
-                            response.insert_header(("Content-Length", 0));
-                            return response
-                                .status(actix_web::http::StatusCode::RANGE_NOT_SATISFIABLE)
-                                .finish();
+            if let Some(range_value) = req.headers().get("Range").and_then(|v| v.to_str().ok())
+                && let Some(plan) = storage::parse_range(range_value, total)
+            {
+                match plan {
+                    storage::RangePlan::Unsatisfiable => {
+                        response.insert_header(("Content-Range", format!("bytes */{total}")));
+                        response.insert_header(("Content-Length", 0));
+                        return response
+                            .status(actix_web::http::StatusCode::RANGE_NOT_SATISFIABLE)
+                            .finish();
+                    }
+                    storage::RangePlan::Single { start, end } => {
+                        let len = end - start + 1;
+                        response.insert_header((
+                            "Content-Range",
+                            format!("bytes {start}-{end}/{total}"),
+                        ));
+                        response.insert_header(("Content-Length", len));
+                        let mut file = match tokio::fs::File::open(&abs).await {
+                            Ok(f) => f,
+                            Err(err) => return AppError::Io(err).error_response(),
+                        };
+                        use tokio::io::{AsyncReadExt, AsyncSeekExt};
+                        if file.seek(std::io::SeekFrom::Start(start)).await.is_err() {
+                            return AppError::Internal("range seek failed".into()).error_response();
                         }
-                        storage::RangePlan::Single { start, end } => {
-                            let len = end - start + 1;
-                            response.insert_header((
-                                "Content-Range",
-                                format!("bytes {start}-{end}/{total}"),
-                            ));
-                            response.insert_header(("Content-Length", len));
-                            let mut file = match tokio::fs::File::open(&abs).await {
-                                Ok(f) => f,
-                                Err(err) => {
-                                    return AppError::Io(err).error_response()
-                                }
-                            };
-                            use tokio::io::{AsyncReadExt, AsyncSeekExt};
-                            if file.seek(std::io::SeekFrom::Start(start)).await.is_err() {
-                                return AppError::Internal("range seek failed".into())
-                                    .error_response();
-                            }
-                            return response
-                                .status(actix_web::http::StatusCode::PARTIAL_CONTENT)
-                                .streaming(tokio_util::io::ReaderStream::new(file.take(len)));
-                        }
+                        return response
+                            .status(actix_web::http::StatusCode::PARTIAL_CONTENT)
+                            .streaming(tokio_util::io::ReaderStream::new(file.take(len)));
                     }
                 }
+            }
             match tokio::fs::File::open(&abs).await {
-                Ok(tokio_file) => Ok(response.streaming(tokio_util::io::ReaderStream::new(
-                    tokio_file,
-                ))),
+                Ok(tokio_file) => {
+                    Ok(response.streaming(tokio_util::io::ReaderStream::new(tokio_file)))
+                }
                 Err(err) => Err(AppError::Io(err)),
             }
             .error_response_fallback()
@@ -305,9 +313,11 @@ pub async fn mkdir(
     form: web::Form<MkdirForm>,
 ) -> HttpResponse {
     let name = form.name.trim();
-    if name.is_empty() || name.contains('/') {
-        return AppError::BadRequest("folder name must not be empty or contain '/'".to_string())
-            .error_response();
+    if name.is_empty() || name.contains('/') || name == "." || name == ".." {
+        return AppError::BadRequest(
+            "folder name must not be empty, contain '/', or be '.' / '..'".to_string(),
+        )
+        .error_response();
     }
     match web_context(&req, pool.get_ref(), &config).await {
         Ok((user, root)) => {
@@ -321,7 +331,7 @@ pub async fn mkdir(
                 }
                 std::fs::create_dir(&target)?;
                 crate::webdav::storage::sync_entry(pool.get_ref(), &user.id, &root, &target)
-                .await?;
+                    .await?;
                 Ok(())
             }
             .await;
@@ -406,8 +416,7 @@ pub async fn rename(
                 // Shares on the renamed item (and inside it, for a directory
                 // rename) would cascade-delete with the old index rows;
                 // re-insert them against the new paths after the re-sync.
-                let shares =
-                    storage::snapshot_shares(pool.get_ref(), &user.id, &old_rel).await?;
+                let shares = storage::snapshot_shares(pool.get_ref(), &user.id, &old_rel).await?;
                 storage::remove_metadata(pool.get_ref(), &user.id, &old_rel).await?;
                 if dest.is_dir() {
                     // A directory rename moves every descendant's path;
@@ -417,14 +426,9 @@ pub async fn rename(
                 } else {
                     storage::sync_entry(pool.get_ref(), &user.id, &root, &dest).await?;
                 }
-                let _ = storage::restore_shares(
-                    pool.get_ref(),
-                    &user.id,
-                    &shares,
-                    &old_rel,
-                    &new_rel,
-                )
-                .await;
+                let _ =
+                    storage::restore_shares(pool.get_ref(), &user.id, &shares, &old_rel, &new_rel)
+                        .await;
                 storage::propagate_etags(pool.get_ref(), &user.id, &root, &old_rel).await?;
                 Ok(new_rel)
             }
@@ -458,17 +462,28 @@ pub async fn delete(
     config: web::Data<AppConfig>,
     form: web::Form<DeleteForm>,
 ) -> HttpResponse {
+    // `name` is joined straight onto the (jailed) parent directory, and
+    // `move_to_trash` *renames* the target — so without validation a crafted
+    // `name=../../<victim>/files/secret` relocated another user's file into
+    // the attacker's trashbin (SEC-ARCH review #3).
+    let name = form.name.trim().to_string();
+    if name.is_empty() || name.contains('/') || name == "." || name == ".." {
+        return AppError::BadRequest(
+            "entry name must be a single name (no '/' or '.' segments)".to_string(),
+        )
+        .error_response();
+    }
     match web_context(&req, pool.get_ref(), &config).await {
         Ok((user, root)) => {
             let dir = form.dir.trim_matches('/').to_string();
             let result: Result<(), AppError> = async {
                 let parent = resolve_dir(&root, &dir)?;
-                let target = parent.join(&form.name);
+                let target = parent.join(&name);
                 let meta = std::fs::metadata(&target)?;
                 let rel = if dir.is_empty() {
-                    form.name.clone()
+                    name.clone()
                 } else {
-                    format!("{dir}/{}", form.name)
+                    format!("{dir}/{name}")
                 };
                 // Soft delete (D1): move to the trashbin instead of erasing;
                 // bytes keep counting toward quota until restore/purge.
@@ -490,7 +505,7 @@ pub async fn delete(
                     if wants_json(&req) {
                         return HttpResponse::Ok().json(serde_json::json!({
                             "ok": true,
-                            "name": form.name,
+                            "name": name,
                             "trashed": true,
                         }));
                     }
@@ -518,7 +533,9 @@ pub async fn create_share(
 ) -> HttpResponse {
     match web_context(&req, pool.get_ref(), &config).await {
         Ok((user, _root)) => {
-            let rel = storage::percent_decode(&form.file).trim_matches('/').to_string();
+            let rel = storage::percent_decode(&form.file)
+                .trim_matches('/')
+                .to_string();
             let result: Result<String, AppError> = async {
                 let file_id: Option<i64> = sqlx::query_scalar(
                     "SELECT file_id FROM files_metadata WHERE user_id = ? AND rel_path = ?",
@@ -532,7 +549,9 @@ pub async fn create_share(
                 let password_hash = if form.password.trim().is_empty() {
                     None
                 } else {
-                    Some(crate::auth::app_passwords::hash_app_password(form.password.trim())?)
+                    Some(crate::auth::app_passwords::hash_app_password(
+                        form.password.trim(),
+                    )?)
                 };
                 let expires_at = parse_share_expiry(&form.expires)?;
                 let token = crate::auth::app_passwords::random_token(24);
@@ -611,20 +630,15 @@ fn parse_share_expiry(value: &str) -> Result<Option<String>, AppError> {
     if value.trim().is_empty() {
         return Ok(None);
     }
-    let date = chrono::NaiveDate::parse_from_str(value.trim(), "%Y-%m-%d")
-        .map_err(|_| {
-            AppError::BadRequest(format!(
-                "invalid expiry date '{value}' (expected YYYY-MM-DD)"
-            ))
-        })?;
+    let date = chrono::NaiveDate::parse_from_str(value.trim(), "%Y-%m-%d").map_err(|_| {
+        AppError::BadRequest(format!(
+            "invalid expiry date '{value}' (expected YYYY-MM-DD)"
+        ))
+    })?;
     let dt = date
         .and_hms_opt(23, 59, 59)
         .ok_or_else(|| AppError::Internal("invalid expiry time".into()))?;
-    Ok(Some(
-        dt.and_utc()
-            .format("%Y-%m-%dT%H:%M:%SZ")
-            .to_string(),
-    ))
+    Ok(Some(dt.and_utc().format("%Y-%m-%dT%H:%M:%SZ").to_string()))
 }
 
 #[derive(serde::Deserialize)]
@@ -762,9 +776,9 @@ pub async fn upload(
                             mtimes.push(String::from_utf8_lossy(&buf).trim().to_string());
                         }
                         _ => {
-                            let target_dir = target_dir
-                                .as_ref()
-                                .ok_or_else(|| AppError::BadRequest("'dir' field missing".to_string()))?;
+                            let target_dir = target_dir.as_ref().ok_or_else(|| {
+                                AppError::BadRequest("'dir' field missing".to_string())
+                            })?;
                             let rel = sanitize_rel_path(&String::from_utf8_lossy(&buf));
                             if rel.is_empty() {
                                 continue;
@@ -793,8 +807,9 @@ pub async fn upload(
                         continue;
                     }
                     let path = target_dir.join(&file_name);
-                    overwritten +=
-                        std::fs::metadata(&path).map(|m| m.len() as i64).unwrap_or(0);
+                    overwritten += std::fs::metadata(&path)
+                        .map(|m| m.len() as i64)
+                        .unwrap_or(0);
                     // Stream to a staging temp file beside the destination:
                     // one chunk in memory at a time instead of the whole file.
                     // The staged name embeds the (possibly relative) file
@@ -863,9 +878,7 @@ pub async fn upload(
         // that shrink a file may pass even when the user is already over
         // quota.
         let incoming: i64 = files.iter().map(|(_, _, _, w)| *w).sum();
-        if user.quota_bytes >= 0
-            && user.used_bytes + incoming - overwritten > user.quota_bytes
-        {
+        if user.quota_bytes >= 0 && user.used_bytes + incoming - overwritten > user.quota_bytes {
             return Err(AppError::InsufficientStorage(format!(
                 "upload of {incoming} bytes exceeds quota (limit {} bytes, {} used)",
                 user.quota_bytes, user.used_bytes
@@ -926,8 +939,7 @@ pub async fn upload(
         let mut touched: Vec<String> = Vec::new();
         for name in &saved {
             let abs = root.join(&dir).join(name);
-            crate::webdav::storage::sync_entry_row(pool.get_ref(), &user.id, &root, &abs)
-                .await?;
+            crate::webdav::storage::sync_entry_row(pool.get_ref(), &user.id, &root, &abs).await?;
             track_touched_parent(&mut touched, &root, &abs);
         }
         // Index empty folders (their etag is the digest of no children).
@@ -942,22 +954,12 @@ pub async fn upload(
         // rows from the refresh's create-if-missing branch, as before.
         touched.sort_by_key(|d| std::cmp::Reverse(d.matches('/').count()));
         for d in &touched {
-            crate::webdav::storage::propagate_dir_etags(
-                pool.get_ref(),
-                &user.id,
-                &root,
-                d,
-            )
-            .await?;
+            crate::webdav::storage::propagate_dir_etags(pool.get_ref(), &user.id, &root, d).await?;
         }
         // Net delta: replaced bytes of overwritten files come off the books,
         // so an overwrite can neither inflate nor deflate `used_bytes`.
-        crate::webdav::storage::adjust_used_bytes(
-            pool.get_ref(),
-            &user.id,
-            incoming - overwritten,
-        )
-        .await?;
+        crate::webdav::storage::adjust_used_bytes(pool.get_ref(), &user.id, incoming - overwritten)
+            .await?;
         Ok((saved, dir))
     }
     .await;
@@ -1042,9 +1044,7 @@ pub async fn tree_json(
         let rel = storage::percent_decode(&dir).trim_matches('/').to_string();
         let dir_path = resolve_dir(&root, &rel)?;
         if !dir_path.is_dir() {
-            return Err(AppError::NotFound(format!(
-                "'{rel}' is not a directory"
-            )));
+            return Err(AppError::NotFound(format!("'{rel}' is not a directory")));
         }
 
         // Level-scoped lookups: one indexed query for this directory's
@@ -1085,14 +1085,20 @@ pub async fn tree_json(
         // The directory walk (readdir + one stat per entry) is pure fs work:
         // run it on a blocking thread so a large directory does not stall the
         // actix worker.
-        let dir_scan = std::fs::read_dir(&dir_path)
-            .ok()
-            .map(|rd| rd.filter_map(|e| e.ok()).map(|e| e.path()).collect::<Vec<_>>());
+        let dir_scan = std::fs::read_dir(&dir_path).ok().map(|rd| {
+            rd.filter_map(|e| e.ok())
+                .map(|e| e.path())
+                .collect::<Vec<_>>()
+        });
         let scanned = tokio::task::spawn_blocking(move || {
             let mut out = Vec::new();
             for path in dir_scan.unwrap_or_default() {
                 let meta = std::fs::metadata(&path).ok();
-                let name = path.file_name().unwrap_or_default().to_string_lossy().to_string();
+                let name = path
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .to_string();
                 out.push((path, name, meta));
             }
             out
@@ -1208,10 +1214,37 @@ fn is_textual(name: &str, mime: &str) -> bool {
             .map(|(_, ext)| ext.to_lowercase())
             .as_deref(),
         Some(
-            "txt" | "md" | "markdown" | "json" | "xml" | "yml" | "yaml" | "toml" | "ini"
-                | "cfg" | "conf" | "log" | "csv" | "tsv" | "rst" | "html" | "css" | "js"
-                | "ts" | "py" | "rs" | "go" | "java" | "c" | "cpp" | "h" | "hpp" | "sh"
-                | "sql" | "php" | "rb"
+            "txt"
+                | "md"
+                | "markdown"
+                | "json"
+                | "xml"
+                | "yml"
+                | "yaml"
+                | "toml"
+                | "ini"
+                | "cfg"
+                | "conf"
+                | "log"
+                | "csv"
+                | "tsv"
+                | "rst"
+                | "html"
+                | "css"
+                | "js"
+                | "ts"
+                | "py"
+                | "rs"
+                | "go"
+                | "java"
+                | "c"
+                | "cpp"
+                | "h"
+                | "hpp"
+                | "sh"
+                | "sql"
+                | "php"
+                | "rb"
         )
     )
 }
@@ -1266,9 +1299,7 @@ static THUMB_FLIGHTS: std::sync::OnceLock<
 > = std::sync::OnceLock::new();
 
 fn thumb_flight(key: &str) -> std::sync::Arc<tokio::sync::Mutex<()>> {
-    let map = THUMB_FLIGHTS.get_or_init(|| {
-        std::sync::Mutex::new(std::collections::HashMap::new())
-    });
+    let map = THUMB_FLIGHTS.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
     let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
     guard
         .entry(key.to_string())
@@ -1299,7 +1330,9 @@ pub async fn thumb(
     file: web::Query<ThumbQuery>,
 ) -> HttpResponse {
     let width = (file.w.unwrap_or(THUMB_DEFAULT) as u32).clamp(THUMB_MIN, THUMB_MAX);
-    let rel = storage::percent_decode(&file.file).trim_matches('/').to_string();
+    let rel = storage::percent_decode(&file.file)
+        .trim_matches('/')
+        .to_string();
 
     let result: Result<ThumbServed, AppError> = async {
         let (user, root) = web_context(&req, pool.get_ref(), &config).await?;
@@ -1331,7 +1364,10 @@ pub async fn thumb(
 
         // Cache hit — before the source is touched at all.
         if let Ok(cached) = std::fs::read(&cache_path) {
-            return Ok(ThumbServed { etag, bytes: cached });
+            return Ok(ThumbServed {
+                etag,
+                bytes: cached,
+            });
         }
 
         // Single-flight: one decode per key at a time; latecomers re-check
@@ -1340,7 +1376,10 @@ pub async fn thumb(
         let flight = thumb_flight(&key);
         let _guard = flight.lock().await;
         if let Ok(cached) = std::fs::read(&cache_path) {
-            return Ok(ThumbServed { etag, bytes: cached });
+            return Ok(ThumbServed {
+                etag,
+                bytes: cached,
+            });
         }
 
         // Source bytes: the file itself for images, the first embedded
@@ -1350,9 +1389,9 @@ pub async fn thumb(
         match media_kind(&name, &mime) {
             Some("image") | Some("audio") => {}
             _ => {
-                return Err(
-                    AppError::NotFound("no thumbnail for this file type".to_string())
-                )
+                return Err(AppError::NotFound(
+                    "no thumbnail for this file type".to_string(),
+                ));
             }
         }
         let want_cover = media_kind(&name, &mime) == Some("audio");
@@ -1388,15 +1427,18 @@ pub async fn thumb(
                 .decode()
                 .map_err(|err| AppError::BadRequest(format!("could not decode: {err}")))?;
             let img = if img.width() > width {
-                let height = ((img.height() as f64) * (width as f64) / (img.width() as f64))
-                    .max(1.0) as u32;
+                let height =
+                    ((img.height() as f64) * (width as f64) / (img.width() as f64)).max(1.0) as u32;
                 img.resize(width, height, image::imageops::FilterType::Lanczos3)
             } else {
                 img
             };
             let mut jpeg: Vec<u8> = Vec::new();
-            img.write_to(&mut std::io::Cursor::new(&mut jpeg), image::ImageFormat::Jpeg)
-                .map_err(|err| AppError::Internal(format!("jpeg encode failed: {err}")))?;
+            img.write_to(
+                &mut std::io::Cursor::new(&mut jpeg),
+                image::ImageFormat::Jpeg,
+            )
+            .map_err(|err| AppError::Internal(format!("jpeg encode failed: {err}")))?;
             Ok(jpeg)
         })
         .await
@@ -1736,7 +1778,9 @@ pub async fn details_fragment(
 ) -> HttpResponse {
     let result: Result<DetailsTemplate, AppError> = async {
         let (_user, root) = web_context(&req, pool.get_ref(), &config).await?;
-        let rel = storage::percent_decode(&file.file).trim_matches('/').to_string();
+        let rel = storage::percent_decode(&file.file)
+            .trim_matches('/')
+            .to_string();
         if rel.is_empty() {
             return Err(AppError::BadRequest("'file' is required".to_string()));
         }
@@ -1821,10 +1865,7 @@ fn media_page(
     } else {
         None
     };
-    let details_href = format!(
-        "/files/details?file={}",
-        crate::web::url_encode_path(&rel)
-    );
+    let details_href = format!("/files/details?file={}", crate::web::url_encode_path(&rel));
     render(MediaTemplate {
         rel,
         name,
@@ -1912,7 +1953,7 @@ fn load_editable(root: &Path, rel: &str) -> Result<EditLoad, String> {
     let content = match std::fs::read_to_string(&abs) {
         Ok(content) => content,
         Err(_) if is_textual(&name, &mime) => {
-            return Err("could not read the file as text".to_string())
+            return Err("could not read the file as text".to_string());
         }
         Err(_) => return Err("binary or unreadable file — nothing to edit".to_string()),
     };
@@ -2016,14 +2057,7 @@ pub async fn edit_form(
                     // the details box (EXIF / tags / codec info) lazy-loads
                     // from /files/details, so the page never pays for
                     // container parsing.
-                    return media_page(
-                        &user,
-                        rel,
-                        kind,
-                        meta.len() as i64,
-                        mime,
-                        download_href,
-                    );
+                    return media_page(&user, rel, kind, meta.len() as i64, mime, download_href);
                 }
             }
             match load_editable(&root, &rel) {
@@ -2069,21 +2103,23 @@ pub async fn edit_save(
 ) -> HttpResponse {
     match web_context(&req, pool.get_ref(), &config).await {
         Ok((user, root)) => {
-            let rel = storage::percent_decode(&form.file).trim_matches('/').to_string();
+            let rel = storage::percent_decode(&form.file)
+                .trim_matches('/')
+                .to_string();
             let result: Result<i64, AppError> = async {
                 let abs = resolve_dir(&root, &rel)?;
-                let meta =
-                    std::fs::metadata(&abs).map_err(|_| AppError::NotFound(rel.clone()))?;
+                let meta = std::fs::metadata(&abs).map_err(|_| AppError::NotFound(rel.clone()))?;
                 if meta.is_dir() {
-                    return Err(AppError::BadRequest("directories are not editable".to_string()));
+                    return Err(AppError::BadRequest(
+                        "directories are not editable".to_string(),
+                    ));
                 }
                 let old_size = meta.len() as i64;
                 let new_size = form.content.len() as i64;
                 // Same quota rule as uploads/DAV PUT: the rewritten file's
                 // size delta counts against the quota, enforced before the
                 // write so a rejected save leaves the old content intact.
-                if user.quota_bytes >= 0
-                    && user.used_bytes - old_size + new_size > user.quota_bytes
+                if user.quota_bytes >= 0 && user.used_bytes - old_size + new_size > user.quota_bytes
                 {
                     return Err(AppError::InsufficientStorage(format!(
                         "saving {} bytes exceeds quota (limit {} bytes, {} used)",
@@ -2147,14 +2183,15 @@ pub async fn delete_share(
                     .bind(&token)
                     .bind(&user.id)
                     .execute(pool.get_ref())
-                .await?;
+                    .await?;
                 Ok(rows.rows_affected() > 0)
             }
             .await;
             match result {
                 Ok(true) => HttpResponse::Ok().json(serde_json::json!({"ok": true})),
-                Ok(false) => AppError::NotFound(format!("share '{token}' not found"))
-                    .error_response(),
+                Ok(false) => {
+                    AppError::NotFound(format!("share '{token}' not found")).error_response()
+                }
                 Err(err) => err.error_response(),
             }
         }

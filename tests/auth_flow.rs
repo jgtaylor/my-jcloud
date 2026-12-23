@@ -25,7 +25,8 @@ async fn http_request(
     use tokio::net::TcpStream;
 
     let mut stream = TcpStream::connect(addr).await.expect("connect");
-    let mut request = format!("{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n");
+    let mut request =
+        format!("{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n");
     for (name, value) in headers {
         request.push_str(&format!("{name}: {value}\r\n"));
     }
@@ -34,10 +35,16 @@ async fn http_request(
     }
     request.push_str("\r\n");
     request.push_str(body);
-    stream.write_all(request.as_bytes()).await.expect("write request");
+    stream
+        .write_all(request.as_bytes())
+        .await
+        .expect("write request");
 
     let mut response = Vec::new();
-    stream.read_to_end(&mut response).await.expect("read response");
+    stream
+        .read_to_end(&mut response)
+        .await
+        .expect("read response");
     let text = String::from_utf8_lossy(&response);
 
     let status_line = text
@@ -49,7 +56,11 @@ async fn http_request(
         .unwrap_or("0")
         .parse::<u16>()
         .unwrap_or(0);
-    let body = text.split("\r\n\r\n").nth(1).unwrap_or_default().to_string();
+    let body = text
+        .split("\r\n\r\n")
+        .nth(1)
+        .unwrap_or_default()
+        .to_string();
     (status_line, body)
 }
 
@@ -57,6 +68,9 @@ fn test_config(data_dir: PathBuf) -> config::AppConfig {
     let mut cfg = config::AppConfig::default();
     cfg.server.data_dir = data_dir;
     cfg.server.external_url = "http://jcloud.test".to_string();
+    // The tests simulate the Caddy + Authelia deployment: header auth must
+    // be explicitly enabled now that it defaults to off (SEC-ARCH #4).
+    cfg.auth.proxy_mode = true;
     cfg
 }
 
@@ -95,7 +109,10 @@ async fn login_flow_v2_end_to_end() {
     assert_eq!(status, 200, "start: {body}");
     let start: serde_json::Value = serde_json::from_str(&body).expect("start json");
     let login_url = start["login"].as_str().expect("login url");
-    let poll_token = start["poll"]["token"].as_str().expect("poll token").to_string();
+    let poll_token = start["poll"]["token"]
+        .as_str()
+        .expect("poll token")
+        .to_string();
     assert!(login_url.contains("loginToken="), "login url: {login_url}");
 
     // 2. Poll before browser approval -> real Nextcloud semantics: 404 with
@@ -109,7 +126,10 @@ async fn login_flow_v2_end_to_end() {
     )
     .await;
     assert_eq!(status, 404, "pending poll: {body}");
-    assert!(body.trim().is_empty(), "pending poll body must be empty: {body}");
+    assert!(
+        body.trim().is_empty(),
+        "pending poll body must be empty: {body}"
+    );
 
     // 3. Browser approval with simulated Authelia headers.
     let token_param = login_url
@@ -145,7 +165,11 @@ async fn login_flow_v2_end_to_end() {
     assert_eq!(result["server"], "http://jcloud.test");
     assert_eq!(result["loginName"], "alice");
     let app_password = result["appPassword"].as_str().expect("app password");
-    assert_eq!(app_password.matches('-').count(), 4, "app password format: {app_password}");
+    assert_eq!(
+        app_password.matches('-').count(),
+        4,
+        "app password format: {app_password}"
+    );
 
     // 5. Session consumed: second poll -> 404.
     let (status, _) = http_request(
@@ -172,15 +196,17 @@ async fn login_flow_v2_end_to_end() {
     assert!(data_dir.join("users/alice/trashbin").is_dir());
 
     // The stored app password hash must verify against the plaintext.
-    let hashes: Vec<String> = sqlx::query_scalar(
-        "SELECT token_hash FROM app_passwords WHERE user_id = ?",
-    )
-    .bind(&user.id)
-    .fetch_all(&pool_for_checks)
-    .await
-    .expect("query app passwords");
+    let hashes: Vec<String> =
+        sqlx::query_scalar("SELECT token_hash FROM app_passwords WHERE user_id = ?")
+            .bind(&user.id)
+            .fetch_all(&pool_for_checks)
+            .await
+            .expect("query app passwords");
     assert_eq!(hashes.len(), 1);
-    assert!(auth::app_passwords::verify_app_password(app_password, &hashes[0]));
+    assert!(auth::app_passwords::verify_app_password(
+        app_password,
+        &hashes[0]
+    ));
 
     handle.abort();
     std::fs::remove_dir_all(&data_dir).ok();
@@ -211,7 +237,8 @@ async fn header_auth_extractor_provisions_user() {
     )
     .await;
 
-    let req = actix_web::test::TestRequest::get().uri("/whoami")
+    let req = actix_web::test::TestRequest::get()
+        .uri("/whoami")
         .insert_header(("Remote-User", "bob"))
         .insert_header(("Remote-Email", "bob@example.com"))
         .to_request();
@@ -225,14 +252,17 @@ async fn header_auth_extractor_provisions_user() {
     assert_eq!(body["quota_bytes"], 25i64 * 1024 * 1024 * 1024);
 
     // A second request must not duplicate the user.
-    let req = actix_web::test::TestRequest::get().uri("/whoami")
+    let req = actix_web::test::TestRequest::get()
+        .uri("/whoami")
         .insert_header(("Remote-User", "bob"))
         .to_request();
     let resp = actix_web::test::call_service(&app, req).await;
     assert_eq!(resp.status(), 200);
 
     // Missing identity -> 401.
-    let req = actix_web::test::TestRequest::get().uri("/whoami").to_request();
+    let req = actix_web::test::TestRequest::get()
+        .uri("/whoami")
+        .to_request();
     let resp = actix_web::test::call_service(&app, req).await;
     assert_eq!(resp.status(), 401);
 
@@ -241,7 +271,8 @@ async fn header_auth_extractor_provisions_user() {
         .execute(&pool)
         .await
         .expect("suspend bob");
-    let req = actix_web::test::TestRequest::get().uri("/whoami")
+    let req = actix_web::test::TestRequest::get()
+        .uri("/whoami")
         .insert_header(("Remote-User", "bob"))
         .to_request();
     let resp = actix_web::test::call_service(&app, req).await;
@@ -262,11 +293,10 @@ async fn basic_auth_against_app_passwords() {
         .expect("create carol");
 
     let secret = cfg.auth.session_secret.clone();
-    let (_id, plain) = auth::app_passwords::create_app_password(
-        &pool, &user.id, "Test Device", &secret,
-    )
-    .await
-    .expect("create app password");
+    let (_id, plain) =
+        auth::app_passwords::create_app_password(&pool, &user.id, "Test Device", &secret)
+            .await
+            .expect("create app password");
 
     // Correct credentials resolve to the user id.
     let verified = auth::app_passwords::verify_basic_auth(&pool, "carol", &plain, &secret)
@@ -300,7 +330,8 @@ async fn http_raw(
     use tokio::net::TcpStream;
 
     let mut stream = TcpStream::connect(addr).await.expect("connect");
-    let mut request = format!("{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n");
+    let mut request =
+        format!("{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n");
     for (name, value) in headers {
         request.push_str(&format!("{name}: {value}\r\n"));
     }
@@ -309,10 +340,16 @@ async fn http_raw(
     }
     request.push_str("\r\n");
     request.push_str(body);
-    stream.write_all(request.as_bytes()).await.expect("write request");
+    stream
+        .write_all(request.as_bytes())
+        .await
+        .expect("write request");
 
     let mut response = Vec::new();
-    stream.read_to_end(&mut response).await.expect("read response");
+    stream
+        .read_to_end(&mut response)
+        .await
+        .expect("read response");
     String::from_utf8_lossy(&response).into_owned()
 }
 
@@ -376,10 +413,16 @@ async fn login_flow_v2_local_login_fallback() {
     assert_eq!(status, 200);
     let start: serde_json::Value = serde_json::from_str(&body).expect("start json");
     let login_url = start["login"].as_str().expect("login url").to_string();
-    let poll_token = start["poll"]["token"].as_str().expect("poll token").to_string();
+    let poll_token = start["poll"]["token"]
+        .as_str()
+        .expect("poll token")
+        .to_string();
     // Path portion of the browser login URL (the redirect target).
     let login_path = {
-        let after_scheme = login_url.split_once("://").map(|(_, rest)| rest).unwrap_or("");
+        let after_scheme = login_url
+            .split_once("://")
+            .map(|(_, rest)| rest)
+            .unwrap_or("");
         let slash = after_scheme.find('/').expect("login url has a path");
         format!("/{}", &after_scheme[slash + 1..])
     };
@@ -387,14 +430,7 @@ async fn login_flow_v2_local_login_fallback() {
 
     // 2. Browser opens the login URL with no SSO headers -> redirected to
     //    the local login page, preserving the target.
-    let raw = http_raw(
-        addr,
-        "GET",
-        &login_path,
-        &[],
-        "",
-    )
-    .await;
+    let raw = http_raw(addr, "GET", &login_path, &[], "").await;
     assert_eq!(status_of(&raw), 302, "no headers -> redirect to /login");
     let location = header_value(&raw, "location").expect("Location header");
     assert!(
@@ -411,24 +447,23 @@ async fn login_flow_v2_local_login_fallback() {
         &[("Content-Type", "application/x-www-form-urlencoded")],
         &format!(
             "username=flow-admin&email=flow-admin%40example.com&password=flow-password&redirect={}",
-            login_path.replace('?', "%3F").replace('&', "%26").replace('=', "%3D")
+            login_path
+                .replace('?', "%3F")
+                .replace('&', "%26")
+                .replace('=', "%3D")
         ),
     )
     .await;
     assert_eq!(status_of(&raw), 302, "login redirects back");
-    assert_eq!(header_value(&raw, "location").as_deref(), Some(login_path.as_str()));
+    assert_eq!(
+        header_value(&raw, "location").as_deref(),
+        Some(login_path.as_str())
+    );
     let cookie = header_value(&raw, "set-cookie").expect("session cookie");
     let cookie_pair = cookie.split(';').next().unwrap().to_string();
 
     // 4. Reopening the login URL with the session cookie approves the flow.
-    let raw = http_raw(
-        addr,
-        "GET",
-        &login_path,
-        &[("Cookie", &cookie_pair)],
-        "",
-    )
-    .await;
+    let raw = http_raw(addr, "GET", &login_path, &[("Cookie", &cookie_pair)], "").await;
     assert_eq!(status_of(&raw), 200, "approval page with session");
     assert!(raw.contains("Signed in as"), "approval confirmed");
 
@@ -453,13 +488,12 @@ async fn login_flow_v2_local_login_fallback() {
         .expect("query")
         .expect("flow-admin exists");
     assert_eq!(user.role, "admin");
-    let hashed: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM users WHERE id = ? AND password_hash IS NOT NULL",
-    )
-    .bind(&user.id)
-    .fetch_one(&pool_for_checks)
-    .await
-    .expect("count");
+    let hashed: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM users WHERE id = ? AND password_hash IS NOT NULL")
+            .bind(&user.id)
+            .fetch_one(&pool_for_checks)
+            .await
+            .expect("count");
     assert_eq!(hashed, 1);
 
     handle.abort();
@@ -485,10 +519,9 @@ async fn app_password_revoke_rotate() {
         .await
         .expect("create dave");
 
-    let (id, plain) =
-        auth::app_passwords::create_app_password(&pool, &carol.id, "Laptop", &secret)
-            .await
-            .expect("create app password");
+    let (id, plain) = auth::app_passwords::create_app_password(&pool, &carol.id, "Laptop", &secret)
+        .await
+        .expect("create app password");
     auth::app_passwords::verify_basic_auth(&pool, "carol", &plain, &secret)
         .await
         .expect("original token verifies");
@@ -532,14 +565,13 @@ async fn app_password_revoke_rotate() {
     auth::app_passwords::verify_basic_auth(&pool, "carol", &plain2, &secret)
         .await
         .expect("new token works");
-    let (name, created_after): (String, String) =
-        sqlx::query_as::<_, (String, String)>(
-            "SELECT device_name, created_at FROM app_passwords WHERE id = ?",
-        )
-        .bind(&id)
-        .fetch_one(&pool)
-        .await
-        .expect("row intact");
+    let (name, created_after): (String, String) = sqlx::query_as::<_, (String, String)>(
+        "SELECT device_name, created_at FROM app_passwords WHERE id = ?",
+    )
+    .bind(&id)
+    .fetch_one(&pool)
+    .await
+    .expect("row intact");
     assert_eq!(name, "Laptop", "rotation keeps the device identity");
     assert_eq!(created_after, created_before, "rotation keeps created_at");
 
