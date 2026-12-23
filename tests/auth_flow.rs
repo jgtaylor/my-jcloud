@@ -575,6 +575,14 @@ async fn login_flow_v2_local_login_fallback() {
     let raw = http_raw(addr, "GET", &login_path, &[("Cookie", &cookie_pair)], "").await;
     assert_eq!(status_of(&raw), 200, "approval page with session");
     assert!(raw.contains("Signed in as"), "approval confirmed");
+    // The approval page must be served as text/html: actix's .body(String)
+    // sends no Content-Type, and the iOS client's web view renders a
+    // type-less document unreliably (the official server sends text/html).
+    let ctype = header_value(&raw, "content-type").unwrap_or_default();
+    assert!(
+        ctype.starts_with("text/html"),
+        "approval page served as text/html, got {ctype:?}"
+    );
 
     // 5. The client polls and receives its app password.
     let (status, body) = http_request(

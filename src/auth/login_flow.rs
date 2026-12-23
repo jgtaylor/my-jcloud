@@ -1,6 +1,6 @@
 //! Nextcloud Login Flow v2: the client handshake (start/poll) and the
 //! browser-side claim step that mints a per-device app password.
-use actix_web::{HttpRequest, HttpResponse, web};
+use actix_web::{HttpRequest, HttpResponse, http::StatusCode, web};
 use rand::distr::{Alphanumeric, SampleString};
 use rand::rng;
 use serde::Deserialize;
@@ -115,10 +115,11 @@ async fn approve_login_flow(
     login_token: &str,
 ) -> Result<HttpResponse, AppError> {
     if login_token.is_empty() {
-        return Ok(HttpResponse::BadRequest().body(render_page(
+        return Ok(render_page(
+            StatusCode::BAD_REQUEST,
             "Missing login token",
             "This link is missing its login token. Re-initiate login from your Nextcloud client.",
-        )));
+        ));
     }
 
     let session: Option<(String, String)> = sqlx::query_as(
@@ -129,10 +130,11 @@ async fn approve_login_flow(
     .await?;
 
     let Some((poll_token, device_name)) = session else {
-        return Ok(HttpResponse::NotFound().body(render_page(
+        return Ok(render_page(
+            StatusCode::NOT_FOUND,
             "Session expired",
             "This login session has expired or is invalid. Re-initiate login from your Nextcloud client.",
-        )));
+        ));
     };
 
     // Identity: reverse-proxy headers (Caddy + Authelia) or a local-login
@@ -185,13 +187,14 @@ async fn approve_login_flow(
 
     tracing::info!(username = %user.username, device = %device_name, "login flow approved");
 
-    Ok(HttpResponse::Ok().body(render_page(
+    Ok(render_page(
+        StatusCode::OK,
         "Authorization complete",
         &format!(
             "Signed in as {}. You can close this window and return to your Nextcloud client.",
             user.display_name
         ),
-    )))
+    ))
 }
 
 /// Poll result row: the login session plus the resolved user identity.
@@ -300,16 +303,25 @@ pub struct LoginBrowserQuery {
     pub login_token: String,
 }
 
-fn render_page(title: &str, message: &str) -> String {
-    format!(
-        "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\">\
-         <title>my-jcloud — {title}</title></head>\
-         <body style=\"font-family: sans-serif; display: grid; place-items: center; height: 100vh; margin: 0;\">\
-         <div style=\"text-align: center; max-width: 32rem; padding: 2rem;\">\
-         <h1 style=\"font-size: 1.5rem;\">{title}</h1>\
-         <p>{message}</p>\
-         <p style=\"color: #666;\">my-jcloud</p></div></body></html>"
-    )
+/// Render a standalone HTML page for the browser-side login-flow steps
+/// (missing token, expired session, approval confirmation).
+///
+/// The content type is set here, once: actix's `.body(String)` sends no
+/// `Content-Type` header at all, and a type-less document renders
+/// unreliably in the iOS client's web view (raw markup or a blank page) —
+/// the official server answers these pages as `text/html`.
+fn render_page(status: StatusCode, title: &str, message: &str) -> HttpResponse {
+    HttpResponse::build(status)
+        .content_type("text/html; charset=utf-8")
+        .body(format!(
+            "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\">\
+             <title>my-jcloud — {title}</title></head>\
+             <body style=\"font-family: sans-serif; display: grid; place-items: center; height: 100vh; margin: 0;\">\
+             <div style=\"text-align: center; max-width: 32rem; padding: 2rem;\">\
+             <h1 style=\"font-size: 1.5rem;\">{title}</h1>\
+             <p>{message}</p>\
+             <p style=\"color: #666;\">my-jcloud</p></div></body></html>"
+        ))
 }
 
 fn random_token(len: usize) -> String {
