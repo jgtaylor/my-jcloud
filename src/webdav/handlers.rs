@@ -10,6 +10,7 @@ use crate::auth::users::UserRow;
 use crate::config::AppConfig;
 use crate::error::AppError;
 use crate::webdav::storage;
+use crate::webdav::storage::fs_error;
 
 /// Which user tree a WebDAV path resolves against.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -21,17 +22,6 @@ pub enum DavTree {
     /// never indexed into `files_metadata` and never listed by file-tree
     /// PROPFIND.
     Staging,
-}
-
-/// Map a filesystem error onto `AppError`, translating ENOENT into a proper
-/// 404 instead of 503. Clients (KIO, Nextcloud Desktop) PROPFIND resources
-/// to test existence before acting on them; a 503 there makes them retry or
-/// surface a misleading "service unavailable" error.
-fn fs_error(e: std::io::Error, path: &Path) -> AppError {
-    match e.kind() {
-        std::io::ErrorKind::NotFound => AppError::NotFound(path.display().to_string()),
-        _ => AppError::Io(e),
-    }
 }
 
 /// `GET/PUT/... /remote.php/dav/files/{username}`
@@ -328,7 +318,7 @@ pub(crate) async fn serve(
     abs: &Path,
     head_only: bool,
 ) -> Result<HttpResponse, AppError> {
-    let meta = std::fs::metadata(abs).map_err(|_| AppError::NotFound(abs.display().to_string()))?;
+    let meta = std::fs::metadata(abs).map_err(|e| fs_error(e, abs))?;
     if meta.is_dir() {
         // HEAD on a collection answers 200 with no body — the Nextcloud
         // desktop client's connection check HEADs the user root and reads
@@ -921,7 +911,7 @@ async fn delete(
             "cannot delete the files root".to_string(),
         ));
     }
-    let meta = std::fs::metadata(abs).map_err(|_| AppError::NotFound(abs.display().to_string()))?;
+    let meta = std::fs::metadata(abs).map_err(|e| fs_error(e, abs))?;
 
     // Files-tree deletes go to the trashbin (D1, Nextcloud semantics): the
     // entry is relocated under <trashbin>/<id>, indexed out, and its bytes
@@ -1019,7 +1009,7 @@ async fn move_resource(
     let meta = if virtual_file_node {
         None
     } else {
-        Some(std::fs::metadata(abs).map_err(|_| AppError::NotFound(abs.display().to_string()))?)
+        Some(std::fs::metadata(abs).map_err(|e| fs_error(e, abs))?)
     };
     let is_dir = meta.map(|m| m.is_dir()).unwrap_or(false);
 
@@ -1056,8 +1046,7 @@ async fn move_resource(
         } else {
             abs.to_path_buf()
         };
-        let entries = std::fs::read_dir(&staging_dir)
-            .map_err(|_| AppError::NotFound("upload staging directory not found".to_string()))?;
+        let entries = std::fs::read_dir(&staging_dir).map_err(|e| fs_error(e, &staging_dir))?;
         let mut parts: Vec<PathBuf> = entries
             .filter_map(|e| e.ok())
             .map(|e| e.path())
@@ -1166,7 +1155,9 @@ async fn move_resource(
     // Cross-user moves leave the item under the destination account, where
     // the source user's share lookup finds no row — the share is dropped,
     // matching Nextcloud's behavior for shares moved out of a user's tree.
-    let _ = storage::restore_shares(pool, &user.id, &shares, rel, &dest_rel).await;
+    // triage #10: propagate — the source-side share rows are already
+    // cascade-deleted, so a failed re-insertion silently dropped the share.
+    storage::restore_shares(pool, &user.id, &shares, rel, &dest_rel).await?;
     storage::propagate_etags(pool, &user.id, &files_root, &dest_rel).await?;
     Ok(moved_response(mtime))
 }
@@ -1200,7 +1191,7 @@ async fn copy_resource(
             "cannot copy across users (target: {target_user})"
         )));
     }
-    let meta = std::fs::metadata(abs).map_err(|_| AppError::NotFound(abs.display().to_string()))?;
+    let meta = std::fs::metadata(abs).map_err(|e| fs_error(e, abs))?;
     let is_dir = meta.is_dir();
 
     let files_root = storage::user_root(config, &user.username);

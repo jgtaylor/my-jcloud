@@ -7,6 +7,19 @@ use crate::auth::users::now_utc;
 use crate::config::AppConfig;
 use crate::error::AppError;
 
+/// Map a filesystem error onto `AppError`, translating ENOENT into a proper
+/// 404 instead of 503. Clients (KIO, Nextcloud Desktop) PROPFIND resources
+/// to test existence before acting on them; a 503 there makes them retry or
+/// surface a misleading "service unavailable" error. Shared by the WebDAV
+/// handlers and the web UI so a given io error classifies identically on
+/// every path (errors-audit triage #13).
+pub fn fs_error(e: std::io::Error, path: &Path) -> AppError {
+    match e.kind() {
+        std::io::ErrorKind::NotFound => AppError::NotFound(path.display().to_string()),
+        _ => AppError::Io(e),
+    }
+}
+
 /// Absolute path of a user's WebDAV/Rsync files root.
 pub fn user_root(config: &AppConfig, username: &str) -> PathBuf {
     config

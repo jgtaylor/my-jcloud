@@ -180,7 +180,7 @@ pub async fn download(
             };
             let meta = match std::fs::metadata(&abs) {
                 Ok(m) => m,
-                Err(_) => return AppError::NotFound(rel.clone()).error_response(),
+                Err(e) => return storage::fs_error(e, &abs).error_response(),
             };
             if meta.is_dir() {
                 return AppError::NotFound("download expects a file".to_string()).error_response();
@@ -443,9 +443,12 @@ pub async fn rename(
                 } else {
                     storage::sync_entry(pool.get_ref(), &user.id, &root, &dest).await?;
                 }
-                let _ =
-                    storage::restore_shares(pool.get_ref(), &user.id, &shares, &old_rel, &new_rel)
-                        .await;
+                // triage #10: the share rows were already cascade-deleted by
+                // `remove_metadata` above; a failed re-insertion used to
+                // vanish silently. Surface it — the rename has landed, but
+                // the caller must learn the public link is gone.
+                storage::restore_shares(pool.get_ref(), &user.id, &shares, &old_rel, &new_rel)
+                    .await?;
                 storage::propagate_etags(pool.get_ref(), &user.id, &root, &old_rel).await?;
                 Ok(new_rel)
             }
@@ -496,7 +499,10 @@ pub async fn delete(
             let result: Result<(), AppError> = async {
                 let parent = resolve_dir(&root, &dir)?;
                 let target = parent.join(&name);
-                let meta = std::fs::metadata(&target)?;
+                // triage #13: existence gate via the shared translator —
+                // ENOENT → 404 (the entry is gone), other io errors surface
+                // instead of collapsing into a misleading "not found".
+                std::fs::metadata(&target).map_err(|e| storage::fs_error(e, &target))?;
                 let rel = if dir.is_empty() {
                     name.clone()
                 } else {
@@ -513,7 +519,6 @@ pub async fn delete(
                     &target,
                 )
                 .await?;
-                let _ = meta;
                 Ok(())
             }
             .await;
@@ -1374,7 +1379,7 @@ pub async fn thumb(
             return Err(AppError::BadRequest("'file' is required".to_string()));
         }
         let abs = resolve_dir(&root, &rel)?;
-        let meta = std::fs::metadata(&abs).map_err(|_| AppError::NotFound(rel.clone()))?;
+        let meta = std::fs::metadata(&abs).map_err(|e| storage::fs_error(e, &abs))?;
         if meta.is_dir() {
             return Err(AppError::NotFound("thumb expects a file".to_string()));
         }
@@ -1584,7 +1589,7 @@ pub async fn meta_json(
             return Err(AppError::BadRequest("'file' is required".to_string()));
         }
         let abs = resolve_dir(&root, &rel)?;
-        let meta = std::fs::metadata(&abs).map_err(|_| AppError::NotFound(rel.clone()))?;
+        let meta = std::fs::metadata(&abs).map_err(|e| storage::fs_error(e, &abs))?;
         let name = abs
             .file_name()
             .unwrap_or_default()
@@ -1817,7 +1822,7 @@ pub async fn details_fragment(
             return Err(AppError::BadRequest("'file' is required".to_string()));
         }
         let abs = resolve_dir(&root, &rel)?;
-        let meta = std::fs::metadata(&abs).map_err(|_| AppError::NotFound(rel.clone()))?;
+        let meta = std::fs::metadata(&abs).map_err(|e| storage::fs_error(e, &abs))?;
         if meta.is_dir() {
             return Err(AppError::NotFound("details expect a file".to_string()));
         }
@@ -1965,7 +1970,12 @@ fn load_editable(root: &Path, rel: &str) -> Result<EditLoad, String> {
         return Err("no file selected".to_string());
     }
     let abs = resolve_dir(root, rel).map_err(|err| err.to_string())?;
-    let meta = std::fs::metadata(&abs).map_err(|_| "file not found".to_string())?;
+    // triage #13: only a missing file is "not found"; EACCES/ELOOP/etc.
+    // surface their real cause instead of masquerading as a 404.
+    let meta = std::fs::metadata(&abs).map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => "file not found".to_string(),
+        _ => format!("cannot read file: {e}"),
+    })?;
     if meta.is_dir() {
         return Err("directories are not editable".to_string());
     }
@@ -2138,7 +2148,7 @@ pub async fn edit_save(
             let rel = form.file.trim_matches('/').to_string();
             let result: Result<i64, AppError> = async {
                 let abs = resolve_dir(&root, &rel)?;
-                let meta = std::fs::metadata(&abs).map_err(|_| AppError::NotFound(rel.clone()))?;
+                let meta = std::fs::metadata(&abs).map_err(|e| storage::fs_error(e, &abs))?;
                 if meta.is_dir() {
                     return Err(AppError::BadRequest(
                         "directories are not editable".to_string(),

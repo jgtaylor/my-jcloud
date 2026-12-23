@@ -235,11 +235,17 @@ pub async fn create_user(
     {
         Ok(user) => {
             if let Some(quota_gb) = form.quota_gb {
-                let _ = sqlx::query("UPDATE users SET quota_bytes = ? WHERE id = ?")
+                // triage #12: the admin asked for an explicit quota; a
+                // failed write must not report success while the user
+                // silently keeps the default.
+                if let Err(err) = sqlx::query("UPDATE users SET quota_bytes = ? WHERE id = ?")
                     .bind(quota_gb as i64 * 1024 * 1024 * 1024)
                     .bind(&user.id)
                     .execute(pool.get_ref())
-                    .await;
+                    .await
+                {
+                    return AppError::from(err).error_response();
+                }
             }
             load_and_render(
                 &req,
@@ -282,37 +288,48 @@ pub async fn offboard(
     let result = archive_user(&config, &user_id, &username).await;
     match result {
         Ok((archive_path, checksum)) => {
-            let size = std::fs::metadata(&archive_path)
-                .map(|m| m.len() as i64)
-                .unwrap_or(0);
-            let _ = sqlx::query(
-                "INSERT INTO user_archives (id, user_id, username, archive_path, sha256_checksum, size_bytes, created_at) \
-                 VALUES (?, ?, ?, ?, ?, ?, ?)",
-            )
-            .bind(uuid::Uuid::now_v7().to_string())
-            .bind(&user_id)
-            .bind(&username)
-            .bind(archive_path.to_string_lossy().to_string())
-            .bind(checksum)
-            .bind(size)
-            .bind(crate::auth::users::now_utc())
-            .execute(pool.get_ref())
+            // triage #12: propagate the archive-record and status writes —
+            // the admin must not see "offboarded" while the user stays
+            // `active`, the archive row is missing, or it is recorded at
+            // size 0 for a real archive.
+            let write_result: Result<(), AppError> = async {
+                let size = std::fs::metadata(&archive_path)?.len() as i64;
+                sqlx::query(
+                    "INSERT INTO user_archives (id, user_id, username, archive_path, sha256_checksum, size_bytes, created_at) \
+                     VALUES (?, ?, ?, ?, ?, ?, ?)",
+                )
+                .bind(uuid::Uuid::now_v7().to_string())
+                .bind(&user_id)
+                .bind(&username)
+                .bind(archive_path.to_string_lossy().to_string())
+                .bind(checksum)
+                .bind(size)
+                .bind(crate::auth::users::now_utc())
+                .execute(pool.get_ref())
+                .await?;
+                sqlx::query(
+                    "UPDATE users SET status = 'offboarded', offboarded_at = ?, updated_at = ? WHERE id = ?",
+                )
+                .bind(crate::auth::users::now_utc())
+                .bind(crate::auth::users::now_utc())
+                .bind(&user_id)
+                .execute(pool.get_ref())
+                .await?;
+                Ok(())
+            }
             .await;
-            let _ = sqlx::query(
-                "UPDATE users SET status = 'offboarded', offboarded_at = ?, updated_at = ? WHERE id = ?",
-            )
-            .bind(crate::auth::users::now_utc())
-            .bind(crate::auth::users::now_utc())
-            .bind(&user_id)
-            .execute(pool.get_ref())
-            .await;
-            load_and_render(
-                &req,
-                pool.get_ref(),
-                &config,
-                format!("'{username}' offboarded; archive stored"),
-            )
-            .await
+            match write_result {
+                Ok(()) => {
+                    load_and_render(
+                        &req,
+                        pool.get_ref(),
+                        &config,
+                        format!("'{username}' offboarded; archive stored"),
+                    )
+                    .await
+                }
+                Err(err) => err.error_response(),
+            }
         }
         Err(err) => err.error_response(),
     }
@@ -438,14 +455,19 @@ pub async fn reindex(
                     .await
                     .is_ok()
             {
-                let _ = crate::webdav::storage::restore_shares(
+                // triage #10: fire-and-forget context — log the failure
+                // instead of swallowing it silently.
+                if let Err(err) = crate::webdav::storage::restore_shares(
                     pool.get_ref(),
                     &user_id,
                     &shares,
                     "",
                     "",
                 )
-                .await;
+                .await
+                {
+                    tracing::warn!(%err, %user_id, "share restore after offboard re-index failed");
+                }
                 let _ =
                     crate::webdav::storage::recompute_used_bytes(pool.get_ref(), &user_id).await;
                 count += 1;

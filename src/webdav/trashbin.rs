@@ -131,28 +131,54 @@ async fn purge_scan(pool: &sqlx::SqlitePool, user_id: &str) -> Result<(), AppErr
     // Batch the filesystem removals into one worker-thread task, then free
     // all purged bytes with a single quota delta (the old per-row delete +
     // per-row UPDATE of `users` scaled with the number of expired entries).
-    let paths: Vec<String> = expired.iter().map(|(_, _, p)| p.clone()).collect();
-    tokio::task::spawn_blocking(move || {
-        for p in &paths {
+    let rows: Vec<(i64, i64, String)> = expired.clone();
+    let results: Vec<(i64, std::io::Result<()>)> = tokio::task::spawn_blocking(move || {
+        let mut results = Vec::with_capacity(rows.len());
+        for (id, _, p) in &rows {
             let path = PathBuf::from(p);
-            match std::fs::metadata(&path) {
-                Ok(m) if m.is_dir() => {
-                    let _ = std::fs::remove_dir_all(&path);
-                }
-                _ => {
-                    let _ = std::fs::remove_file(&path);
-                }
-            }
+            let r = match std::fs::metadata(&path) {
+                Ok(m) if m.is_dir() => std::fs::remove_dir_all(&path),
+                _ => std::fs::remove_file(&path),
+            };
+            // An entry already missing from disk counts as purged — the goal
+            // state (no bytes, no row) is reached either way.
+            let r = match r {
+                Err(ref e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                other => other,
+            };
+            results.push((*id, r));
         }
+        results
     })
     .await
     .map_err(|e| AppError::Internal(format!("purge task join error: {e}")))?;
-    let freed: i64 = expired.iter().map(|(_, s, _)| *s).sum();
-    sqlx::query("DELETE FROM trashbin WHERE user_id = ? AND expires_at <= ?")
-        .bind(user_id)
-        .bind(now_utc())
-        .execute(pool)
-        .await?;
+    // triage #11: drop rows and free quota only for entries whose filesystem
+    // removal actually succeeded; a failed delete leaves the row (and its
+    // bytes) in place for the next purge cycle instead of drifting quota
+    // downward.
+    let size_of = |id: i64| {
+        expired
+            .iter()
+            .find(|(i, _, _)| *i == id)
+            .map(|(_, s, _)| *s)
+            .unwrap_or(0)
+    };
+    let mut freed: i64 = 0;
+    for (id, r) in &results {
+        match r {
+            Ok(()) => {
+                freed += size_of(*id);
+                sqlx::query("DELETE FROM trashbin WHERE user_id = ? AND id = ?")
+                    .bind(user_id)
+                    .bind(id)
+                    .execute(pool)
+                    .await?;
+            }
+            Err(e) => {
+                tracing::warn!(%e, id = *id, "trashbin purge: removal failed; row kept for retry");
+            }
+        }
+    }
     storage::adjust_used_bytes(pool, user_id, -freed).await?;
     Ok(())
 }

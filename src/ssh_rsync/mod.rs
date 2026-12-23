@@ -261,10 +261,15 @@ impl Drop for RsyncHandler {
                 }
                 match crate::webdav::storage::sync_tree(&pool, &user_id, &root).await {
                     Ok(()) => {
-                        let _ = crate::webdav::storage::restore_shares(
+                        // triage #10: fire-and-forget context — log the
+                        // failure instead of swallowing it silently.
+                        if let Err(err) = crate::webdav::storage::restore_shares(
                             &pool, &user_id, &shares, "", "",
                         )
-                        .await;
+                        .await
+                        {
+                            tracing::warn!(%err, %user_id, "share restore after rsync re-index failed");
+                        }
                         if let Err(err) =
                             crate::webdav::storage::recompute_used_bytes(&pool, &user_id).await
                         {
@@ -374,9 +379,18 @@ async fn bridge_exec(root: std::path::PathBuf, argv: Vec<String>, channel: Chann
         }
     };
 
-    let mut stdin = child.stdin.take().expect("stdin piped");
-    let stdout = child.stdout.take().expect("stdout piped");
-    let stderr = child.stderr.take().expect("stderr piped");
+    // `Stdio::piped()` above guarantees these are `Some`; a `None` means the
+    // spawn contract broke — log and fail with 255 instead of panicking a
+    // long-running per-connection task (triage #14).
+    let (Some(mut stdin), Some(stdout), Some(stderr)) =
+        (child.stdin.take(), child.stdout.take(), child.stderr.take())
+    else {
+        tracing::error!("rsync: piped stdio missing despite Stdio::piped()");
+        let _ = write.eof().await;
+        let _ = write.exit_status(255).await;
+        let _ = write.close().await;
+        return;
+    };
 
     // Client stdin -> process stdin. `copy` ends when the channel
     // signals EOF or closes; dropping `stdin` then EOFs the process.
@@ -385,19 +399,42 @@ async fn bridge_exec(root: std::path::PathBuf, argv: Vec<String>, channel: Chann
         let _ = tokio::io::copy(&mut reader, &mut stdin).await;
     });
 
+    // triage #14: a channel-write failure means the client is gone (or the
+    // channel died). Signal the main task so it can kill the transfer
+    // child: with a full stdout/stderr pipe and no reader left, rsync
+    // blocks forever and `child.wait()` would never return — and
+    // `kill_on_drop` cannot fire while this task holds the child.
+    let (kill_tx, mut kill_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
+
     // Process stdout -> channel stdout.
     let stdout_write = write.clone();
+    let stdout_kill = kill_tx.clone();
     let stdout_task = tokio::spawn(async move {
-        let _ = stdout_write.data(stdout).await;
+        if let Err(err) = stdout_write.data(stdout).await {
+            tracing::warn!(%err, "rsync stdout pump: channel write failed");
+            let _ = stdout_kill.send(());
+        }
     });
 
     // Process stderr -> channel stderr (extended data stream 1).
     let stderr_write = write.clone();
+    let stderr_kill = kill_tx;
     let stderr_task = tokio::spawn(async move {
-        let _ = stderr_write.extended_data(1, stderr).await;
+        if let Err(err) = stderr_write.extended_data(1, stderr).await {
+            tracing::warn!(%err, "rsync stderr pump: channel write failed");
+            let _ = stderr_kill.send(());
+        }
     });
 
-    let status = match child.wait().await {
+    let exited = tokio::select! {
+        w = child.wait() => w,
+        _ = kill_rx.recv() => {
+            tracing::warn!("rsync: client vanished mid-transfer; killing the transfer child");
+            child.kill().await.ok();
+            child.wait().await
+        }
+    };
+    let status = match exited {
         Ok(status) => status
             .code()
             .unwrap_or(if status.success() { 0 } else { 1 }) as u32,
@@ -492,7 +529,19 @@ fn validate_rsync_flags(argv: &[String]) -> bool {
 /// - `..` is resolved lexically; anything that pops past the root is
 ///   rejected.
 fn resolve_jail_path(root: &Path, raw: &str) -> Option<String> {
-    let root_abs = std::path::absolute(root).ok()?;
+    let root_abs = match std::path::absolute(root) {
+        Ok(p) => p,
+        Err(err) => {
+            // triage #14: a silent `None` hides why the jail root could not
+            // be resolved; log it so a misconfigured data dir is diagnosable.
+            tracing::warn!(
+                %err,
+                path = %root.display(),
+                "jail path: failed to resolve the files root"
+            );
+            return None;
+        }
+    };
     let root_str: String = root_abs.to_string_lossy().into_owned();
 
     let mut rest = raw;
@@ -635,7 +684,11 @@ fn tighten_to_0600(path: &Path) {
     if let Ok(meta) = std::fs::metadata(path)
         && meta.permissions().mode() & 0o777 != 0o600
     {
-        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+        // triage #14: log the failure instead of silently leaving a looser
+        // mode on the host key.
+        if let Err(err) = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)) {
+            tracing::warn!(%err, path = %path.display(), "host key: failed to tighten to 0600");
+        }
     }
 }
 
