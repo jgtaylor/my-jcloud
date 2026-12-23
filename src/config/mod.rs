@@ -230,7 +230,14 @@ impl AppConfig {
         // MYJCLOUD_SERVER__PORT, MYJCLOUD_AUTH__PROXY_MODE, etc.
         figment = figment.merge(Env::prefixed("MYJCLOUD_").split("__"));
 
-        let config: AppConfig = figment.extract()?;
+        let mut config: AppConfig = figment.extract()?;
+        // A trailing slash in `external_url` leaks double slashes into every
+        // generated URL: share links, OCS payloads and the Login Flow v2
+        // poll response all format `{external_url}/...`, and the iOS client
+        // stored the untrimmed value as its server URL after login. Trim it
+        // once here — after the env overrides — so no call site has to
+        // remember to.
+        config.server.external_url = config.server.external_url.trim_end_matches('/').to_string();
         Ok(config)
     }
 
@@ -277,4 +284,28 @@ pub fn parse_config_arg(args: impl IntoIterator<Item = String>) -> Result<Option
         }
     }
     Ok(None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The production `external_url` carried a trailing slash; consumers
+    /// format `{external_url}/...`, so the loader must normalise it (the
+    /// iOS Login Flow v2 poll response stored the untrimmed value as the
+    /// client's server URL).
+    #[test]
+    fn external_url_trailing_slash_is_trimmed_on_load() {
+        let path = std::env::temp_dir().join("my-jcloud-external-url-test.toml");
+        std::fs::write(
+            &path,
+            "[server]\nexternal_url = \"https://cloud.example.com/\"\n",
+        )
+        .unwrap();
+
+        let cfg = AppConfig::load(Some(&path)).expect("config loads");
+        std::fs::remove_file(&path).ok();
+
+        assert_eq!(cfg.server.external_url, "https://cloud.example.com");
+    }
 }
