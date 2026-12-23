@@ -3,8 +3,9 @@
 > **Status:** STATUS — current snapshot only. Rewrite wholesale; the full
 > work log lives in `docs/history/PROJECT_STATUS.md` (append-only).
 > **Authoritative for:** where the project stands right now.
-> **Last verified:** 2026-12-23 · committed on `main` (`75a354f`) · clean
-> tree · 7 commits ahead of `origin/main` (none pushed)
+> **Last verified:** 2026-12-23 · committed on `main` (`4b70e91`) · clean
+> tree · 3 commits ahead of `origin/main` (`2981254`…`4b70e91`, none pushed;
+> 4 with this record)
 
 ## Commit-hash convention (new, 2026-12-23)
 
@@ -63,8 +64,9 @@ Detail and rationale: `docs/history/PROJECT_STATUS.md` §§3–4.
   (Supersedes the 2026-12-19/20 :8081 session that rebooted at ~14k files.)
 - [ ] **V2** — Android Login Flow v2 without the spurious alert. Last
   remaining blocker for "MVP done".
-- [ ] After V2: `git push origin main` (8 commits staged locally:
-  `ca46b12`…`52d0f92` + this record).
+- [ ] After V2: `git push origin main` (3 commits ahead locally:
+  `2981254`, `68c84dd`, `4b70e91` + this record; everything through
+  `456da00` is already on `origin/main`).
 - [x] **Security review fixes** — 7 critical/high from the frozen SEC-ARCH
   review (`docs/reviews/Muse-Glimmer-SEC-ARCH-REVIEW.md`) all fixed and
   regression-tested; committed `c255f5a` (fixes) + `2bc8228` (triage/docs).
@@ -75,10 +77,13 @@ Detail and rationale: `docs/history/PROJECT_STATUS.md` §§3–4.
   rewrite, dispatch + ID3 fragility); committed `ca46b12`. See §2.6y.
 - [x] **Audit suite (2026-12-23)** — five frozen reviews committed `75a354f`
   (`MY-JCLOUD-{DOC-AMBIGUITY,ERRORS,GUIDES,LSP-DOCS,NAMING}-AUDIT-2026-12-23.md`);
-  findings absorbed into `planning/SECURITY_TRIAGE.md` #8–#14 (PENDING) and
+  findings absorbed into `planning/SECURITY_TRIAGE.md` #8–#14 and
   `planning/OPTIMIZATION_CANDIDATES.md` §6 (E8–E16) + §7 (LDP1–LDP5).
-  No jail-escape or auth-bypass class findings; worst single defect is the
-  editor 32 KiB cap (triage #8).
+  **All triage points now closed:** #8–#9 fixed `a2118e7` (flip `6d15af9`),
+  #10–#14 fixed `35ac3aa` (flip `c1e71e8`), E8–E16 fixed `008b3af` (flip
+  `456da00`), LDP1–LDP5 fixed `2981254`/`68c84dd`/`4b70e91`. `#![warn(missing_docs)]`
+  is enabled and enforced. No jail-escape or auth-bypass class findings;
+  worst single defect was the editor 32 KiB cap (triage #8, fixed).
 
 ## Remaining work (non-blocking)
 
@@ -90,8 +95,9 @@ Detail and rationale: `docs/history/PROJECT_STATUS.md` §§3–4.
   `last_used_at` hygiene.
 - **UI gaps:** shared-links page, modified-date column, per-user
   re-index/purge/quota controls, app-password revoke UI, in-UI file move.
-- **Audit follow-ups (2026-12-23):** triage #8–#14 (security, #8 is High),
-  §6 E8–E16 + §7 LDP1–LDP5 (quality) in the planning files.
+- **Audit follow-ups (2026-12-23):** all closed — triage #8–#14,
+  §6 E8–E16 and §7 LDP1–LDP5 fixed and flipped in the planning files
+  (`a2118e7`, `35ac3aa`, `008b3af`, `2981254`, `68c84dd`, `4b70e91`).
 - **V4 — re-verify desktop-client sync after the Caddy + Authelia
   cutover** (V1 rode an Apache2 proxy; the official client has not yet
   exercised the Caddy `Remote-*`/`forward_auth` path — see
@@ -101,19 +107,17 @@ Detail and rationale: `docs/history/PROJECT_STATUS.md` §§3–4.
 
 ## Verified state (latest)
 
-- **Tests:** 103/103 green on `main` (`75a354f`) — re-run 2026-12-23 as the
-  errors-audit baseline: lib unit (28 in `my-jcloud`, incl. the 8 `jail_tests`
-  resolver regressions and the rsync flag-validation tests), `auth_flow`,
-  `discovery`, `ssh_rsync`, `web_ui`, `webdav`, plus 22 in `jcloud-media`
-  (incl. the 2026-12-22 audit regression fixtures). Breakdown:
-  `docs/history/PROJECT_STATUS.md` §3.
-- **Clippy:** `--all-targets -D warnings` clean (re-run 2026-12-23).
-  `cargo fmt --check` clean for the whole tree.
-- **Working tree:** clean at `75a354f`. The items previously described as
-  "uncommitted / awaiting commit decision" are committed: the security fixes
-  in `c255f5a` (+`2bc8228`), the media audit fixes and the Trixie→dev-pod
-  stack (`deploy/dev/`) in `ca46b12` (2026-12-22). Nothing is staged or
-  unstaged; 7 commits await push (user decision).
+- **Tests:** 105/105 green on `main` (`4b70e91`) — re-run 2026-12-23 after
+  the E-batch and LDP documentation passes: lib unit (28 in `my-jcloud`,
+  incl. the 8 `jail_tests` resolver regressions and the rsync flag-
+  validation tests), `auth_flow`, `discovery`, `ssh_rsync`, `web_ui`,
+  `webdav`, plus 23 in `jcloud-media` (incl. the 2026-12-22 audit
+  regression fixtures and the E16 `parser_extensions_are_all_classified`
+  drift test). Breakdown: `docs/history/PROJECT_STATUS.md` §3.
+- **Clippy:** `--all-targets -D warnings` clean (re-run 2026-12-23 after
+  every LDP commit). `cargo fmt --check` clean for the whole tree.
+- **Working tree:** clean at `4b70e91` + this record. 3 commits ahead of
+  `origin/main` (user decision on push).
 - **Live stress test (2026-12-19):** 100,686 files / 9,625 dirs / 5.79 GB drop
   in 111.8 s, zero WARN/ERROR; DB = disk = source byte-for-byte; forced
   re-index converged; quota byte-exact; RSS flat at 592 MB.
@@ -132,9 +136,9 @@ check (V2). Roughly 75–80% of the remaining surface is optional polish
 (D9–D15) or optional product features (D16–D25, D26 done); none of it blocks
 official-client sync. The frozen security review's 7 critical/high findings
 are **all fixed** (committed `c255f5a` — see `docs/planning/SECURITY_TRIAGE.md`).
-The 2026-12-23 audit suite added one High (editor 32 KiB cap, triage #8)
-and a batch of quality items — no new correctness-critical or
-security-critical defects.
+The 2026-12-23 audit suite's follow-ups are **all closed**: triage #8–#14
+(`a2118e7`, `35ac3aa`), optimization E8–E16 (`008b3af`) and LSP-docs
+LDP1–LDP5 (`2981254`, `68c84dd`, `4b70e91`) — no new correctness-critical
+or security-critical defects were found beyond those.
 
-Recommended path: V2 → push → triage #8 (one-line fix + test) → D9 →
-pick P3 features by demand.
+Recommended path: V2 → push → D9 → pick P3 features by demand.

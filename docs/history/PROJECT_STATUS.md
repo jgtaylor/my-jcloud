@@ -1320,3 +1320,35 @@ check (V2). Including all nice-to-haves, roughly **75–80%** of the remaining
 surface is optional polish (D9–D15) and optional product features
 (D16–D25); none of it blocks official-client sync. Recommended path: run
 V1/V2 → push → D9 (a week of cheap wins) → then pick P3 features by demand.
+### 2.6z Audit-suite follow-ups: all triage points closed (2026-12-23)
+
+The five frozen 2026-12-23 reviews (`75a354f`) were absorbed into
+`planning/SECURITY_TRIAGE.md` (#8–#14) and `planning/OPTIMIZATION_CANDIDATES.md`
+§6 (E8–E16) + §7 (LDP1–LDP5). Every triage point is now fixed, verified and
+flipped in the planning files:
+
+- **Errors audit #8–#9** (editor body cap, percent-decode rework) — `a2118e7`,
+  flipped `6d15af9`.
+- **Errors audit #10–#14** (swallowed writes, shared `fs_error` mapping,
+  trashbin purge results, admin write propagation, orphaned rsync children) —
+  `35ac3aa`, flipped `c1e71e8`.
+- **Optimization E8–E16** (bootstrap-hint logging, loud `--config` failures,
+  zip drift warning, overwrite propagation, i64 thumb clamp, trashbin render
+  propagation, etag propagation, thumb-sweep spawn, single-source extension
+  tables) — `008b3af`, flipped `456da00`.
+- **LSP-docs LDP1–LDP5** — `2981254` (crate/module `//!` headers + extractor
+  and pub-item `///` docs), `68c84dd` (`# Errors` sections on the 7 documented
+  `Result` fns + `#![warn(missing_docs)]` enabled and enforced), `4b70e91`
+  (43 `jcloud-media` item docs; ebml trailing comments → `///`; `compose()`
+  comment; admin banner folded into a struct doc).
+
+Gates at every commit: `cargo fmt --check` + `cargo clippy --all-targets -D
+warnings` clean; **105/105** `cargo test --workspace` (the count grew from the
+errors-audit baseline of 104 by the #8 editor roundtrip test and the E16
+drift test). Everything through `456da00` is on `origin/main`; the LDP commits
+and the planning/STATUS flips were unpushed at the time of writing (user
+decision). Context for this period: V1 desktop-client sync was signed off
+against production on 2026-12-23 (`docs/history/IRL_TESTS.md`), the production
+front end was corrected to an Apache2 reverse proxy (`3429582`), D26's Debian
+package deliverable was recorded (`3429582`), and V4 was added to track the
+Caddy + Authelia cutover re-verification (`b5378e6`).

@@ -186,8 +186,13 @@ documentation-coverage work only. Context: `jcloud-media`'s public API is
 warning-clean today (no `missing_docs` lint configured), so these are
 rust-analyzer hover/completion gaps, not build errors.
 
-- [ ] **LDP1 (P0)** — `//!` crate docs for `src/lib.rs` + one-line `//!` headers for the 21 undocumented module files (review H1: 22 of 27 `src/` files lack inner docs; 25 bare `pub mod` re-exports).
-- [ ] **LDP2 (P0)** — One-line `///` for the 56 undocumented `pub` items in `src/` — 28 extractor form/query structs, `is_admin`/`is_active`/`from_user`, both `write_secret_file` variants (review H2).
-- [ ] **LDP3 (P1)** — `# Errors` sections on the 7 documented `Result`-returning `pub` fns; then consider `#![warn(missing_docs)]` once LDP1/LDP2 land (review M1: zero of 69 documented items use any `# Errors`/`# Panics`/`# Examples` section).
-- [ ] **LDP4 (P1)** — One-line `///` for the 43 undocumented `pub(crate)`/`pub(super)` items in `jcloud-media` — 21 functions incl. every format entry point, 22 element-ID consts (review M2).
-- [ ] **LDP5 (P2)** — Convert the 5 trailing `//` comments on `ebml.rs` consts to `///` (L1); comment above `compose()` in `deploy/dev/pod.sh` (L2); fold the `admin.rs:528` banner into a struct doc when LDP2 lands (L3).
+**Status: LDP1–LDP5 all fixed** (`2981254`, `68c84dd`, `4b70e91`; gates
+fmt/clippy clean, 105/105 workspace tests at each commit). `#![warn(missing_docs)]`
+is now enabled on `src/lib.rs` and enforced — all 56 remaining `pub` items
+are documented, so the lint is a regression gate, not a backlog.
+
+- [x] **LDP1 (P0)** — `//!` crate docs for `src/lib.rs` + one-line `//!` headers for the 21 undocumented module files (review H1: 22 of 27 `src/` files lack inner docs; 25 bare `pub mod` re-exports). Fixed `2981254` — crate doc names the module map; every module header states the module's responsibility in one line. The `pub mod` re-export docs ride on the target modules' new headers.
+- [x] **LDP2 (P0)** — One-line `///` for the 56 undocumented `pub` items in `src/` — 28 extractor form/query structs, `is_admin`/`is_active`/`from_user`, both `write_secret_file` variants (review H2). Fixed `2981254` — extractor docs name the route they feed ("Body of `POST /files/rename` — …"); method docs state the gate each check enforces.
+- [x] **LDP3 (P1)** — `# Errors` sections on the 7 documented `Result`-returning `pub` fns; then consider `#![warn(missing_docs)]` once LDP1/LDP2 land (review M1: zero of 69 documented items use any `# Errors`/`# Panics`/`# Examples` section). Fixed `68c84dd` — each `# Errors` lists the `AppError` variants the function can return and when; no `# Panics` added (none of the seven has a panic path, per the review's proposed fix). `#![warn(missing_docs)]` enabled and all 56 remaining items documented (AppError variants with HTTP codes, config/row/context struct fields, `ocs capabilities` + `files rename` fns).
+- [x] **LDP4 (P1)** — One-line `///` for the 43 undocumented `pub(crate)`/`pub(super)` items in `jcloud-media` — 21 functions incl. every format entry point, 22 element-ID consts (review M2). Fixed `4b70e91` — each entry point names the formats it parses and the best-effort contract; each const names the Matroska element and its semantics.
+- [x] **LDP5 (P2)** — Convert the 5 trailing `//` comments on `ebml.rs` consts to `///` (L1); comment above `compose()` in `deploy/dev/pod.sh` (L2); fold the `admin.rs:528` banner into a struct doc when LDP2 lands (L3). Fixed `4b70e91` — L1 done as part of LDP4 (the consts' trailing comments became their `///` docs); L2 comment block added above `compose()`; L3 banner folded into the `ShareActionForm` struct doc.
