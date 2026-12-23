@@ -272,6 +272,23 @@ degrades a core feature; the rest fix documented-but-unwired behavior.
   quota pre-check per `docs/reference/SSH_RSYNC_SPEC.md:40-47` (currently
   prefix-match + `sh -c`); `app_passwords.last_used_at` never updated.
 - **D25. `app_passwords.last_used_at`** hygiene (key-rotation UX).
+- **D26. Debian package deliverable** — **DONE** (`c4f8271`, 2026-12-23).
+  A native Debian package (3.0 source format) is produced as part of every
+  build via `dpkg-buildpackage -us -uc -b` (explicit cargo override in
+  `debian/rules` — dh-cargo's buildsystem is not auto-detected for
+  application packages): release binary at `/usr/bin/my-jcloud`, default
+  config shipped as a dpkg conffile at `/etc/my-jcloud/config.toml`
+  (Debian layout: `data_dir /var/lib/my-jcloud`, port 8080,
+  `proxy_mode = false` per the SEC-ARCH review), hardened systemd unit
+  (dedicated `my-jcloud` system account created by postinst,
+  `StateDirectory`, `ProtectSystem=full`, `ProtectHome`, `PrivateTmp`,
+  `NoNewPrivileges`; dh_installsystemd wires enable/start),
+  `Depends: rsync, adduser`, `Recommends: sqlite3, zstd` (mirrors the
+  container image), postrm purge removes state + the system account.
+  Verified on a trixie host: build, install, service enabled and active,
+  lintian clean except `initial-upload-closes-no-bugs` and
+  `no-manual-page` (initial-upload artefacts). Containerfile
+  (`ca46b12`-era) remains the second delivery artefact.
 
 ---
 
@@ -306,7 +323,10 @@ degrades a core feature; the rest fix documented-but-unwired behavior.
 
 1. **Live desktop-client sync session** against a staging instance
    (items M1–M7 are source-verified; client behavior on our *fixed*
-   server has not been observed end-to-end).
+   server has not been observed end-to-end). *(DONE 2026-12-23 — V1:
+   whole-client sync against production
+   `https://papertigerautomatons.ch/` behind Apache2, user sign-off;
+   see `docs/history/IRL_TESTS.md` + STATUS.md.)*
 2. Confirm Android completes Login Flow without the spurious alert after
    M9.
 3. **UNVERIFIED items** carried from the audits: whether any client reads

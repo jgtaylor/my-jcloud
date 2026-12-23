@@ -382,9 +382,10 @@ tested against `data-test-20261219` on :8081/:2222:
 
 **Verdict: V1 COMPLETE (user sign-off).** The Nextcloud desktop sync client
 completed a full whole-client sync session against the production deployment
-at `https://papertigerautomatons.ch/` (Caddy + Authelia front end; the
-server page renders its "no SSO identity" fallback when accessed without
-portal auth, as designed).
+at `https://papertigerautomatons.ch/` — my-jcloud behind an **Apache2
+reverse proxy** (corrected same day: Caddy + Authelia are configured in the
+repo but not yet deployed; the server page's "no SSO identity" fallback copy
+mentions them aspirationally).
 
 - **Client:** Nextcloud desktop client, account `jgtaylor`, all 16 local
   folders selected for sync (`.ssh`, `Documents`, `Geissbergweg-25`,

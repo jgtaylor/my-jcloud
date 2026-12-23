@@ -45,9 +45,9 @@ session, (2) Android completes Login Flow v2 without the spurious alert (M9),
 | MVP protocol parity (M1–M11) | 100% | Source-verified; live client verification: V1 done (2026-12-23 sign-off), V2 pending |
 | Web UI | ~97% | Tree view, detail pane, context menu, DnD upload, editor, trashbin, share panels; live-verified at 100k-file scale; in-UI move missing |
 | rsync-over-SSH | ~97% | Working + indexed on disconnect; D24 remainder pending |
-| Deployment (Caddy/Authelia/Podman) | ~100% | Templates + Containerfile + compose + dev-pod stack (`ca46b12`) + Debian package (`c4f8271`); no known gaps |
+| Deployment (Caddy/Authelia/Podman) | ~100% | Templates + Containerfile + compose + dev-pod stack (`ca46b12`) + Debian package (`c4f8271`, feature D26 — produced on every build); production front end is currently an **Apache2 reverse proxy** (Caddy + Authelia configured in-repo, not yet deployed); no known gaps |
 | Protocol hardening (D1–D15) | ~53% | D1–D3, D5–D8, D15 done; 7 low-impact items remain |
-| Product features (D16–D25) | ~7% | Trashbin + upload staging landed; rest is optional |
+| Product features (D16–D26) | ~8% | Trashbin + upload staging landed; D26 Debian package deliverable done (`c4f8271`); rest optional |
 | Verification plan | 1/3 | V1 done — full desktop-client sync on production (2026-12-23, user sign-off); V2 next |
 
 Detail and rationale: `docs/history/PROJECT_STATUS.md` §§3–4.
@@ -56,7 +56,8 @@ Detail and rationale: `docs/history/PROJECT_STATUS.md` §§3–4.
 
 - [x] **V1** — live desktop-client sync session. Complete against the
   production deployment `https://papertigerautomatons.ch/` on 2026-12-23
-  (whole-client sync, all 16 folders, user sign-off). Evidence:
+  (whole-client sync, all 16 folders, user sign-off; front end is an
+  Apache2 reverse proxy — Caddy + Authelia not yet deployed). Evidence:
   `docs/history/IRL_TESTS.md` §"V1 verification" + screenshot
   `docs/assets/irl-tests/Screenshot_20261223_195614-Nextcloud-client-sync-running.png`.
   (Supersedes the 2026-12-19/20 :8081 session that rebooted at ~14k files.)
@@ -124,7 +125,7 @@ client completed a whole-client sync against production
 (`https://papertigerautomatons.ch/`, user sign-off — evidence in
 `docs/history/IRL_TESTS.md`). What remains before "MVP done" is the Android
 check (V2). Roughly 75–80% of the remaining surface is optional polish
-(D9–D15) or optional product features (D16–D25); none of it blocks
+(D9–D15) or optional product features (D16–D25, D26 done); none of it blocks
 official-client sync. The frozen security review's 7 critical/high findings
 are **all fixed** (committed `c255f5a` — see `docs/planning/SECURITY_TRIAGE.md`).
 The 2026-12-23 audit suite added one High (editor 32 KiB cap, triage #8)
