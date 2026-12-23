@@ -54,6 +54,21 @@ default_archive_days = 90
 # Days a soft-deleted entry stays in the trashbin before it is purged
 # (lazy purge on trashbin access; trashbin bytes count toward quota).
 trashbin_retention_days = 30
+
+[tracing]
+# Log verbosity as an RUST_LOG-style filter string: a bare level
+# ("info", "debug", "trace") or per-crate rules such as
+# "my_jcloud=debug,actix_web=warn,sqlx=warn". The RUST_LOG environment
+# variable overrides this when set. Invalid values fall back to the
+# built-in default with a startup warning.
+level = "my_jcloud=info,actix_web=warn,sqlx=warn"
+# Log output format: "pretty" (human-readable, default) or "json"
+# (one JSON object per line — feed a log shipper).
+format = "pretty"
+# Also append every log line to this file, in addition to stdout.
+# Empty (default) keeps logs on stdout only; the parent directory is
+# created if missing.
+#log_file = "/data/log/my-jcloud.log"
 ```
 
 ### Equivalent Environment Variables
@@ -62,6 +77,13 @@ trashbin_retention_days = 30
 - `MYJCLOUD_AUTH__DEFAULT_QUOTA_GB=50`
 - `MYJCLOUD_AUTH__SESSION_SECRET=<hex>` (auto-generated when unset)
 - `MYJCLOUD_SSH_RSYNC__ENABLED=true`
+- `MYJCLOUD_TRACING__LEVEL=my_jcloud=debug` (verbosity from the config file)
+
+The plain `RUST_LOG` environment variable (not a `MYJCLOUD_` variable)
+overrides `[tracing].level` when set — the quick operational lever for a
+one-off verbosity bump via `systemctl edit` or a compose `environment:`
+entry. The subscriber is initialised after the config file is loaded, so
+the `[tracing]` section shapes logging from the first line.
 
 ## 2a. Authentication channels
 

@@ -29,6 +29,8 @@ pub struct AppConfig {
     pub ssh_rsync: SshRsyncConfig,
     /// `[retention]` — archive and trashbin purging windows.
     pub retention: RetentionConfig,
+    /// `[tracing]` — log verbosity, output format and log file.
+    pub tracing: TracingConfig,
 }
 
 /// `[server]` section.
@@ -141,6 +143,47 @@ impl Default for RetentionConfig {
         Self {
             default_archive_days: 90,
             trashbin_retention_days: 30,
+        }
+    }
+}
+
+/// Built-in log filter when neither `RUST_LOG` nor `[tracing].level` is
+/// set: the application itself at `info`, noisy libraries at `warn`.
+pub const DEFAULT_LOG_FILTER: &str = "my_jcloud=info,actix_web=warn,sqlx=warn";
+
+/// `[tracing]` section.
+///
+/// Shapes the process-wide `tracing` subscriber (see `init_tracing` in
+/// `src/main.rs`). The `RUST_LOG` environment variable, when set, overrides
+/// [`TracingConfig::level`] — the quick operational lever (`systemctl edit`
+/// or a compose `environment:` entry) without touching the config file.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TracingConfig {
+    /// Log verbosity as an EnvFilter directive string (RUST_LOG syntax):
+    /// a bare level (`"info"`, `"debug"`, `"trace"`) or per-crate rules
+    /// (`"my_jcloud=debug,actix_web=warn,sqlx=warn"`). Use `trace` for the
+    /// most detail (request bodies, SQL bind values, WebDAV method traces).
+    /// An invalid directive is reported at startup and falls back to
+    /// [`DEFAULT_LOG_FILTER`] rather than failing the whole start.
+    pub level: String,
+    /// Log output format: `"pretty"` (human-readable, the default) or
+    /// `"json"` (one JSON object per line — feed a log shipper). Unknown
+    /// values fall back to `"pretty"` with a startup warning.
+    pub format: String,
+    /// Also append every log line to this file, in addition to stdout.
+    /// Empty string (default) keeps logs on stdout only; the parent
+    /// directory is created if missing. Useful when the process is not
+    /// behind a log-collecting supervisor.
+    pub log_file: String,
+}
+
+impl Default for TracingConfig {
+    fn default() -> Self {
+        Self {
+            level: DEFAULT_LOG_FILTER.to_string(),
+            format: "pretty".to_string(),
+            log_file: String::new(),
         }
     }
 }

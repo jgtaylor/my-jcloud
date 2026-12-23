@@ -35,3 +35,15 @@ default_archive_days = 90
 # Days a soft-deleted entry stays in the trashbin before it is purged
 # (lazy purge on trashbin access; trashbin bytes count toward quota).
 trashbin_retention_days = 30
+
+[tracing]
+# RUST_LOG-style verbosity (a bare level or per-crate rules, e.g.
+# "my_jcloud=debug,actix_web=warn"); the RUST_LOG env var overrides this
+# when set. Invalid values fall back to the built-in default with a
+# startup warning.
+level = "my_jcloud=info,actix_web=warn,sqlx=warn"
+# "pretty" (human-readable) or "json" (one JSON object per line).
+format = "pretty"
+# Also append every log line to this file, in addition to stdout.
+# Empty = stdout only; the parent directory is created if missing.
+#log_file = "/data/log/my-jcloud.log"

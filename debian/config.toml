@@ -70,3 +70,22 @@ default_archive_days = 90
 # Days a soft-deleted entry stays in the trashbin before purging
 # (matches Nextcloud's 30-day default).
 trashbin_retention_days = 30
+
+[tracing]
+# Log verbosity as an RUST_LOG-style filter string: a bare level
+# ("info", "debug", "trace") or per-crate rules such as
+# "my_jcloud=debug,actix_web=warn,sqlx=warn". Set level = "trace" for
+# the most detail. The RUST_LOG environment variable overrides this
+# when set (e.g. `systemctl edit my-jcloud`), so a quick verbosity
+# bump needs no restart-time config editing. An invalid value falls
+# back to the built-in default with a startup warning.
+#level = "my_jcloud=info,actix_web=warn,sqlx=warn"
+
+# Log output format: "pretty" (human-readable, the default) or "json"
+# (one JSON object per line — feed a log shipper).
+#format = "pretty"
+
+# Also append every log line to this file, in addition to stdout.
+# Empty (the default) keeps logs on stdout only; the parent directory
+# is created if missing.
+#log_file = ""

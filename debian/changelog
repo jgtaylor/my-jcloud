@@ -11,7 +11,11 @@ my-jcloud (0.1.0-1) unstable; urgency=medium
     (ProtectSystem=full, ProtectHome, PrivateTmp, NoNewPrivileges).
   * Default config keeps proxy_mode = false (opt-in header trust per the
     SEC-ARCH review) and documents the Caddy + Authelia switch.
+  * New [tracing] configuration section: level (RUST_LOG-style filter,
+    overridable at runtime via the RUST_LOG env var), format
+    (pretty/json) and an optional log_file tee; the subscriber is
+    initialised from the config file at startup.
   * Depends on rsync (embedded rsync-over-SSH server); recommends the
     sqlite3/zstd CLI utilities, mirroring the container image.
 
- -- Joshua Taylor <sonicbphuct@gmail.com>  Wed, 23 Dec 2026 01:35:20 +0100
+ -- Joshua Taylor <sonicbphuct@gmail.com>  Wed, 23 Dec 2026 23:49:52 +0100

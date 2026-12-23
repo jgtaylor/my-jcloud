@@ -9,19 +9,6 @@ use tracing_subscriber::util::SubscriberInitExt;
 
 #[actix_web::main]
 async fn main() -> std::io::Result<()> {
-    // Observability
-    tracing_subscriber::registry()
-        .with(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "my_jcloud=info,actix_web=warn,sqlx=warn".into()),
-        )
-        .with(tracing_subscriber::fmt::layer())
-        .init();
-
-    // Bridge `log` crate output (actix-web request/access/error logs) into
-    // the tracing subscriber so RUST_LOG covers everything uniformly.
-    tracing_log::LogTracer::init().ok();
-
     run().await.map_err(std::io::Error::other)
 }
 
@@ -31,6 +18,16 @@ async fn run() -> anyhow::Result<()> {
     let config_path = config::parse_config_arg(std::env::args().skip(1))?;
     let config = config::AppConfig::load(config_path.as_ref())?;
     config.ensure_data_dirs()?;
+
+    // Observability: build the subscriber from the `[tracing]` config
+    // section. Initialised here — after the config load — so the file can
+    // shape logging; a config-load failure above is reported on stderr by
+    // the runtime instead. RUST_LOG, when set, still overrides the level
+    // (quick operational lever without editing the file).
+    init_tracing(&config.tracing);
+    // Bridge `log` crate output (actix-web request/access/error logs) into
+    // the tracing subscriber so the configured verbosity covers everything.
+    tracing_log::LogTracer::init().ok();
 
     tracing::info!(
         data_dir = %config.server.data_dir.display(),
@@ -317,4 +314,183 @@ async fn run() -> anyhow::Result<()> {
     .run()
     .await
     .map_err(Into::into)
+}
+
+/// Initialise the global tracing subscriber from the `[tracing]` config
+/// section.
+///
+/// Precedence: `RUST_LOG` (when set and non-empty) overrides
+/// `tracing_cfg.level`; an empty level falls back to
+/// [`config::DEFAULT_LOG_FILTER`]. An unparseable directive, an unknown
+/// `format` name or an unopenable log file is collected as a warning,
+/// emitted once the subscriber is live, and falls back to sane behaviour
+/// rather than failing the whole start.
+fn init_tracing(tracing_cfg: &config::TracingConfig) {
+    let mut warnings: Vec<String> = Vec::new();
+
+    // 1. Resolve the filter directive: RUST_LOG wins, then the config
+    //    level, then the built-in default.
+    let directive = match std::env::var("RUST_LOG") {
+        Ok(value) if !value.trim().is_empty() => value,
+        _ => tracing_cfg.level.clone(),
+    };
+    let directive = if directive.trim().is_empty() {
+        config::DEFAULT_LOG_FILTER.to_string()
+    } else {
+        directive
+    };
+    let env_filter = directive
+        .parse::<tracing_subscriber::EnvFilter>()
+        .unwrap_or_else(|err| {
+            warnings.push(format!(
+                "invalid tracing directive {directive:?}: {err}; using built-in default"
+            ));
+            tracing_subscriber::EnvFilter::new(config::DEFAULT_LOG_FILTER)
+        });
+
+    // 2./3. Build the fmt layer (pretty or JSON) with the optional log-file
+    // tee, then install it. The two formats are distinct concrete types, so
+    // installation goes through a generic helper; the tee writer is always
+    // present (file-less when `[tracing].log_file` is empty) to keep the
+    // layer type stable.
+    let tee = open_log_file(&tracing_cfg.log_file, &mut warnings);
+    let json = match tracing_cfg.format.trim().to_ascii_lowercase().as_str() {
+        "" | "pretty" => false,
+        "json" => true,
+        other => {
+            warnings.push(format!(
+                "unknown [tracing].format {other:?}; falling back to 'pretty'"
+            ));
+            false
+        }
+    };
+    if json {
+        install_tracing(
+            env_filter,
+            tracing_subscriber::fmt::layer().json().with_writer(tee),
+        );
+    } else {
+        install_tracing(
+            env_filter,
+            tracing_subscriber::fmt::layer().with_writer(tee),
+        );
+    }
+
+    for warning in warnings {
+        tracing::warn!(%warning, "tracing configuration");
+    }
+}
+
+/// Install the global registry with the resolved filter and a concrete fmt
+/// layer. Generic over the layer type because the pretty and JSON layers
+/// are distinct concrete types.
+fn install_tracing<L>(env_filter: tracing_subscriber::EnvFilter, layer: L)
+where
+    L: tracing_subscriber::Layer<tracing_subscriber::registry::Registry> + Send + Sync + 'static,
+{
+    tracing_subscriber::registry()
+        .with(layer)
+        .with(env_filter)
+        .init();
+}
+
+/// Open the optional `[tracing].log_file` for appending and wrap it in a
+/// stdout-teeing writer. A file-less `TeeWriter` (stdout only) is returned
+/// when the option is empty or cannot be opened (the reason lands in
+/// `warnings` and the process keeps stdout-only logging rather than dying
+/// at startup). The parent directory is created when missing.
+fn open_log_file(path: &str, warnings: &mut Vec<String>) -> TeeWriter {
+    if path.trim().is_empty() {
+        return TeeWriter { file: None };
+    }
+    let file_path = std::path::Path::new(path.trim());
+    // Create the parent directory when missing; a failure here downgrades
+    // to stdout-only logging with a warning rather than aborting the start.
+    let parent_result = match file_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        Some(parent) => std::fs::create_dir_all(parent).map_err(|err| (parent.to_path_buf(), err)),
+        None => Ok(()),
+    };
+    if let Err((parent, err)) = parent_result {
+        warnings.push(format!(
+            "[tracing].log_file: could not create {}: {err}; logging to stdout only",
+            parent.display()
+        ));
+        return TeeWriter { file: None };
+    }
+    match std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(file_path)
+    {
+        Ok(file) => TeeWriter {
+            file: Some(std::sync::Arc::new(std::sync::Mutex::new(file))),
+        },
+        Err(err) => {
+            warnings.push(format!(
+                "[tracing].log_file: could not open {}: {err}; logging to stdout only",
+                file_path.display()
+            ));
+            TeeWriter { file: None }
+        }
+    }
+}
+
+/// [`tracing_subscriber::fmt::MakeWriter`] that sends every log line to
+/// stdout and, when `[tracing].log_file` is configured, to that file as
+/// well.
+struct TeeWriter {
+    file: Option<std::sync::Arc<std::sync::Mutex<std::fs::File>>>,
+}
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for TeeWriter {
+    type Writer = Box<dyn std::io::Write + Send>;
+
+    fn make_writer(&self) -> Self::Writer {
+        match &self.file {
+            None => Box::new(std::io::stdout()),
+            // One writer per event: stdout plus the shared log file.
+            Some(file) => Box::new(Tee {
+                file: FileTee(std::sync::Arc::clone(file)),
+            }),
+        }
+    }
+}
+
+/// Writes a log line to stdout and, when `[tracing].log_file` is set, to
+/// the shared log file.
+struct Tee {
+    file: FileTee,
+}
+
+impl std::io::Write for Tee {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let n = std::io::stdout().write(buf)?;
+        self.file.write(&buf[..n])?;
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        std::io::stdout().flush()?;
+        self.file.flush()
+    }
+}
+
+/// Appending writer for the shared log file; tolerates a poisoned mutex so
+/// one panicking logger cannot silence all later writes.
+struct FileTee(std::sync::Arc<std::sync::Mutex<std::fs::File>>);
+
+impl std::io::Write for FileTee {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .flush()
+    }
 }
