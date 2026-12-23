@@ -74,27 +74,51 @@ fn ebml_children(b: &[u8], mut f: impl FnMut(u64, &[u8])) {
 
 /// Matroska element IDs, verified against the matroska.org element registry.
 mod mkv {
+    /// `Segment` — the top-level element holding everything else.
     pub(super) const SEGMENT: u64 = 0x18538067;
+    /// `Info` — duration, timestamp scale, title and muxer info.
     pub(super) const INFO: u64 = 0x1549A966;
-    pub(super) const TIMESTAMP_SCALE: u64 = 0x2AD7B1; // ns per tick, default 1e6
-    pub(super) const DURATION: u64 = 0x4489; // float, in TimestampScale ticks
+    /// `TimestampScale` — nanoseconds per TimestampScale tick (default 1e6,
+    /// i.e. 1 ns).
+    pub(super) const TIMESTAMP_SCALE: u64 = 0x2AD7B1;
+    /// `Duration` — float, measured in TimestampScale ticks.
+    pub(super) const DURATION: u64 = 0x4489;
+    /// `Title` — the container's title tag.
     pub(super) const TITLE: u64 = 0x7BA9;
+    /// `MuxingApp` — name of the tool that muxed the file.
     pub(super) const MUXING_APP: u64 = 0x4D80;
+    /// `WritingApp` — name of the library/application that wrote it.
     pub(super) const WRITING_APP: u64 = 0x5741;
+    /// `Tracks` — the track layout container.
     pub(super) const TRACKS: u64 = 0x1654AE6B;
+    /// `TrackEntry` — one track (video, audio or subtitle).
     pub(super) const TRACKENTRY: u64 = 0xAE;
-    pub(super) const TRACK_TYPE: u64 = 0x83; // 1 video, 2 audio, 3 complex, 17 subtitle…
+    /// `TrackType` — 1 video, 2 audio, 3 complex, 17 subtitle …
+    pub(super) const TRACK_TYPE: u64 = 0x83;
+    /// `CodecID` — the muxer's codec identifier (e.g. `V_VP8`, `A_VORBIS`).
     pub(super) const CODEC_ID: u64 = 0x86;
+    /// `CodecName` — human-readable codec description.
     pub(super) const CODEC_NAME: u64 = 0x258688;
-    pub(super) const DEFAULT_DURATION: u64 = 0x23E383; // ns per frame
+    /// `DefaultDuration` — nominal duration per frame, in nanoseconds.
+    pub(super) const DEFAULT_DURATION: u64 = 0x23E383;
+    /// `Video` — video-track properties container.
     pub(super) const VIDEO: u64 = 0xE0;
+    /// `PixelWidth` — video frame width in pixels.
     pub(super) const PIXEL_WIDTH: u64 = 0xB0;
+    /// `PixelHeight` — video frame height in pixels.
     pub(super) const PIXEL_HEIGHT: u64 = 0xBA;
-    pub(super) const TAGS: u64 = 0x1254C367; // mkvmerge writes this; some tools 0x1254C66B
+    /// `Tags` — the tag container mkvmerge writes; some tools emit the
+    /// alternate ID below instead.
+    pub(super) const TAGS: u64 = 0x1254C367;
+    /// `Tags` (alternate element ID seen in older/other muxers).
     pub(super) const TAGS_ALT: u64 = 0x1254C66B;
+    /// `Tag` — one tagged target inside the tag container.
     pub(super) const TAG: u64 = 0x7373;
+    /// `SimpleTag` — a name/value pair inside a tag.
     pub(super) const SIMPLETAG: u64 = 0x67C8;
+    /// `TagName` — the tag's name (e.g. `TITLE`).
     pub(super) const TAG_NAME: u64 = 0x45A3;
+    /// `TagString` — the tag's UTF-8 value.
     pub(super) const TAG_STRING: u64 = 0x4487;
 }
 
@@ -192,6 +216,10 @@ fn ebml_string(body: &[u8]) -> String {
         .to_string()
 }
 
+/// Walk an EBML/Matroska/WebM document and extract metadata: duration,
+/// title, muxer info, track codec names and video dimensions, plus any
+/// `SimpleTag` name/value pairs. Best-effort — unparseable files yield an
+/// empty vec.
 pub(crate) fn ebml_meta(data: &[u8]) -> Vec<MetaEntry> {
     let mut duration_ticks = f64::NAN;
     let mut ts_scale: Option<u64> = None;

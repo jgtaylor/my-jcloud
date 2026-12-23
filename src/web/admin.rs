@@ -549,10 +549,8 @@ pub async fn set_password(
     }
 }
 
-// ---------------------------------------------------------------------------
-// Share links (admin view of public access)
-// ---------------------------------------------------------------------------
-
+/// Share links (admin view of public access).
+///
 /// Body of `POST /admin/share-delete` — the public-link token to revoke.
 #[derive(serde::Deserialize)]
 pub struct ShareActionForm {

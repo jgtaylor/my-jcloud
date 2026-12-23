@@ -485,6 +485,8 @@ fn id3v1_parse(data: &[u8]) -> Vec<MetaEntry> {
     out
 }
 
+/// Extract ID3 metadata from an MP3 file: ID3v2 tags first, then the legacy
+/// ID3v1 tag at the end of the file. Best-effort.
 pub(crate) fn mp3_meta(data: &[u8]) -> Vec<MetaEntry> {
     let (mut out, _cover) = id3v2_parse(data);
     if out.is_empty() {

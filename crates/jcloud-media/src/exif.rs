@@ -232,6 +232,9 @@ fn tiff_walk(tiff: &[u8]) -> Vec<(u16, String)> {
     out
 }
 
+/// Parse a raw TIFF block (the APP1 EXIF payload without the JPEG wrapper,
+/// or the TIFF structure inside HEIF/AVIF `meta` items) into metadata
+/// entries. Best-effort.
 pub(crate) fn tiff_meta(data: &[u8]) -> Vec<MetaEntry> {
     let mut out = Vec::new();
     for (tag, value) in tiff_walk(data) {
@@ -242,6 +245,8 @@ pub(crate) fn tiff_meta(data: &[u8]) -> Vec<MetaEntry> {
     out
 }
 
+/// Extract EXIF metadata from a JPEG file (APP1/Exif segment), falling back
+/// to dimensions only when no EXIF is present. Best-effort.
 pub(crate) fn jpeg_meta(data: &[u8]) -> Vec<MetaEntry> {
     let mut out = Vec::new();
     if let Some(tiff) = find_exif_app1(data) {
@@ -286,6 +291,8 @@ fn find_exif_app1(data: &[u8]) -> Option<Vec<u8>> {
     None
 }
 
+/// Extract EXIF metadata from a PNG file's `eXIf` chunk, falling back to
+/// dimensions only when absent. Best-effort.
 pub(crate) fn png_meta(data: &[u8]) -> Vec<MetaEntry> {
     let mut out = Vec::new();
     let mut i = 8; // past signature
@@ -316,6 +323,8 @@ pub(crate) fn png_meta(data: &[u8]) -> Vec<MetaEntry> {
     out
 }
 
+/// Extract EXIF metadata from a WebP file's RIFF `EXIF` subchunk, falling
+/// back to dimensions only when absent. Best-effort.
 pub(crate) fn webp_meta(data: &[u8]) -> Vec<MetaEntry> {
     let mut out = Vec::new();
     if data.len() > 12 && &data[0..4] == b"RIFF" {
@@ -338,6 +347,9 @@ pub(crate) fn webp_meta(data: &[u8]) -> Vec<MetaEntry> {
     out
 }
 
+/// Extract metadata from HEIF/AVIF by raw-scanning for the embedded TIFF
+/// block (its `II*\0`/`MM\0*` magic survives the container) plus dimensions
+/// via the header-only reader. Best-effort.
 pub(crate) fn heif_meta(data: &[u8]) -> Vec<MetaEntry> {
     let mut out = Vec::new();
     // HEIF/AVIF store EXIF in a `meta`/Exif item; the TIFF block keeps its

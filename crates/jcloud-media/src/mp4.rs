@@ -111,6 +111,8 @@ fn decode_type1(payload: &[u8]) -> String {
     String::from_utf16_lossy(&units).trim().to_string()
 }
 
+/// Walk an ISO BMFF container (MP4/M4A/MOV) and extract iTunes-style tags,
+/// duration, brand and track codec entries with dimensions. Best-effort.
 pub(crate) fn mp4_meta(data: &[u8]) -> Vec<MetaEntry> {
     let mut out = Vec::new();
     let mut ftyp_brand = String::new();

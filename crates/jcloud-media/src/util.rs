@@ -2,6 +2,7 @@
 
 use crate::MetaEntry;
 
+/// Build a [`MetaEntry`] with the given label and string value.
 pub(crate) fn entry(label: &str, value: String) -> MetaEntry {
     MetaEntry {
         label: label.to_string(),
@@ -9,14 +10,18 @@ pub(crate) fn entry(label: &str, value: String) -> MetaEntry {
     }
 }
 
+/// Big-endian unsigned 16-bit read at byte offset `off` (no bounds check —
+/// callers must ensure the slice is long enough).
 pub(crate) fn be_u16(b: &[u8], off: usize) -> u16 {
     u16::from_be_bytes([b[off], b[off + 1]])
 }
 
+/// Big-endian unsigned 32-bit read at byte offset `off` (no bounds check).
 pub(crate) fn be_u32(b: &[u8], off: usize) -> u32 {
     u32::from_be_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
 }
 
+/// Big-endian unsigned 64-bit read at byte offset `off` (no bounds check).
 pub(crate) fn be_u64(b: &[u8], off: usize) -> u64 {
     u64::from_be_bytes([
         b[off],
@@ -30,14 +35,17 @@ pub(crate) fn be_u64(b: &[u8], off: usize) -> u64 {
     ])
 }
 
+/// Little-endian unsigned 16-bit read at byte offset `off` (no bounds check).
 pub(crate) fn le_u16(b: &[u8], off: usize) -> u16 {
     u16::from_le_bytes([b[off], b[off + 1]])
 }
 
+/// Little-endian unsigned 32-bit read at byte offset `off` (no bounds check).
 pub(crate) fn le_u32(b: &[u8], off: usize) -> u32 {
     u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
 }
 
+/// Little-endian unsigned 64-bit read at byte offset `off` (no bounds check).
 pub(crate) fn le_u64(b: &[u8], off: usize) -> u64 {
     u64::from_le_bytes([
         b[off],
@@ -51,6 +59,8 @@ pub(crate) fn le_u64(b: &[u8], off: usize) -> u64 {
     ])
 }
 
+/// Decode a byte slice as UTF-8 text, trimming trailing NUL padding and
+/// surrounding whitespace (container string fields are often NUL-padded).
 pub(crate) fn ascii(b: &[u8]) -> String {
     let end = b.iter().position(|&c| c == 0).unwrap_or(b.len());
     String::from_utf8_lossy(&b[..end]).trim().to_string()

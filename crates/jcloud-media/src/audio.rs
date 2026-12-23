@@ -58,6 +58,8 @@ const VORBIS_LABELS: &[(&str, &str)] = &[
     ("PUBLISHER", "Publisher"),
 ];
 
+/// Map a Vorbis/Opus comment key to a human-readable label: known keys use
+/// the curated table, unknown keys get their first letter uppercased.
 pub(crate) fn label_for_comment(key: &str) -> String {
     if let Some((_, label)) = VORBIS_LABELS.iter().find(|(k, _)| *k == key) {
         (*label).to_string()
@@ -91,6 +93,8 @@ fn flac_block_header(header: u32) -> (bool, u8, usize) {
     )
 }
 
+/// Extract metadata from a FLAC file: STREAMINFO dimensions/sample rate,
+/// VORBIS_COMMENT tags and the first embedded PICTURE. Best-effort.
 pub(crate) fn flac_meta(data: &[u8]) -> Vec<MetaEntry> {
     let mut out = Vec::new();
     if data.len() < 4 || &data[0..4] != b"fLaC" {
@@ -141,6 +145,8 @@ pub(crate) fn flac_meta(data: &[u8]) -> Vec<MetaEntry> {
     out
 }
 
+/// Extract the first embedded cover image from a FLAC PICTURE block as
+/// `(mime type, bytes)`, or `None` when the file carries no picture.
 pub(crate) fn flac_picture(data: &[u8]) -> Option<(String, Vec<u8>)> {
     if data.len() < 4 || &data[0..4] != b"fLaC" {
         return None;
@@ -193,6 +199,9 @@ pub(crate) fn flac_picture(data: &[u8]) -> Option<(String, Vec<u8>)> {
     None
 }
 
+/// Extract metadata from an Ogg container: Vorbis comment headers or Opus
+/// `OpusTags`, depending on the first page's codec identification.
+/// Best-effort.
 pub(crate) fn ogg_meta(data: &[u8]) -> Vec<MetaEntry> {
     let mut out = Vec::new();
     // (sample rate, channels) plus the Opus pre-skip, when present: Ogg
@@ -300,6 +309,8 @@ const RIFF_INFO_LABELS: &[(&str, &str)] = &[
     ("ISRC", "ISRC"),
 ];
 
+/// Extract metadata from a RIFF/WAVE file: the INFO chunk's text subchunks
+/// (IART/INAM/ICRD/…) and the BEXT broadcast-audio extension. Best-effort.
 pub(crate) fn riff_meta(data: &[u8]) -> Vec<MetaEntry> {
     let mut out = Vec::new();
     if data.len() < 12 || &data[0..4] != b"RIFF" {

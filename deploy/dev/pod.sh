@@ -22,6 +22,9 @@ cd "$dir"
 # the pod itself (service-level ports are discarded with
 # `network_mode: container:`).
 pod_flags='--infra-name=jcloud-dev-infra --publish 8443:443 --publish 2222:2222'
+# Run podman-compose against compose.yml with the shared pod flags (host
+# ports are published on the infra pod, see above); subcommand and extra
+# arguments pass through unchanged (up, down, logs, …).
 compose() {
     podman-compose --pod-args="$pod_flags" -p jcloud-dev -f "$PWD/compose.yml" "$@"
 }
