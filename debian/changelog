@@ -1,3 +1,17 @@
+my-jcloud (0.1.0-2) unstable; urgency=medium
+
+  * Login Flow v2: serve the browser-side pages (missing token, expired
+    session, "Authorization complete") with an explicit text/html
+    content type. actix's .body(String) sent no Content-Type at all,
+    and the iOS client's web view rendered the type-less document
+    unreliably after an otherwise successful approval.
+  * Config: trim a trailing slash from [server].external_url at load
+    time. It leaked double slashes into share links, OCS payloads and
+    the Login Flow v2 poll response; the iOS client stored the
+    untrimmed value as its account server URL after login.
+
+ -- Joshua Taylor <sonicbphuct@gmail.com>  Thu, 24 Dec 2026 00:42:09 +0100
+
 my-jcloud (0.1.0-1) unstable; urgency=medium
 
   * Initial Debian packaging.
