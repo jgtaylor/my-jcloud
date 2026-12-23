@@ -1,0 +1,67 @@
+my-jcloud — Debian package notes
+================================
+
+Layout
+------
+  /usr/bin/my-jcloud                    the server binary
+  /etc/my-jcloud/config.toml            configuration (dpkg conffile)
+  /var/lib/my-jcloud/                   all persistent state:
+      db/jcloud.db                      SQLite index (users, shares,
+                                        trashbin, login-flow sessions)
+      db/session_secret                 HMAC key for browser sessions
+                                        (generated on first start, 0600)
+      users/<name>/files                per-user file trees — the WebDAV
+                                        and rsync root
+      users/<name>/uploads              chunked-upload staging
+      users/<name>/trashbin             soft-deleted entries
+      archives/                         offboard archives
+      ssh_host_ed25519_key              persistent SSH host key
+                                        (generated on first start)
+
+Service user
+------------
+The package creates a system account `my-jcloud` (no home, nologin shell)
+and the systemd unit runs as it; systemd's StateDirectory= creates and
+owns /var/lib/my-jcloud on first start. To run the binary manually as that
+user: sudo -u my-jcloud /usr/bin/my-jcloud --config /etc/my-jcloud/config.toml
+
+Access
+------
+  * Web UI, WebDAV and OCS endpoints: http://<host>:8080 by default. Put a
+    reverse proxy (Caddy, nginx) in front for TLS; deploy/ in the source
+    tree has a ready-made Caddyfile + Authelia setup.
+  * rsync-over-SSH: the embedded SSH2 server listens on port 2222 (not 22):
+      rsync -av -e "ssh -p 2222" ./local-dir user@host:
+    Authenticate with an SSH public key provisioned for the user (see the
+    Settings page of the web UI) — or use the built-in login where offered.
+  * Nextcloud desktop/mobile clients: point them at the host's URL; the
+    server answers the discovery endpoints (status.php, /.well-known/*).
+
+Configuration
+-------------
+The config file is a dpkg conffile: local edits survive upgrades, and a
+modified conffile triggers the usual prompt when a newer version changes it.
+Keys absent from the file fall back to built-in defaults, so adding new keys
+in a newer release never breaks an existing config. MYJCLOUD_* environment
+variables override the file (nesting with "__", e.g.
+MYJCLOUD_SERVER__PORT=8443); give the systemd unit an Environment= or
+EnvironmentFile= line to use them.
+
+Notable settings (see the commented default config):
+  [server]  data_dir, external_url, version reported to clients
+  [auth]    proxy_mode = true only when a trusted reverse proxy injects
+            Remote-User/Remote-Groups headers (Caddy + Authelia); with it
+            off, the built-in login page and app-password Basic auth carry
+            the UI. admin_group decides who becomes an admin.
+  [ssh_rsync] enabled/port/host_key_path
+
+Upgrading
+---------
+  sudo apt install ./my-jcloud_*.deb     (or: sudo dpkg -i, then
+                                          sudo apt-get install -f for deps)
+The service restarts automatically on upgrade when it was running.
+
+Purging
+-------
+  sudo apt purge my-jcloud               removes /var/lib/my-jcloud and the
+                                         system account.

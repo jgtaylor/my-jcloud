@@ -1,0 +1,22 @@
+#!/usr/bin/make -f
+# Build the release binary with cargo (in-tree, --locked) and install it
+# into the package build directory.
+#
+# Note: dh-cargo's buildsystem is NOT auto-detected for application
+# packages (it targets crate-registry packages built by debcargo), so the
+# cargo steps are explicit here instead of `dh $@ --with cargo`.
+#
+# MSRV: rust-version >= 1.89 (see Cargo.toml). Trixie's apt rustc is older;
+# build with a rustup toolchain (or any cargo/rustc >= 1.89) on the host.
+# The unit file (debian/my-jcloud.service) is installed into
+# usr/lib/systemd/system by dh_installsystemd — it is deliberately NOT
+# listed in debian/install.
+
+%:
+	dh $@
+
+override_dh_auto_build:
+	cargo build --release --locked
+
+override_dh_auto_install:
+	install -Dm755 target/release/my-jcloud debian/my-jcloud/usr/bin/my-jcloud

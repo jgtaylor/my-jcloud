@@ -1,0 +1,27 @@
+[Unit]
+Description=my-jcloud — lightweight Nextcloud-compatible storage server
+Documentation=file:/usr/share/doc/my-jcloud/README.Debian
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=my-jcloud
+Group=my-jcloud
+ExecStart=/usr/bin/my-jcloud --config /etc/my-jcloud/config.toml
+Restart=on-failure
+RestartSec=5s
+# Persistent state directory: /var/lib/my-jcloud (created and owned by the
+# service user on first start; the package postinst also creates it).
+StateDirectory=my-jcloud
+StateDirectoryMode=0750
+
+# Filesystem hardening: /usr, /boot and /etc become read-only; only
+# /var/lib/my-jcloud (StateDirectory) and the usual /run need writes.
+ProtectSystem=full
+ProtectHome=true
+PrivateTmp=true
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,32 @@
+Source: my-jcloud
+Section: web
+Priority: optional
+Maintainer: Joshua Taylor <sonicbphuct@gmail.com>
+Build-Depends: debhelper-compat (= 13), cargo, rustc, libstd-rust-dev,
+               build-essential, pkg-config
+Standards-Version: 4.7.0
+Vcs-Browser: https://github.com/jgtaylor/my-jcloud
+Vcs-Git: https://github.com/jgtaylor/my-jcloud.git
+Rules-Requires-Root: no
+
+Package: my-jcloud
+Architecture: any
+Depends: ${shlibs:Depends}, ${misc:Depends}, rsync, adduser
+Recommends: sqlite3, zstd
+Description: lightweight Nextcloud-compatible storage server (WebDAV + rsync-over-SSH)
+ my-jcloud is a single-binary, lightweight, high-performance storage server
+ written in Rust. It speaks the Nextcloud wire protocol — WebDAV with
+ PROPFIND/MKCOL/MOVE, chunked uploads, Login Flow v2 app passwords and OCS
+ status endpoints — so the official Nextcloud desktop and mobile clients can
+ sync against it without a PHP server. Files are additionally reachable over
+ rsync-on-SSH via an embedded SSH2 server (no sshd required).
+ .
+ The filesystem is the source of truth; a SQLite index tracks metadata,
+ shares, trashbin and quotas. Authentication supports Caddy + Authelia SSO
+ headers, a built-in login page with Argon2id passwords, and per-device app
+ passwords.
+ .
+ Debian layout: configuration lives in /etc/my-jcloud/config.toml (a dpkg
+ conffile) and all persistent state — SQLite database, user files, session
+ secret, SSH host key — in /var/lib/my-jcloud. A systemd unit runs the
+ server as a dedicated system user. See /usr/share/doc/my-jcloud/README.Debian.

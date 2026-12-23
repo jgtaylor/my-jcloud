@@ -1,0 +1,30 @@
+#!/bin/sh
+# Automatically created by the my-jcloud packaging; see debian/README.Debian.
+set -e
+
+case "$1" in
+  configure)
+    # Dedicated system account, mirroring the container image's non-root
+    # model (the shipped Podman image runs UID 1000 as 'jcloud'). Created
+    # before the systemd unit is started: the debhelper snippets appended
+    # at the end of this script enable and start the service, and the unit
+    # runs as User=my-jcloud, which must resolve by then.
+    if ! getent passwd my-jcloud >/dev/null 2>&1; then
+      adduser --system --group --no-create-home --quiet \
+        --home /var/lib/my-jcloud --shell /usr/sbin/nologin my-jcloud
+    fi
+    # Belt and braces: systemd's StateDirectory= also creates this on first
+    # start, but a non-systemd run or a manual start before that should still
+    # find the directory in place and owned correctly.
+    if [ ! -d /var/lib/my-jcloud ]; then
+      install -d -m 750 -o my-jcloud -g my-jcloud /var/lib/my-jcloud
+    fi
+    ;;
+
+  abort-upgrade|abort-install|disappear)
+    ;;
+esac
+
+#DEBHELPER#
+
+exit 0

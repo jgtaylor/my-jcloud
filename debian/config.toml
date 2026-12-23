@@ -1,0 +1,72 @@
+# my-jcloud — default configuration for the Debian package.
+#
+# Layout:
+#   binary ........ /usr/bin/my-jcloud
+#   config ........ /etc/my-jcloud/config.toml  (this file; dpkg conffile)
+#   data .......... /var/lib/my-jcloud
+#
+# Every value below equals the built-in default unless a Debian layout path
+# is required. MYJCLOUD_* environment variables override this file (nesting
+# with "__", e.g. MYJCLOUD_SERVER__PORT=8443); the systemd unit can be given
+# Environment=/EnvironmentFile= lines.
+
+[server]
+# Bind address/port for the web UI, WebDAV and OCS endpoints. Put a reverse
+# proxy (Caddy, nginx) in front for TLS; 127.0.0.1 is fine when the proxy
+# runs on the same host.
+bind_address = "0.0.0.0"
+port = 8080
+
+# Public URL clients use. Change for a real deployment, e.g.
+# "https://cloud.example.com".
+external_url = "http://localhost:8080"
+
+# All persistent state lives here: SQLite index (db/jcloud.db), per-user
+# file trees (users/<name>/files), offboard archives, the session secret
+# and the SSH host key.
+data_dir = "/var/lib/my-jcloud"
+
+# Version string reported to Nextcloud clients (status.php + OCS
+# capabilities); clients compare it against their minimum supported
+# version, so the default mimics Nextcloud 30 rather than the package
+# version. Uncomment to override.
+#version = "30.0.0.1"
+
+[auth]
+# Trust Remote-User / Remote-Groups / Remote-Email headers from a reverse
+# proxy. Off by default (SEC-ARCH review #4): the headers are trivially
+# spoofed, so they are only trustworthy behind a proxy that strips or
+# overwrites them. Set true for the Caddy + Authelia deployment (see
+# deploy/Caddyfile in the source tree).
+proxy_mode = false
+
+# Provision a `users` row on first header-authenticated login.
+auto_create_users = true
+
+# Default storage quota in GiB for new users.
+default_quota_gb = 25
+
+# Members of this group (from Remote-Groups) become administrators when
+# proxy_mode is on.
+admin_group = "jcloud-admins"
+
+# HMAC key for browser session cookies. Empty => generated on first start
+# and persisted to <data_dir>/db/session_secret (mode 0600).
+#session_secret = ""
+
+[ssh_rsync]
+# rsync-over-SSH server (embedded SSH2; no sshd required).
+enabled = true
+bind_address = "0.0.0.0"
+port = 2222
+
+# Persistent Ed25519 host key; auto-generated on first start if missing.
+host_key_path = "/var/lib/my-jcloud/ssh_host_ed25519_key"
+
+[retention]
+# Days before an offboard archive may be purged.
+default_archive_days = 90
+
+# Days a soft-deleted entry stays in the trashbin before purging
+# (matches Nextcloud's 30-day default).
+trashbin_retention_days = 30

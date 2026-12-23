@@ -9,3 +9,11 @@ data-dev/
 data-*/
 design/
 deploy/authelia/config/notification.txt
+
+# debian packaging build artefacts (dpkg-buildpackage)
+debian/.debhelper/
+debian/my-jcloud/
+debian/files
+debian/*.debhelper
+debian/*.substvars
+debian/debhelper-build-stamp

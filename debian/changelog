@@ -1,0 +1,17 @@
+my-jcloud (0.1.0-1) unstable; urgency=medium
+
+  * Initial Debian packaging.
+  * Binary at /usr/bin/my-jcloud; default configuration at
+    /etc/my-jcloud/config.toml (dpkg conffile) with Debian layout paths:
+    data_dir /var/lib/my-jcloud and the SSH host key under the same tree.
+    All persistent state (SQLite index, user files, session secret, host
+    key) lives in /var/lib/my-jcloud.
+  * systemd unit running as a dedicated system user (my-jcloud, created by
+    postinst), with StateDirectory and filesystem hardening
+    (ProtectSystem=full, ProtectHome, PrivateTmp, NoNewPrivileges).
+  * Default config keeps proxy_mode = false (opt-in header trust per the
+    SEC-ARCH review) and documents the Caddy + Authelia switch.
+  * Depends on rsync (embedded rsync-over-SSH server); recommends the
+    sqlite3/zstd CLI utilities, mirroring the container image.
+
+ -- Joshua Taylor <sonicbphuct@gmail.com>  Wed, 23 Dec 2026 01:35:20 +0100

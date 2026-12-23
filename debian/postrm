@@ -1,0 +1,19 @@
+#!/bin/sh
+set -e
+
+case "$1" in
+  purge)
+    # Remove all persistent state: SQLite databases, user files, the session
+    # secret and the SSH host key. The system account is removed on purge
+    # too (kept on plain remove, like most packages with a service user).
+    rm -rf /var/lib/my-jcloud
+    if getent passwd my-jcloud >/dev/null 2>&1; then
+      deluser --quiet --system my-jcloud || true
+      delgroup --quiet my-jcloud || true
+    fi
+    ;;
+esac
+
+#DEBHELPER#
+
+exit 0

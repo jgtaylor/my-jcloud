@@ -99,3 +99,16 @@ Current state: [`docs/STATUS.md`](docs/STATUS.md).
 cargo check && cargo test      # 103 tests: unit + integration (web, dav, ssh, auth)
 cargo run -- --config config.toml
 ```
+
+### Debian package
+
+The `debian/` directory builds a native Debian package:
+
+```sh
+dpkg-buildpackage -us -uc -b   # → ../my-jcloud_0.1.0-1_amd64.deb
+```
+
+Binary at `/usr/bin/my-jcloud`, configuration at `/etc/my-jcloud/config.toml`
+(a dpkg conffile), all persistent state under `/var/lib/my-jcloud`, and a
+systemd unit running as the `my-jcloud` system user. See
+`debian/README.Debian` for the layout and usage notes.
