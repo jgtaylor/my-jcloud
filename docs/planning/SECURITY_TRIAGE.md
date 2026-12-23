@@ -123,7 +123,7 @@ real `rsync` client.
   now quote-escaped.
 - `src/webdav/handlers.rs::serve`: same CSP on direct DAV GET of HTML/SVG.
 
-## Errors-audit findings #8–#14 (2026-12-23) — #8/#9 FIXED, #10–#14 PENDING
+## Errors-audit findings #8–#14 (2026-12-23) — #8–#14 FIXED
 
 Source: `docs/reviews/MY-JCLOUD-ERRORS-AUDIT-2026-12-23.md` (frozen;
 committed `75a354f`), findings 1–7 → triage IDs #8–#14 continuing #1–#7
@@ -181,7 +181,7 @@ the committed `saved_paths` instead of re-joining the raw `dir` onto
 root (the 503-after-commit path). `src/web/files.rs`,
 `templates/files.html`. Gates: fmt/clippy clean, 104/104 workspace tests.
 
-### #10 🟡 `restore_shares` swallowed at all four call sites after cascade delete — PENDING (finding 3)
+### #10 🟡 `restore_shares` swallowed at all four call sites after cascade delete — FIXED `35ac3aa` (finding 3)
 
 The share row is already cascade-deleted by the time `restore_shares` runs
 (`src/web/files.rs:429-431` and three more sites), so a failure is dropped
@@ -189,7 +189,16 @@ and the handler reports success for a share that did not come back.
 **Fix:** propagate the error (all four handlers already return `Result`), or
 make share restore part of the same mutation.
 
-### #11 🟡 Trashbin purge frees quota for entries whose fs deletion failed — PENDING (finding 4)
+**Fixed (`35ac3aa`):** the two call sites that already live inside a
+`Result`-returning handler (`files.rs` rename, `webdav/handlers.rs` move)
+now propagate with `?` — the rows were cascade-deleted by
+`remove_metadata`, so a failed re-insertion must not render as success.
+The two fire-and-forget re-index contexts (`ssh_rsync/mod.rs` after a
+client sync, `admin.rs` offboard loop) have no error channel to the user,
+so they log with `tracing::warn!` instead; the admin operation still
+counts, but the lost share is now diagnosable.
+
+### #11 🟡 Trashbin purge frees quota for entries whose fs deletion failed — FIXED `35ac3aa` (finding 4)
 
 `src/webdav/trashbin.rs:130-157`: the quota delta is released for rows even
 when the blocking filesystem delete failed, so quota drifts downward
@@ -197,14 +206,30 @@ when the blocking filesystem delete failed, so quota drifts downward
 **Fix:** collect `(path, Result)` inside the blocking task; delete rows (and
 free quota) only for successful removals — retry or surface the rest.
 
-### #12 🟡 Admin write paths report success for changes that may not have landed — PENDING (finding 5)
+**Fixed (`35ac3aa`):** the blocking task now returns a per-id
+`io::Result<()>` (an entry already missing from disk counts as purged —
+the goal state of no bytes and no row is reached either way). Rows are
+deleted and their bytes summed into the quota delta only for successful
+removals; a failed removal logs a warn and keeps the row (and its quota
+accounting) for the next purge cycle. Row deletion is per-row by id rather
+than one batched DELETE — a deliberate trade of N small deletes for a
+correct quota ledger.
+
+### #12 🟡 Admin write paths report success for changes that may not have landed — FIXED `35ac3aa` (finding 5)
 
 `src/web/admin.rs:238, 284-306`: admin writes (offboard et al.) can report
 success after a partial persistence failure.
 **Fix:** propagate both offboard writes — the match arm already returns a
 `Result`; no new plumbing needed.
 
-### #13 🟡 Filesystem errors collapsed to 404 at most sites while delete inverts it — PENDING (finding 6)
+**Fixed (`35ac3aa`):** all three swallowed writes now propagate: the quota
+override after user creation returns the error response instead of rendering
+success; the offboard archive-record INSERT and the `status = 'offboarded'`
+UPDATE run inside one `Result<(), AppError>` block whose failure renders as
+an error. The archive size is taken from `std::fs::metadata(...)?.len()` —
+a stat failure is now an error instead of a silent 0 for a real archive.
+
+### #13 🟡 Filesystem errors collapsed to 404 at most sites while delete inverts it — FIXED `35ac3aa` (finding 6)
 
 `src/webdav/handlers.rs:30-35` plus seven more sites map io errors to 404
 (a permission error reads as "not found"); the delete handler maps them the
@@ -213,13 +238,33 @@ other way, so behaviour is inconsistent across the DAV surface.
 `error.rs`) and classify consistently — 404 for not-found, 500 (or 403)
 otherwise.
 
-### #14 🟡 ssh_rsync pump tasks swallow channel-write failures; vanishing client can orphan a blocked child — PENDING (finding 7)
+**Fixed (`35ac3aa`):** `fs_error` now lives in `src/webdav/storage.rs` as
+the single shared translator (ENOENT → 404, other io errors keep their real
+class — `Io` → 503, never a misleading 404). All ten collapsing sites route
+through it: the five WebDAV sites (serve, delete, move source, staging
+`read_dir`, copy source) and the five web-UI sites (download, thumb,
+`meta_json`, details fragment, edit form). The web delete handler's
+existence gate now uses the translator (its dead `let _ = meta` binding is
+gone); `load_editable` distinguishes not-found from other failures in its
+user-facing string instead of reporting everything as "file not found".
+
+### #14 🟡 ssh_rsync pump tasks swallow channel-write failures; vanishing client can orphan a blocked child — FIXED `35ac3aa` (finding 7)
 
 `src/ssh_rsync/mod.rs:388-405`: channel-write errors are dropped and `expect`
 calls can panic a task; a client that disappears mid-transfer can leave the
 rsync child blocked on a dead channel forever (process leak until exit).
 **Fix:** on write error, kill the child and break out of the pump; replace
 the `expect`s with logged errors.
+
+**Fixed (`35ac3aa`):** each pump task now logs its channel-write failure and
+signals a shared kill channel; the main task races `child.wait()` against
+that signal and, on a vanishing client, kills the transfer child so a
+blocked rsync (full stdout/stderr pipe, no reader left) can no longer pin
+the task forever — `kill_on_drop` cannot fire while the task holds the
+child, hence the explicit kill. The three `expect`s on the piped stdio
+handles are replaced by a logged 255 exit. `resolve_jail_path`'s silent
+`.ok()?` and the host-key `tighten_to_0600` `let _ =` now log their
+failures.
 
 ## Medium / Low (not re-verified; triage when scheduling)
 
@@ -245,4 +290,5 @@ HTML interpolation, `files.html` `x-init` JS-context XSS, bootstrap race,
 - [x] Docs updated: README config table, CONFIG_AND_PODMAN.md, STATUS.md.
 - [ ] Push to origin (user decision — 7 commits staged locally).
 - [x] #8–#9 from the 2026-12-23 errors audit: fixed `a2118e7`.
-- [ ] #10–#14 from the 2026-12-23 errors audit: pending triage scheduling.
+- [x] #10–#14 from the 2026-12-23 errors audit: fixed `35ac3aa` — gates
+  fmt/clippy clean, 104/104 workspace tests.
