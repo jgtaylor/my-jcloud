@@ -162,19 +162,20 @@ MEDIA_CRATE.md's line counts/public-item claims (exact).
 
 Source: `docs/reviews/MY-JCLOUD-ERRORS-AUDIT-2026-12-23.md` (frozen;
 committed `75a354f`), Low findings 8–16. The High + 7 Medium findings went
-to `planning/SECURITY_TRIAGE.md` as #8–#14 (PENDING) — not repeated here.
-Status legend: `[ ]` pending · `[x]` done. Baseline at audit time:
-check/clippy clean, 103/103 tests.
+to `planning/SECURITY_TRIAGE.md` as #8–#14 — all fixed (`a2118e7`,
+`35ac3aa`). Status legend: `[ ]` pending · `[x]` done. Baseline at audit
+time: check/clippy clean, 103/103 tests. All nine fixed in `008b3af`
+(gates: fmt/clippy clean, 105/105 workspace tests).
 
-- [ ] **E8 — Login bootstrap hint fails open on DB errors** (`src/web/login.rs:158, 233`). A DB failure degrades the hint silently; decide fail-open vs fail-closed and log at warn.
-- [ ] **E9 — `--config` with no value silently falls back to defaults** (`src/config/mod.rs:193-203`). Distinguish "flag present, value missing" → error/exit; add a test.
-- [ ] **E10 — Upload mtime/file pairing silently truncates on count mismatch** (`src/web/files.rs:918`). Reject or warn instead of zip-truncating the pair list.
-- [ ] **E11 — Overwrite accounting discards non-ENOENT io errors** (`src/web/files.rs:810-812`). Propagate non-ENOENT errors from the overwrite path instead of counting them as success.
-- [ ] **E12 — Thumbnail width wraps through `as u32` before clamping** (`src/web/files.rs:1332`). Clamp in the wider integer domain before the cast (negative/huge widths wrap).
-- [ ] **E13 — Trashbin page silently falls back to a stale user row** (`src/web/trashbin.rs:63-68`). Re-fetch or propagate; the fallback renders pre-mutation quota.
-- [ ] **E14 — Directory ETag digest swallows child errors** (`src/webdav/storage.rs:198-210`). A failed child stat silently changes the digest; propagate or record the error.
-- [ ] **E15 — Detached background tasks unsupervised; startup sweep blocks the async main thread** (`src/main.rs:47, 54-65, 72-76`). The 30-day thumb sweep runs synchronously at startup; move it onto the existing supervised-task pattern (or spawn it) so a slow filesystem cannot delay bind.
-- [ ] **E16 — `media_kind` and `gather` extension tables have drifted; the sync test misses it** (`crates/jcloud-media/src/lib.rs:37-66, 70-93`). Derive both tables from one source, align the matching strategy, and extend the drift test to fail on divergence.
+- [x] **E8 — Login bootstrap hint fails open on DB errors** (`src/web/login.rs:158, 233`). A DB failure degrades the hint silently; decide fail-open vs fail-closed and log at warn. — fixed `008b3af`: fail-open kept, DB failure now logs a warn at both sites.
+- [x] **E9 — `--config` with no value silently falls back to defaults** (`src/config/mod.rs:193-203`). Distinguish "flag present, value missing" → error/exit; add a test. — fixed `008b3af`: `parse_config_arg` returns `anyhow::Result`; bare `--config` and empty `--config=` both error; `tests/discovery.rs` covers both.
+- [x] **E10 — Upload mtime/file pairing silently truncates on count mismatch** (`src/web/files.rs:918`). Reject or warn instead of zip-truncating the pair list. — fixed `008b3af`: warns with both counts and applies the overlapping prefix.
+- [x] **E11 — Overwrite accounting discards non-ENOENT io errors** (`src/web/files.rs:810-812`). Propagate non-ENOENT errors from the overwrite path instead of counting them as success. — fixed `008b3af`: only NotFound counts as zero; other stat errors propagate via `storage::fs_error`.
+- [x] **E12 — Thumbnail width wraps through `as u32` before clamping** (`src/web/files.rs:1332`). Clamp in the wider integer domain before the cast (negative/huge widths wrap). — fixed `008b3af`: clamp in the i64 domain, then cast.
+- [x] **E13 — Trashbin page silently falls back to a stale user row** (`src/web/trashbin.rs:63-68`). Re-fetch or propagate; the fallback renders pre-mutation quota. — fixed `008b3af`: the re-read failure propagates; the stale row is kept only if the user row itself is gone.
+- [x] **E14 — Directory ETag digest swallows child errors** (`src/webdav/storage.rs:198-210`). A failed child stat silently changes the digest; propagate or record the error. — fixed `008b3af`: child etag errors propagate (a raced delete surfaces as an error; the next PROPFIND recomputes).
+- [x] **E15 — Detached background tasks unsupervised; startup sweep blocks the async main thread** (`src/main.rs:47, 54-65, 72-76`). The 30-day thumb sweep runs synchronously at startup; move it onto the existing supervised-task pattern (or spawn it) so a slow filesystem cannot delay bind. — fixed `008b3af`: the sweep is spawned, matching the staging-sweep pattern.
+- [x] **E16 — `media_kind` and `gather` extension tables have drifted; the sync test misses it** (`crates/jcloud-media/src/lib.rs:37-66, 70-93`). Derive both tables from one source, align the matching strategy, and extend the drift test to fail on divergence. — fixed `008b3af`: `RECOGNIZED_EXTS` single-sources `media_kind`; `gather` dispatches through a `PARSERS` table; `parser_extensions_are_all_classified` enforces `PARSERS ⊆ RECOGNIZED_EXTS` (105/105).
 
 ## 7. LSP doc-comment coverage (2026-12-23)
 
