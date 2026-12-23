@@ -2,7 +2,7 @@
 
 > **Status:** REFERENCE · edit in place, keep in sync with code.
 > **Authoritative for:** configuration keys, env overrides, and the container deployment.
-> **Last verified:** 2026-12-21 · commit `4318c63` (main).
+> **Last verified:** 2026-12-23 · commit `79fba34` (main).
 
 ## 1. Container & Reverse Proxy Versions
 - **Builder Image:** `docker.io/library/rust:1.99-slim-trixie`

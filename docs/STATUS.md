@@ -3,9 +3,9 @@
 > **Status:** STATUS — current snapshot only. Rewrite wholesale; the full
 > work log lives in `docs/history/PROJECT_STATUS.md` (append-only).
 > **Authoritative for:** where the project stands right now.
-> **Last verified:** 2026-12-23 · committed on `main` (`04c5acb`) · clean
-> tree · 2 commits ahead of `origin/main` (`76476a0`; `ee92e4e`, `04c5acb`
-> unpushed)
+> **Last verified:** 2026-12-23 · committed on `main` (`79fba34`) · clean
+> tree · 4 commits ahead of `origin/main` (`76476a0`; `ee92e4e`, `04c5acb`,
+> `7f6c908`, `79fba34` unpushed)
 
 ## Commit-hash convention (new, 2026-12-23)
 
@@ -69,9 +69,9 @@ Detail and rationale: `docs/history/PROJECT_STATUS.md` §§3–4.
   (nextcloud/server#50619 — the user-reported iPhone failure at
   `/login/v2`), 128-char tokens, 20-minute TTL. Remaining: run the real
   iPhone/Android clients against a build with `ee92e4e` and sign off.
-- [ ] After V2: `git push origin main` (2 commits ahead: `ee92e4e`,
-  `04c5acb`; `origin/main` is at `76476a0` — the audit-suite and LDP
-  commits were pushed since the last record).
+- [ ] After V2: `git push origin main` (4 commits ahead: `ee92e4e`,
+  `04c5acb`, `7f6c908`, `79fba34`; `origin/main` is at `76476a0` — the
+  audit-suite and LDP commits were pushed since the last record).
 - [x] **Security review fixes** — 7 critical/high from the frozen SEC-ARCH
   review (`docs/reviews/Muse-Glimmer-SEC-ARCH-REVIEW.md`) all fixed and
   regression-tested; committed `c255f5a` (fixes) + `2bc8228` (triage/docs).
@@ -123,7 +123,7 @@ Detail and rationale: `docs/history/PROJECT_STATUS.md` §§3–4.
   `docs/history/PROJECT_STATUS.md` §3.
 - **Clippy:** `--all-targets -D warnings` clean (re-run 2026-12-23 after
   every LDP commit). `cargo fmt --check` clean for the whole tree.
-- **Working tree:** clean at `04c5acb` + this record. 2 commits ahead of
+- **Working tree:** clean at `79fba34` + this record. 4 commits ahead of
   `origin/main` (user decision on push).
 - **Live stress test (2026-12-19):** 100,686 files / 9,625 dirs / 5.79 GB drop
   in 111.8 s, zero WARN/ERROR; DB = disk = source byte-for-byte; forced
