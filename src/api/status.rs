@@ -1,3 +1,5 @@
+//! Status and liveness probes: `/status.php` discovery (versionstring for
+//! client feature gates) and `/healthz` readiness.
 use actix_web::web;
 use actix_web::{HttpResponse, Responder};
 use serde_json::{Value, json};

@@ -1,3 +1,5 @@
+//! Application configuration: figment-based `config.toml` loading with
+//! `MYJCLOUD_*` environment overrides, plus data-directory bootstrapping.
 use std::path::PathBuf;
 
 use anyhow::Result;

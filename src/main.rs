@@ -1,3 +1,6 @@
+//! Binary entry point: loads configuration, initialises the database and
+//! session secret, spawns the background sweeps, and binds the HTTP and SSH
+//! servers.
 use actix_web::{App, HttpServer, web};
 use my_jcloud::web as ui;
 use my_jcloud::{api, auth, config, db, webdav};

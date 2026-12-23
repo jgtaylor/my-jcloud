@@ -1,3 +1,4 @@
+//! SQLite connection pool bootstrap and embedded-migration application.
 use std::path::Path;
 use std::str::FromStr;
 

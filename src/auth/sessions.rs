@@ -53,6 +53,8 @@ pub fn ensure_secret(config: &mut AppConfig) -> Result<(), AppError> {
 }
 
 #[cfg(unix)]
+/// Write the session secret to `path` with mode 0600 so only the server's
+/// owner can read it; the secret authenticates every session cookie.
 pub(crate) fn write_secret_file(path: &std::path::Path, secret: &str) -> Result<(), AppError> {
     use std::io::Write;
     use std::os::unix::fs::PermissionsExt;
@@ -63,6 +65,8 @@ pub(crate) fn write_secret_file(path: &std::path::Path, secret: &str) -> Result<
 }
 
 #[cfg(not(unix))]
+/// Write the session secret to `path`; Windows has no per-file permission
+/// model here, so the secret is written with default permissions.
 pub(crate) fn write_secret_file(path: &std::path::Path, secret: &str) -> Result<(), AppError> {
     std::fs::write(path, secret)?;
     Ok(())

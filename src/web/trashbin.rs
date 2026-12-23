@@ -166,6 +166,8 @@ pub async fn trash(
     }
 }
 
+/// Body of `POST /files/trash/restore` and `POST /files/trash/purge` — the
+/// `trashbin.id` of the entry to act on.
 #[derive(serde::Deserialize)]
 pub struct IdForm {
     id: i64,

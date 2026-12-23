@@ -1,3 +1,5 @@
+//! Server-rendered UI: shared page context, template rendering helpers and
+//! the auth-gated layout used by every UI module.
 pub mod admin;
 pub mod files;
 pub mod login;
@@ -142,6 +144,8 @@ pub struct PageContext {
 }
 
 impl PageContext {
+    /// Build the per-request template context from an authenticated
+    /// `UserRow`: display name, quota state and the admin flag.
     pub fn from_user(user: &UserRow) -> Self {
         Self {
             user_name: user.username.clone(),

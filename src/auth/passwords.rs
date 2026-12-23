@@ -1,3 +1,4 @@
+//! User password hashing (Argon2id) and verification for local login.
 use crate::error::AppError;
 
 /// Hash a password with Argon2id (argon2 0.6, PHC string format).

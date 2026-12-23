@@ -1,3 +1,6 @@
+//! Request extractor for browser/admin-UI identity: reads the
+//! `Remote-User`/`Remote-Email`/`Remote-Groups` headers injected by the
+//! reverse proxy and resolves (or auto-provisions) the user.
 use futures_util::future::BoxFuture;
 
 use actix_web::FromRequest;

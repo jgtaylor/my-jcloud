@@ -1,3 +1,5 @@
+//! Nextcloud Login Flow v2: the client handshake (start/poll) and the
+//! browser-side claim step that mints a per-device app password.
 use actix_web::{HttpRequest, HttpResponse, web};
 use rand::distr::{Alphanumeric, SampleString};
 use rand::rng;
@@ -255,6 +257,9 @@ struct PollForm {
     token: String,
 }
 
+/// Browser-side Nextcloud Login Flow v2 query: the one-time
+/// `login_token` (camelCase `loginToken` also accepted) identifying the
+/// pending login the desktop client started.
 #[derive(Deserialize)]
 pub struct LoginBrowserQuery {
     /// Nextcloud clients use `loginToken` (camelCase); `login_token` is the

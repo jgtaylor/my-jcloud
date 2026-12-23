@@ -1,3 +1,5 @@
+//! Storage layer: user-root resolution and path jail, etag computation,
+//! quota accounting, the `files_metadata` index and share snapshots.
 use std::path::{Component, Path, PathBuf};
 
 use sha2::{Digest, Sha256};

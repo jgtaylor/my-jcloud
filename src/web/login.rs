@@ -99,12 +99,16 @@ pub async fn show(
     }
 }
 
+/// Query params for `GET /login` — where to send the user back after a
+/// successful sign-in.
 #[derive(Deserialize)]
 pub struct RedirectQuery {
     #[serde(default)]
     pub redirect: String,
 }
 
+/// Body of `POST /login` — username (or email), password and the optional
+/// post-login redirect target.
 #[derive(Deserialize)]
 pub struct LoginForm {
     username: String,

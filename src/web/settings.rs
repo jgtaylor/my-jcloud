@@ -1,3 +1,5 @@
+//! User settings page: account info, quota, password change, connected
+//! devices and the viewer's own public share links.
 use actix_web::{HttpRequest, HttpResponse, ResponseError, web};
 use askama::Template;
 
@@ -178,6 +180,8 @@ pub async fn show(
     .await
 }
 
+/// Body of `POST /settings/app-password` — the device name for the new
+/// per-device app password.
 #[derive(serde::Deserialize)]
 pub struct AppPasswordForm {
     device_name: String,
@@ -222,6 +226,8 @@ pub async fn create_app_password(
     }
 }
 
+/// Body of `POST /settings/app-password-delete` — the `app_passwords.id`
+/// to revoke.
 #[derive(serde::Deserialize)]
 pub struct AppPasswordIdForm {
     id: String,
@@ -339,6 +345,8 @@ pub async fn rotate_app_password(
     }
 }
 
+/// Body of `POST /settings/password` — current password plus the new one
+/// and its confirmation.
 #[derive(serde::Deserialize)]
 pub struct PasswordForm {
     #[serde(default)]
@@ -417,6 +425,7 @@ pub async fn change_password(
     }
 }
 
+/// Body of `POST /settings/profile` — display name and email.
 #[derive(serde::Deserialize)]
 pub struct ProfileForm {
     display_name: String,
@@ -511,6 +520,8 @@ pub async fn save_profile(
     }
 }
 
+/// Body of `POST /settings/ssh-key` — the key title and its OpenSSH
+/// public-key line.
 #[derive(serde::Deserialize)]
 pub struct SshKeyForm {
     title: String,
@@ -576,6 +587,7 @@ pub async fn add_ssh_key(
     }
 }
 
+/// Body of `POST /settings/ssh-key-delete` — the `ssh_keys.id` to remove.
 #[derive(serde::Deserialize)]
 pub struct SshKeyDeleteForm {
     id: String,
@@ -614,6 +626,8 @@ pub async fn delete_ssh_key(
     }
 }
 
+/// Body of `POST /settings/share-delete` — one of the viewer's own
+/// public-link tokens to revoke.
 #[derive(serde::Deserialize)]
 pub struct ShareDeleteForm {
     token: String,

@@ -1,3 +1,5 @@
+//! Admin pages: user management, offboarding with archives, and the admin
+//! view of public share links.
 use std::path::PathBuf;
 
 use actix_web::{HttpRequest, HttpResponse, ResponseError, web};
@@ -207,6 +209,7 @@ pub async fn dashboard(
     load_and_render(&req, pool.get_ref(), &config, String::new()).await
 }
 
+/// Body of `POST /admin/users` — creates a new local user account.
 #[derive(serde::Deserialize)]
 pub struct CreateUserForm {
     username: String,
@@ -259,6 +262,8 @@ pub async fn create_user(
     }
 }
 
+/// Body of `POST /admin/offboard` and `POST /admin/onboard` — the target
+/// `users.id`.
 #[derive(serde::Deserialize)]
 pub struct UserActionForm {
     id: String,
@@ -483,6 +488,8 @@ pub async fn reindex(
     .await
 }
 
+/// Body of `POST /admin/password` — the target user and their new local
+/// login password.
 #[derive(serde::Deserialize)]
 pub struct SetPasswordForm {
     id: String,
@@ -546,6 +553,7 @@ pub async fn set_password(
 // Share links (admin view of public access)
 // ---------------------------------------------------------------------------
 
+/// Body of `POST /admin/share-delete` — the public-link token to revoke.
 #[derive(serde::Deserialize)]
 pub struct ShareActionForm {
     token: String,
@@ -702,11 +710,14 @@ pub async fn edit_user_form(
     )
 }
 
+/// Query params for `GET /admin/users/edit` — which `users.id` to edit.
 #[derive(serde::Deserialize)]
 pub struct EditUserQuery {
     id: String,
 }
 
+/// Body of `POST /admin/users/edit` — the profile fields replacing the
+/// user's row.
 #[derive(serde::Deserialize)]
 pub struct EditUserForm {
     id: String,

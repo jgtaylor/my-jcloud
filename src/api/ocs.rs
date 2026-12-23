@@ -1,3 +1,5 @@
+//! OCS v2 controllers (server capabilities and friends), gated on the
+//! `OCS-APIRequest: true` header the way real Nextcloud gates them.
 use actix_web::{HttpRequest, HttpResponse, ResponseError, web};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};

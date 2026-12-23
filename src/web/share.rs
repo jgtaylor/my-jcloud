@@ -1,3 +1,5 @@
+//! Public share landing pages (`/s/{token}`): password gate, folder/file
+//! listing and downloads for anonymous visitors.
 use std::fs::Metadata;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -357,6 +359,8 @@ fn set_unlock_cookie(
     }
 }
 
+/// Query params for `GET /s/{token}/children` — the path inside the shared
+/// tree to list (percent-decoded by actix).
 #[derive(serde::Deserialize)]
 pub struct ChildrenQuery {
     /// Path relative to the shared folder (actix percent-decodes it).
@@ -431,6 +435,9 @@ pub async fn children(
     })
 }
 
+/// Query params for `GET /s/{token}/download` — for folder shares, the path
+/// of one file inside the shared tree (percent-decoded by actix); ignored
+/// for file shares.
 #[derive(serde::Deserialize)]
 pub struct ChildPathQuery {
     /// For folder shares: the path of one file inside the shared tree

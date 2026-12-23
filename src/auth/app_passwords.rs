@@ -1,3 +1,5 @@
+//! Per-device Nextcloud app passwords: generation, Argon2id hashing,
+//! verification and lookup for the Login Flow v2 credential.
 use chrono::{Duration, Utc};
 use rand::distr::{Alphanumeric, SampleString};
 use rand::rng;

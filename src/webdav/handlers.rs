@@ -1,3 +1,5 @@
+//! WebDAV handlers: PROPFIND/GET/PUT/DELETE/MOVE/COPY over the DAV tree,
+//! plus the chunked-upload flow.
 use std::fs::FileTimes;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;

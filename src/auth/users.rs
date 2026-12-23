@@ -1,3 +1,5 @@
+//! The `users` table: row type, lookups, provisioning, quota and status
+//! helpers used by every auth path.
 use chrono::Utc;
 use sqlx::SqlitePool;
 use uuid::Uuid;
@@ -21,10 +23,14 @@ pub struct UserRow {
 }
 
 impl UserRow {
+    /// Whether this user's role is `admin` (gates the admin console and the
+    /// admin-only routes).
     pub fn is_admin(&self) -> bool {
         self.role == "admin"
     }
 
+    /// Whether the account's status is `active` — offboarded accounts fail
+    /// to log in and are excluded from the user list's active actions.
     pub fn is_active(&self) -> bool {
         self.status == "active"
     }

@@ -1,3 +1,5 @@
+//! File actions for the web UI: listing, upload, download, thumbnails,
+//! metadata, the inline editor and share management.
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -291,12 +293,17 @@ impl ResponseResult for Result<HttpResponse, AppError> {
     }
 }
 
+/// Query params for `GET /files` and `GET /files/tree` — the directory
+/// being listed (percent-encoded; jail-checked server-side).
 #[derive(serde::Deserialize)]
 pub struct DirQuery {
     #[serde(default)]
     dir: String,
 }
 
+/// Query params for `GET /files/download`, `/files/meta`, `/files/details`
+/// and `/files/edit` — the target file, plus the `inline` flag that serves
+/// media in place instead of downloading.
 #[derive(serde::Deserialize)]
 pub struct FileQuery {
     #[serde(default)]
@@ -308,6 +315,7 @@ pub struct FileQuery {
     inline: String,
 }
 
+/// Body of `POST /files/mkdir` — the parent directory and new folder name.
 #[derive(serde::Deserialize)]
 pub struct MkdirForm {
     #[serde(default)]
@@ -315,6 +323,8 @@ pub struct MkdirForm {
     name: String,
 }
 
+/// Body of `POST /files/delete` — the directory and the file/folder to
+/// move to the trashbin.
 #[derive(serde::Deserialize)]
 pub struct DeleteForm {
     #[serde(default)]
@@ -373,6 +383,7 @@ pub async fn mkdir(
 /// is removed, the new path is synced, and both sides' ancestor ETags
 /// propagate. Quota is untouched (same bytes). JSON mode:
 /// `{"ok":true,"from":…,"to":…,"rel":…}`; HTML mode: the files page.
+/// Body of `POST /files/rename` — the directory, old name and new name.
 #[derive(serde::Deserialize)]
 pub struct RenameForm {
     #[serde(default)]
@@ -631,6 +642,8 @@ pub async fn dismiss_share(
     }
 }
 
+/// Body of `POST /files/share` — the file to link, optional password and
+/// optional expiry date.
 #[derive(serde::Deserialize)]
 pub struct ShareForm {
     #[serde(default)]
@@ -661,6 +674,8 @@ fn parse_share_expiry(value: &str) -> Result<Option<String>, AppError> {
     Ok(Some(dt.and_utc().format("%Y-%m-%dT%H:%M:%SZ").to_string()))
 }
 
+/// Body of `POST /files/share-dismiss` — the directory whose share banner
+/// should be hidden.
 #[derive(serde::Deserialize)]
 pub struct DirOnlyForm {
     #[serde(default)]
@@ -1313,6 +1328,8 @@ const THUMB_MIN: u32 = 32;
 const THUMB_MAX: u32 = 2048;
 const THUMB_DEFAULT: i64 = 240;
 
+/// Query params for `GET /files/thumb` — the target file and requested
+/// thumbnail width.
 #[derive(serde::Deserialize)]
 pub struct ThumbQuery {
     #[serde(default)]
@@ -2146,6 +2163,8 @@ pub async fn edit_form(
     }
 }
 
+/// Body of `POST /files/edit` — the target file and its full replacement
+/// content (bounded by `EDIT_MAX_BYTES`).
 #[derive(serde::Deserialize)]
 pub struct EditForm {
     file: String,
@@ -2230,6 +2249,7 @@ pub async fn edit_save(
     }
 }
 
+/// Body of `POST /files/share-delete` — the public-link token to revoke.
 #[derive(serde::Deserialize)]
 pub struct ShareDeleteForm {
     token: String,
