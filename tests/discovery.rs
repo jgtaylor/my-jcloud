@@ -12,10 +12,16 @@ async fn http_get(addr: SocketAddr, path: &str) -> (u16, String) {
 
     let mut stream = TcpStream::connect(addr).await.expect("connect");
     let request = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
-    stream.write_all(request.as_bytes()).await.expect("write request");
+    stream
+        .write_all(request.as_bytes())
+        .await
+        .expect("write request");
 
     let mut response = Vec::new();
-    stream.read_to_end(&mut response).await.expect("read response");
+    stream
+        .read_to_end(&mut response)
+        .await
+        .expect("read response");
 
     let text = String::from_utf8_lossy(&response);
     let mut lines = text.split("\r\n");
@@ -50,7 +56,9 @@ async fn discovery_endpoints_over_tempdir_database() {
     let pool = db::init_pool(&data_dir).await.expect("init pool");
 
     // Verify the pool actually works.
-    db::check_connectivity(&pool).await.expect("db connectivity");
+    db::check_connectivity(&pool)
+        .await
+        .expect("db connectivity");
 
     // Verify the startup pragmas took effect (WAL journal mode).
     let mode: String = sqlx::query_scalar("PRAGMA journal_mode;")

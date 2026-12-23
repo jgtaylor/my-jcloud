@@ -27,10 +27,14 @@ pub async fn init_pool(data_dir: &Path) -> Result<SqlitePool, AppError> {
         .min_connections(1)
         .after_connect(|conn, _meta| {
             Box::pin(async move {
-                conn.execute(sqlx::raw_sql("PRAGMA journal_mode = WAL;")).await?;
-                conn.execute(sqlx::raw_sql("PRAGMA synchronous = NORMAL;")).await?;
-                conn.execute(sqlx::raw_sql("PRAGMA foreign_keys = ON;")).await?;
-                conn.execute(sqlx::raw_sql("PRAGMA busy_timeout = 5000;")).await?;
+                conn.execute(sqlx::raw_sql("PRAGMA journal_mode = WAL;"))
+                    .await?;
+                conn.execute(sqlx::raw_sql("PRAGMA synchronous = NORMAL;"))
+                    .await?;
+                conn.execute(sqlx::raw_sql("PRAGMA foreign_keys = ON;"))
+                    .await?;
+                conn.execute(sqlx::raw_sql("PRAGMA busy_timeout = 5000;"))
+                    .await?;
                 Ok(())
             })
         })

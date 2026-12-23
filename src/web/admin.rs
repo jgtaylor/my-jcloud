@@ -4,12 +4,14 @@ use actix_web::{HttpRequest, HttpResponse, ResponseError, web};
 use askama::Template;
 
 use crate::auth::extractor::authenticate_ui;
+use crate::auth::sessions;
 use crate::auth::users;
 use crate::auth::users::UserRow;
-use crate::auth::sessions;
 use crate::config::AppConfig;
 use crate::error::AppError;
-use crate::web::{quota_available_display, quota_over, quota_percent, render, size_display, ui_auth_error};
+use crate::web::{
+    quota_available_display, quota_over, quota_percent, render, size_display, ui_auth_error,
+};
 
 #[derive(Template)]
 #[template(path = "admin.html")]
@@ -106,7 +108,9 @@ async fn render_dashboard(
     )
     .fetch_all(pool)
     .await;
-    let shares = crate::web::load_share_rows(pool, None).await.unwrap_or_default();
+    let shares = crate::web::load_share_rows(pool, None)
+        .await
+        .unwrap_or_default();
     let share_total = shares.len();
     let share_active = shares.iter().filter(|s| !s.expired).count();
     let share_protected = shares.iter().filter(|s| s.password_set).count();
@@ -227,14 +231,7 @@ pub async fn create_user(
         return AppError::BadRequest("username and email are required".to_string())
             .error_response();
     }
-    match crate::auth::users::create_user(
-        pool.get_ref(),
-        &config,
-        &username,
-        &email,
-        "user",
-    )
-    .await
+    match crate::auth::users::create_user(pool.get_ref(), &config, &username, &email, "user").await
     {
         Ok(user) => {
             if let Some(quota_gb) = form.quota_gb {
@@ -271,14 +268,13 @@ pub async fn offboard(
     if let Err(err) = require_admin(&req, pool.get_ref(), &config).await {
         return ui_auth_error(err, &req);
     }
-    let user: Option<(String, String)> = sqlx::query_as(
-        "SELECT id, username FROM users WHERE id = ?",
-    )
-    .bind(&form.id)
-    .fetch_optional(pool.get_ref())
-    .await
-    .ok()
-    .flatten();
+    let user: Option<(String, String)> =
+        sqlx::query_as("SELECT id, username FROM users WHERE id = ?")
+            .bind(&form.id)
+            .fetch_optional(pool.get_ref())
+            .await
+            .ok()
+            .flatten();
     let Some((user_id, username)) = user else {
         return AppError::NotFound("user not found".to_string()).error_response();
     };
@@ -402,13 +398,9 @@ pub async fn onboard(
     .execute(pool.get_ref())
     .await;
     match result {
-        Ok(_) => load_and_render(
-            &req,
-            pool.get_ref(),
-            &config,
-            "user re-enabled".to_string(),
-        )
-        .await,
+        Ok(_) => {
+            load_and_render(&req, pool.get_ref(), &config, "user re-enabled".to_string()).await
+        }
         Err(err) => AppError::Database(err).error_response(),
     }
 }
@@ -436,13 +428,9 @@ pub async fn reindex(
             // user's shares first — `public_shares.file_id` cascades on
             // delete, so without this every share would die with the old
             // rows even though the files survive.
-            let shares = crate::webdav::storage::snapshot_shares(
-                pool.get_ref(),
-                &user_id,
-                "",
-            )
-            .await
-            .unwrap_or_default();
+            let shares = crate::webdav::storage::snapshot_shares(pool.get_ref(), &user_id, "")
+                .await
+                .unwrap_or_default();
             if crate::webdav::storage::remove_metadata(pool.get_ref(), &user_id, "")
                 .await
                 .is_ok()
@@ -519,13 +507,15 @@ pub async fn set_password(
     .await;
 
     match result {
-        Ok(()) => load_and_render(
-            &req,
-            pool.get_ref(),
-            &config,
-            format!("local password set for '{username}'"),
-        )
-        .await,
+        Ok(()) => {
+            load_and_render(
+                &req,
+                pool.get_ref(),
+                &config,
+                format!("local password set for '{username}'"),
+            )
+            .await
+        }
         Err(err) => err.error_response(),
     }
 }
@@ -560,13 +550,15 @@ pub async fn share_delete(
         .execute(pool.get_ref())
         .await;
     match result {
-        Ok(rows) if rows.rows_affected() > 0 => load_and_render(
-            &req,
-            pool.get_ref(),
-            &config,
-            format!("share '{token}' revoked"),
-        )
-        .await,
+        Ok(rows) if rows.rows_affected() > 0 => {
+            load_and_render(
+                &req,
+                pool.get_ref(),
+                &config,
+                format!("share '{token}' revoked"),
+            )
+            .await
+        }
         Ok(_) => AppError::NotFound(format!("share '{token}' not found")).error_response(),
         Err(err) => AppError::Database(err).error_response(),
     }
@@ -615,10 +607,7 @@ struct AdminEditTemplate {
     message: String,
 }
 
-async fn load_edit_target(
-    pool: &sqlx::SqlitePool,
-    id: &str,
-) -> Option<EditTargetRow> {
+async fn load_edit_target(pool: &sqlx::SqlitePool, id: &str) -> Option<EditTargetRow> {
     sqlx::query_as::<_, EditTargetRow>(
         "SELECT id, username, email, display_name, role, status, quota_bytes, used_bytes \
          FROM users WHERE id = ?",
@@ -645,10 +634,7 @@ fn render_edit_page(
         quota_display: size_display(admin.quota_bytes),
         quota_percent: quota_percent(admin.used_bytes, admin.quota_bytes),
         over_quota: quota_over(admin.used_bytes, admin.quota_bytes),
-        quota_available_display: quota_available_display(
-            admin.used_bytes,
-            admin.quota_bytes,
-        ),
+        quota_available_display: quota_available_display(admin.used_bytes, admin.quota_bytes),
         target,
         target_offboarded: offboarded,
         message,
@@ -752,13 +738,21 @@ pub async fn edit_user_save(
             EditFormView {
                 id: t_id.clone(),
                 username: t_username.clone(),
-                email: if email.is_empty() { t_email.clone() } else { email.clone() },
+                email: if email.is_empty() {
+                    t_email.clone()
+                } else {
+                    email.clone()
+                },
                 display_name: if display_name.is_empty() {
                     t_display.clone()
                 } else {
                     display_name.clone()
                 },
-                role: if role.is_empty() { t_role.clone() } else { role.clone() },
+                role: if role.is_empty() {
+                    t_role.clone()
+                } else {
+                    role.clone()
+                },
                 status: if status.is_empty() {
                     t_status.clone()
                 } else {
@@ -794,12 +788,13 @@ pub async fn edit_user_save(
     }
 
     // Email uniqueness (excluding the target's own row).
-    let email_taken: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users WHERE email = ? AND id != ?")
-        .bind(&email)
-        .bind(&t_id)
-        .fetch_one(pool.get_ref())
-        .await
-        .unwrap_or(1);
+    let email_taken: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM users WHERE email = ? AND id != ?")
+            .bind(&email)
+            .bind(&t_id)
+            .fetch_one(pool.get_ref())
+            .await
+            .unwrap_or(1);
     if email_taken > 0 {
         return render_with_error("email is already used by another account".to_string());
     }
@@ -813,13 +808,21 @@ pub async fn edit_user_save(
                 Some(bytes) => bytes,
                 None => return render_with_error("quota is too large".to_string()),
             },
-            _ => return render_with_error("quota must be a positive whole number of GiB (or blank for unlimited)".to_string()),
+            _ => {
+                return render_with_error(
+                    "quota must be a positive whole number of GiB (or blank for unlimited)"
+                        .to_string(),
+                );
+            }
         }
     };
 
     // Last-active-admin protection: demoting or suspending the only active
     // admin would lock everyone out of the Admin Console.
-    if t_role == "admin" && t_status == "active" && (role != "admin" || effective_status != "active") {
+    if t_role == "admin"
+        && t_status == "active"
+        && (role != "admin" || effective_status != "active")
+    {
         let other_admins: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM users WHERE role = 'admin' AND status = 'active' AND id != ?",
         )
@@ -828,9 +831,7 @@ pub async fn edit_user_save(
         .await
         .unwrap_or(0);
         if other_admins == 0 {
-            return render_with_error(
-                "cannot demote or suspend the last active admin".to_string(),
-            );
+            return render_with_error("cannot demote or suspend the last active admin".to_string());
         }
     }
 

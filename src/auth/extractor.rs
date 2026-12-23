@@ -95,8 +95,8 @@ fn basic_credentials(
     let decoded = base64::engine::general_purpose::STANDARD
         .decode(rest)
         .map_err(|e| AppError::Unauthorized(format!("invalid basic auth encoding: {e}")))?;
-    let credential =
-        String::from_utf8(decoded).map_err(|_| AppError::Unauthorized("invalid basic auth credentials".to_string()))?;
+    let credential = String::from_utf8(decoded)
+        .map_err(|_| AppError::Unauthorized("invalid basic auth credentials".to_string()))?;
     let mut parts = credential.splitn(2, ':');
     let username = parts.next().unwrap_or_default().to_string();
     let password = parts.next().unwrap_or_default().to_string();
@@ -121,23 +121,24 @@ pub async fn authenticate_ui(
 ) -> Result<Option<users::UserRow>, AppError> {
     // 1. Reverse-proxy identity (Caddy + Authelia), when enabled.
     if config.auth.proxy_mode
-        && let Some(remote_user) = header(headers, "Remote-User") {
-            let remote_email = header(headers, "Remote-Email");
-            let remote_groups: Vec<String> = headers
-                .get_all("Remote-Groups")
-                .map(|v| v.to_str().unwrap_or_default().to_string())
-                .collect();
-            return Ok(Some(
-                users::authenticate_from_headers(
-                    pool,
-                    config,
-                    Some(&remote_user),
-                    remote_email.as_deref(),
-                    &remote_groups,
-                )
-                .await?,
-            ));
-        }
+        && let Some(remote_user) = header(headers, "Remote-User")
+    {
+        let remote_email = header(headers, "Remote-Email");
+        let remote_groups: Vec<String> = headers
+            .get_all("Remote-Groups")
+            .map(|v| v.to_str().unwrap_or_default().to_string())
+            .collect();
+        return Ok(Some(
+            users::authenticate_from_headers(
+                pool,
+                config,
+                Some(&remote_user),
+                remote_email.as_deref(),
+                &remote_groups,
+            )
+            .await?,
+        ));
+    }
 
     // 2. HTTP Basic (app passwords) — explicit credentials win so scripted
     //    clients are never bounced to the login page.
@@ -175,29 +176,27 @@ pub async fn authenticate_dav(
         .get("Authorization")
         .and_then(|v| v.to_str().ok())
         .map(|s| s.to_string())
-        && let Some(rest) = value.strip_prefix("Basic ") {
-            use base64::Engine;
-            let decoded = base64::engine::general_purpose::STANDARD
-                .decode(rest)
-                .map_err(|e| {
-                    AppError::Unauthorized(format!("invalid basic auth encoding: {e}"))
-                })?;
-            let credential = String::from_utf8(decoded).map_err(|_| {
-                AppError::Unauthorized("invalid basic auth credentials".to_string())
-            })?;
-            let mut parts = credential.splitn(2, ':');
-            let username = parts.next().unwrap_or_default().to_string();
-            let password = parts.next().unwrap_or_default();
+        && let Some(rest) = value.strip_prefix("Basic ")
+    {
+        use base64::Engine;
+        let decoded = base64::engine::general_purpose::STANDARD
+            .decode(rest)
+            .map_err(|e| AppError::Unauthorized(format!("invalid basic auth encoding: {e}")))?;
+        let credential = String::from_utf8(decoded)
+            .map_err(|_| AppError::Unauthorized("invalid basic auth credentials".to_string()))?;
+        let mut parts = credential.splitn(2, ':');
+        let username = parts.next().unwrap_or_default().to_string();
+        let password = parts.next().unwrap_or_default();
 
-            let user = crate::auth::app_passwords::verify_basic_auth(
-                pool,
-                &username,
-                password,
-                config.auth.session_secret.trim(),
-            )
-            .await?;
-            return Ok(user);
-        }
+        let user = crate::auth::app_passwords::verify_basic_auth(
+            pool,
+            &username,
+            password,
+            config.auth.session_secret.trim(),
+        )
+        .await?;
+        return Ok(user);
+    }
 
     if config.auth.proxy_mode {
         let remote_user = header(headers, "Remote-User");

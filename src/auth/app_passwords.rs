@@ -98,9 +98,7 @@ pub async fn rotate_app_password(
     .await?
     .rows_affected();
     if rows == 0 {
-        return Err(AppError::NotFound(format!(
-            "app password '{id}' not found"
-        )));
+        return Err(AppError::NotFound(format!("app password '{id}' not found")));
     }
     Ok(plain)
 }
@@ -108,7 +106,11 @@ pub async fn rotate_app_password(
 /// Revoke one device's app password: the row is deleted, so its token stops
 /// working immediately. Scoped to the user — a forged id from another
 /// account 404s.
-pub async fn delete_app_password(pool: &SqlitePool, user_id: &str, id: &str) -> Result<(), AppError> {
+pub async fn delete_app_password(
+    pool: &SqlitePool,
+    user_id: &str,
+    id: &str,
+) -> Result<(), AppError> {
     let rows = sqlx::query("DELETE FROM app_passwords WHERE id = ? AND user_id = ?")
         .bind(id)
         .bind(user_id)
@@ -116,9 +118,7 @@ pub async fn delete_app_password(pool: &SqlitePool, user_id: &str, id: &str) -> 
         .await?
         .rows_affected();
     if rows == 0 {
-        return Err(AppError::NotFound(format!(
-            "app password '{id}' not found"
-        )));
+        return Err(AppError::NotFound(format!("app password '{id}' not found")));
     }
     Ok(())
 }
@@ -187,11 +187,12 @@ pub async fn verify_basic_auth(
     }
 
     // Slow path: rows predating migration 0004 have no lookup digest.
-    let rows: Vec<(String, String)> =
-        sqlx::query_as::<_, (String, String)>("SELECT id, token_hash FROM app_passwords WHERE user_id = ?")
-            .bind(&user.id)
-            .fetch_all(pool)
-            .await?;
+    let rows: Vec<(String, String)> = sqlx::query_as::<_, (String, String)>(
+        "SELECT id, token_hash FROM app_passwords WHERE user_id = ?",
+    )
+    .bind(&user.id)
+    .fetch_all(pool)
+    .await?;
     for (id, hash) in &rows {
         if verify_app_password(password, hash) {
             touch_last_used(pool, id).await;

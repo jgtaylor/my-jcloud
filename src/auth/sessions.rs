@@ -96,8 +96,8 @@ pub fn clear_cookie_value() -> String {
 }
 
 fn sign(message: &str, secret: &str) -> String {
-    let mut mac = <Hmac::<Sha256>>::new_from_slice(secret.as_bytes())
-        .expect("hmac accepts any key length");
+    let mut mac =
+        <Hmac<Sha256>>::new_from_slice(secret.as_bytes()).expect("hmac accepts any key length");
     mac.update(message.as_bytes());
     hex::encode(mac.finalize().into_bytes())
 }
@@ -107,8 +107,8 @@ fn sign(message: &str, secret: &str) -> String {
 /// argon2-checks exactly one device row instead of scanning every stored
 /// hash for the user.
 pub fn lookup_digest(secret: &str, plain: &str) -> String {
-    let mut mac = <Hmac::<Sha256>>::new_from_slice(secret.as_bytes())
-        .expect("hmac accepts any key length");
+    let mut mac =
+        <Hmac<Sha256>>::new_from_slice(secret.as_bytes()).expect("hmac accepts any key length");
     mac.update(plain.as_bytes());
     hex::encode(mac.finalize().into_bytes())
 }
@@ -140,8 +140,7 @@ pub fn cookie_claims(cookie_header: &str, secret: &str) -> Option<(String, i64)>
         {
             return None;
         }
-        let Ok(payload_bytes) =
-            base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(encoded)
+        let Ok(payload_bytes) = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(encoded)
         else {
             return None;
         };
@@ -325,24 +324,22 @@ mod tests {
     fn cookie_expiry_is_enforced() {
         let secret = "cafe1234cafe1234";
         let now = chrono::Utc::now().timestamp();
-        let payload = base64::engine::general_purpose::URL_SAFE_NO_PAD
-            .encode(format!("user-9|{}|{}", now - 10, now + SESSION_TTL_SECS));
+        let payload = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(format!(
+            "user-9|{}|{}",
+            now - 10,
+            now + SESSION_TTL_SECS
+        ));
         let sig = sign(&payload, secret);
-        assert!(cookie_claims(
-            &format!("jcloud_session={payload}.{sig}"),
-            secret
-        )
-        .is_some());
+        assert!(cookie_claims(&format!("jcloud_session={payload}.{sig}"), secret).is_some());
 
         // Expired payload.
-        let payload = base64::engine::general_purpose::URL_SAFE_NO_PAD
-            .encode(format!("user-9|{}|{}", now - 120, now - 60));
+        let payload = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(format!(
+            "user-9|{}|{}",
+            now - 120,
+            now - 60
+        ));
         let sig = sign(&payload, secret);
-        assert!(cookie_claims(
-            &format!("jcloud_session={payload}.{sig}"),
-            secret
-        )
-        .is_none());
+        assert!(cookie_claims(&format!("jcloud_session={payload}.{sig}"), secret).is_none());
     }
 
     #[test]
@@ -376,14 +373,19 @@ mod tests {
             .expect("revoke");
         assert!(revoked_at_or_after(&pool, "user-7", issued).await.unwrap());
         // ...and a later one is not.
-        assert!(!revoked_at_or_after(&pool, "user-7", issued + 10).await.unwrap());
+        assert!(
+            !revoked_at_or_after(&pool, "user-7", issued + 10)
+                .await
+                .unwrap()
+        );
         // Unknown users are never revoked.
         assert!(!revoked_at_or_after(&pool, "user-8", issued).await.unwrap());
     }
 
     #[test]
     fn ensure_secret_persists() {
-        let dir = std::env::temp_dir().join(format!("my-jcloud-secret-test-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("my-jcloud-secret-test-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("db")).expect("db dir");
         let mut config = AppConfig::default();
         config.server.data_dir = dir.clone();

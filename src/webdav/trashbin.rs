@@ -33,10 +33,7 @@ struct TrashRow {
 }
 
 async fn fetch_rows(pool: &sqlx::SqlitePool, user_id: &str) -> Result<Vec<TrashRow>, AppError> {
-    let rows = sqlx::query_as::<
-        _,
-        (i64, String, i8, i64, String),
-    >(
+    let rows = sqlx::query_as::<_, (i64, String, i8, i64, String)>(
         "SELECT id, original_path, is_dir, size_bytes, deleted_at \
          FROM trashbin WHERE user_id = ? ORDER BY deleted_at DESC",
     )
@@ -45,13 +42,15 @@ async fn fetch_rows(pool: &sqlx::SqlitePool, user_id: &str) -> Result<Vec<TrashR
     .await?;
     Ok(rows
         .into_iter()
-        .map(|(id, original_path, is_dir, size_bytes, deleted_at)| TrashRow {
-            id,
-            original_path,
-            is_dir: is_dir == 1,
-            size_bytes,
-            deleted_at,
-        })
+        .map(
+            |(id, original_path, is_dir, size_bytes, deleted_at)| TrashRow {
+                id,
+                original_path,
+                is_dir: is_dir == 1,
+                size_bytes,
+                deleted_at,
+            },
+        )
         .collect())
 }
 
@@ -60,7 +59,12 @@ async fn fetch_rows(pool: &sqlx::SqlitePool, user_id: &str) -> Result<Vec<TrashR
 /// alongside it). Entries live at `<trashbin>/<id>` so original names and
 /// paths can contain anything.
 pub fn user_trashbin_root(config: &AppConfig, username: &str) -> PathBuf {
-    config.server.data_dir.join("users").join(username).join("trashbin")
+    config
+        .server
+        .data_dir
+        .join("users")
+        .join(username)
+        .join("trashbin")
 }
 
 /// ISO-8601 timestamp `retention_days` in the future (for retention).
@@ -86,10 +90,12 @@ pub async fn purge_expired(pool: &sqlx::SqlitePool, user_id: &str) -> Result<(),
 /// matching Nextcloud's purge-on-access semantics.
 const PURGE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(3600);
 
-static LAST_PURGE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, std::time::SystemTime>>> =
-    std::sync::OnceLock::new();
+static LAST_PURGE: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashMap<String, std::time::SystemTime>>,
+> = std::sync::OnceLock::new();
 
-fn last_purge_cache() -> &'static std::sync::Mutex<std::collections::HashMap<String, std::time::SystemTime>> {
+fn last_purge_cache()
+-> &'static std::sync::Mutex<std::collections::HashMap<String, std::time::SystemTime>> {
     LAST_PURGE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
 }
 
@@ -216,11 +222,7 @@ pub async fn move_to_trash(
 }
 
 /// Permanently delete one trashbin entry, freeing its quota.
-pub async fn purge_entry(
-    pool: &sqlx::SqlitePool,
-    user_id: &str,
-    id: i64,
-) -> Result<(), AppError> {
+pub async fn purge_entry(pool: &sqlx::SqlitePool, user_id: &str, id: i64) -> Result<(), AppError> {
     let row: Option<(i64, String)> = sqlx::query_as(
         "SELECT size_bytes, storage_path FROM trashbin WHERE id = ? AND user_id = ?",
     )
@@ -228,7 +230,8 @@ pub async fn purge_entry(
     .bind(user_id)
     .fetch_optional(pool)
     .await?;
-    let (size, storage_path) = row.ok_or_else(|| AppError::NotFound("trashbin entry not found".into()))?;
+    let (size, storage_path) =
+        row.ok_or_else(|| AppError::NotFound("trashbin entry not found".into()))?;
     let path = PathBuf::from(&storage_path);
     match std::fs::metadata(&path) {
         Ok(m) if m.is_dir() => std::fs::remove_dir_all(&path)?,

@@ -111,12 +111,8 @@ pub async fn login_v2_browser(
     // Identity: reverse-proxy headers (Caddy + Authelia) or a local-login
     // session cookie. Without either, bounce to the login page and come back
     // here after sign-in.
-    let user = match crate::auth::extractor::authenticate_ui(
-        req.headers(),
-        pool.get_ref(),
-        &config,
-    )
-    .await
+    let user = match crate::auth::extractor::authenticate_ui(req.headers(), pool.get_ref(), &config)
+        .await
     {
         Ok(Some(user)) => user,
         Ok(None) => {
@@ -124,10 +120,7 @@ pub async fn login_v2_browser(
             return Ok(HttpResponse::Found()
                 .insert_header((
                     "Location",
-                    format!(
-                        "/login?redirect={}",
-                        crate::web::url_encode_component(&uri)
-                    ),
+                    format!("/login?redirect={}", crate::web::url_encode_component(&uri)),
                 ))
                 .finish());
         }
@@ -198,11 +191,7 @@ pub async fn login_v2_poll(
     // Accept JSON (`{"token": "..."}`) or form-encoded (`token=...`).
     let token: Option<String> = serde_json::from_str::<serde_json::Value>(&body_str)
         .ok()
-        .and_then(|v| {
-            v.get("token")
-                .and_then(|t| t.as_str())
-                .map(str::to_string)
-        })
+        .and_then(|v| v.get("token").and_then(|t| t.as_str()).map(str::to_string))
         .or_else(|| {
             serde_urlencoded::from_str::<PollForm>(&body_str)
                 .ok()

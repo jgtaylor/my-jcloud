@@ -16,8 +16,9 @@ fn wants_json(req: &HttpRequest) -> bool {
         .unwrap_or_default()
         .split('&')
         .any(|pair| {
-            pair.split_once('=')
-                .is_some_and(|(k, v)| k.eq_ignore_ascii_case("format") && v.eq_ignore_ascii_case("json"))
+            pair.split_once('=').is_some_and(|(k, v)| {
+                k.eq_ignore_ascii_case("format") && v.eq_ignore_ascii_case("json")
+            })
         })
 }
 
@@ -110,12 +111,7 @@ fn ocs_response(
 /// Final OCS response construction: optional ETag/304 handling. Real
 /// Nextcloud sends no `OCS-ApiRequest` response header (clients signal the
 /// requirement on the request side only), so none is emitted here.
-fn ocs_reply(
-    req: &HttpRequest,
-    content_type: &str,
-    body: String,
-    with_etag: bool,
-) -> HttpResponse {
+fn ocs_reply(req: &HttpRequest, content_type: &str, body: String, with_etag: bool) -> HttpResponse {
     let etag = format!("\"{}\"", hex::encode(&Sha256::digest(body.as_bytes())[..8]));
 
     if with_etag {
@@ -123,12 +119,13 @@ fn ocs_reply(
             .headers()
             .get("If-None-Match")
             .and_then(|v| v.to_str().ok())
-            && etag_list_matches(inm, &etag) {
-                return HttpResponse::NotModified()
-                    .content_type(content_type)
-                    .insert_header(("ETag", etag))
-                    .finish();
-            }
+            && etag_list_matches(inm, &etag)
+        {
+            return HttpResponse::NotModified()
+                .content_type(content_type)
+                .insert_header(("ETag", etag))
+                .finish();
+        }
         return HttpResponse::Ok()
             .content_type(content_type)
             .insert_header(("ETag", etag))

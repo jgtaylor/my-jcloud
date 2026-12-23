@@ -6,7 +6,9 @@ use crate::auth::users;
 use crate::auth::{passwords, sessions};
 use crate::config::AppConfig;
 use crate::error::AppError;
-use crate::web::{quota_available_display, quota_over, quota_percent, render, size_display, ui_auth_error};
+use crate::web::{
+    quota_available_display, quota_over, quota_percent, render, size_display, ui_auth_error,
+};
 
 #[derive(Template)]
 #[template(path = "settings.html")]
@@ -141,7 +143,7 @@ async fn load_and_render_with(
             used_display: size_display(user.used_bytes),
             quota_display: size_display(user.quota_bytes),
             quota_percent: quota_percent(user.used_bytes, user.quota_bytes),
-        over_quota: quota_over(user.used_bytes, user.quota_bytes),
+            over_quota: quota_over(user.used_bytes, user.quota_bytes),
             quota_available_display: quota_available_display(user.used_bytes, user.quota_bytes),
             ssh_host,
             app_passwords: passwords,
@@ -246,30 +248,33 @@ pub async fn delete_app_password(
         return AppError::BadRequest("'id' is required".to_string()).error_response();
     }
     let result: Result<String, AppError> = async {
-        let device_name: Option<String> =
-            sqlx::query_scalar("SELECT device_name FROM app_passwords WHERE id = ? AND user_id = ?")
-                .bind(id)
-                .bind(&user.id)
-                .fetch_optional(pool.get_ref())
-                .await?;
-        let device_name =
-            device_name.ok_or_else(|| AppError::NotFound(format!("app password '{id}' not found")))?;
+        let device_name: Option<String> = sqlx::query_scalar(
+            "SELECT device_name FROM app_passwords WHERE id = ? AND user_id = ?",
+        )
+        .bind(id)
+        .bind(&user.id)
+        .fetch_optional(pool.get_ref())
+        .await?;
+        let device_name = device_name
+            .ok_or_else(|| AppError::NotFound(format!("app password '{id}' not found")))?;
         crate::auth::app_passwords::delete_app_password(pool.get_ref(), &user.id, id).await?;
         Ok(device_name)
     }
     .await;
     match result {
-        Ok(device_name) => load_and_render_with(
-            &req,
-            pool.get_ref(),
-            &config,
-            String::new(),
-            String::new(),
-            String::new(),
-            String::new(),
-            format!("app password for '{device_name}' revoked"),
-        )
-        .await,
+        Ok(device_name) => {
+            load_and_render_with(
+                &req,
+                pool.get_ref(),
+                &config,
+                String::new(),
+                String::new(),
+                String::new(),
+                String::new(),
+                format!("app password for '{device_name}' revoked"),
+            )
+            .await
+        }
         Err(err) => err.error_response(),
     }
 }
@@ -297,14 +302,15 @@ pub async fn rotate_app_password(
         return AppError::BadRequest("'id' is required".to_string()).error_response();
     }
     let result: Result<(String, String), AppError> = async {
-        let device_name: Option<String> =
-            sqlx::query_scalar("SELECT device_name FROM app_passwords WHERE id = ? AND user_id = ?")
-                .bind(id)
-                .bind(&user.id)
-                .fetch_optional(pool.get_ref())
-                .await?;
-        let device_name =
-            device_name.ok_or_else(|| AppError::NotFound(format!("app password '{id}' not found")))?;
+        let device_name: Option<String> = sqlx::query_scalar(
+            "SELECT device_name FROM app_passwords WHERE id = ? AND user_id = ?",
+        )
+        .bind(id)
+        .bind(&user.id)
+        .fetch_optional(pool.get_ref())
+        .await?;
+        let device_name = device_name
+            .ok_or_else(|| AppError::NotFound(format!("app password '{id}' not found")))?;
         let plain = crate::auth::app_passwords::rotate_app_password(
             pool.get_ref(),
             &user.id,
@@ -316,17 +322,19 @@ pub async fn rotate_app_password(
     }
     .await;
     match result {
-        Ok((device_name, plain)) => load_and_render_with(
-            &req,
-            pool.get_ref(),
-            &config,
-            plain,
-            String::new(),
-            String::new(),
-            String::new(),
-            format!("password for '{device_name}' rotated — the old token no longer works"),
-        )
-        .await,
+        Ok((device_name, plain)) => {
+            load_and_render_with(
+                &req,
+                pool.get_ref(),
+                &config,
+                plain,
+                String::new(),
+                String::new(),
+                String::new(),
+                format!("password for '{device_name}' rotated — the old token no longer works"),
+            )
+            .await
+        }
         Err(err) => err.error_response(),
     }
 }
@@ -371,41 +379,40 @@ pub async fn change_password(
         .get("Cookie")
         .and_then(|v| v.to_str().ok())
         .and_then(|v| {
-            sessions::cookie_claims(v, config.auth.session_secret.trim())
-                .map(|(_, issued)| issued)
+            sessions::cookie_claims(v, config.auth.session_secret.trim()).map(|(_, issued)| issued)
         });
 
     let result: Result<(), AppError> = async {
         // A user with no local password yet may set one without proving the
         // current password (they are already authenticated).
         if let Some(hash) = users::get_password_hash(pool.get_ref(), &user.id).await?
-            && !passwords::verify_password(form.current.trim(), &hash) {
-                return Err(AppError::Forbidden("current password is incorrect".to_string()));
-            }
+            && !passwords::verify_password(form.current.trim(), &hash)
+        {
+            return Err(AppError::Forbidden(
+                "current password is incorrect".to_string(),
+            ));
+        }
         let hash = passwords::hash_password(password)?;
         users::set_password(pool.get_ref(), &user.id, &hash).await?;
         users::audit_password_set(pool.get_ref(), &user.username, &user.username).await?;
         let revoke_epoch = keep_from.unwrap_or_else(|| chrono::Utc::now().timestamp());
-        sessions::revoke_sessions_before(
-            pool.get_ref(),
-            &user.id,
-            (revoke_epoch - 1).max(0),
-        )
-        .await
+        sessions::revoke_sessions_before(pool.get_ref(), &user.id, (revoke_epoch - 1).max(0)).await
     }
     .await;
 
     match result {
-        Ok(()) => load_and_render(
-            &req,
-            pool.get_ref(),
-            &config,
-            String::new(),
-            "Local password updated.".to_string(),
-            String::new(),
-            String::new(),
-        )
-        .await,
+        Ok(()) => {
+            load_and_render(
+                &req,
+                pool.get_ref(),
+                &config,
+                String::new(),
+                "Local password updated.".to_string(),
+                String::new(),
+                String::new(),
+            )
+            .await
+        }
         Err(err) => err.error_response(),
     }
 }
@@ -439,12 +446,13 @@ pub async fn save_profile(
     if email.is_empty() {
         return AppError::BadRequest("email is required".to_string()).error_response();
     }
-    let email_taken: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users WHERE email = ? AND id != ?")
-        .bind(&email)
-        .bind(&user.id)
-        .fetch_one(pool.get_ref())
-        .await
-        .unwrap_or(1);
+    let email_taken: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM users WHERE email = ? AND id != ?")
+            .bind(&email)
+            .bind(&user.id)
+            .fetch_one(pool.get_ref())
+            .await
+            .unwrap_or(1);
     if email_taken > 0 {
         return AppError::BadRequest("email is already used by another account".to_string())
             .error_response();
@@ -465,13 +473,15 @@ pub async fn save_profile(
             );
         }
         if !changes.is_empty() {
-            sqlx::query("UPDATE users SET display_name = ?, email = ?, updated_at = ? WHERE id = ?")
-                .bind(&display_name)
-                .bind(&email)
-                .bind(crate::auth::users::now_utc())
-                .bind(&user.id)
-                .execute(pool.get_ref())
-                .await?;
+            sqlx::query(
+                "UPDATE users SET display_name = ?, email = ?, updated_at = ? WHERE id = ?",
+            )
+            .bind(&display_name)
+            .bind(&email)
+            .bind(crate::auth::users::now_utc())
+            .bind(&user.id)
+            .execute(pool.get_ref())
+            .await?;
             users::audit_user_edit(
                 pool.get_ref(),
                 &user.username,
@@ -485,16 +495,18 @@ pub async fn save_profile(
     .await;
 
     match result {
-        Ok(()) => load_and_render(
-            &req,
-            pool.get_ref(),
-            &config,
-            String::new(),
-            String::new(),
-            "Profile updated.".to_string(),
-            String::new(),
-        )
-        .await,
+        Ok(()) => {
+            load_and_render(
+                &req,
+                pool.get_ref(),
+                &config,
+                String::new(),
+                String::new(),
+                "Profile updated.".to_string(),
+                String::new(),
+            )
+            .await
+        }
         Err(err) => err.error_response(),
     }
 }
@@ -548,16 +560,18 @@ pub async fn add_ssh_key(
     .execute(pool.get_ref())
     .await;
     match result {
-        Ok(_) => load_and_render(
-            &req,
-            pool.get_ref(),
-            &config,
-            String::new(),
-            String::new(),
-            String::new(),
-            String::new(),
-        )
-        .await,
+        Ok(_) => {
+            load_and_render(
+                &req,
+                pool.get_ref(),
+                &config,
+                String::new(),
+                String::new(),
+                String::new(),
+                String::new(),
+            )
+            .await
+        }
         Err(err) => AppError::Database(err).error_response(),
     }
 }
@@ -584,16 +598,18 @@ pub async fn delete_ssh_key(
         .execute(pool.get_ref())
         .await;
     match result {
-        Ok(_) => load_and_render(
-            &req,
-            pool.get_ref(),
-            &config,
-            String::new(),
-            String::new(),
-            String::new(),
-            String::new(),
-        )
-        .await,
+        Ok(_) => {
+            load_and_render(
+                &req,
+                pool.get_ref(),
+                &config,
+                String::new(),
+                String::new(),
+                String::new(),
+                String::new(),
+            )
+            .await
+        }
         Err(err) => AppError::Database(err).error_response(),
     }
 }
@@ -627,16 +643,18 @@ pub async fn share_delete(
         .execute(pool.get_ref())
         .await;
     match result {
-        Ok(rows) if rows.rows_affected() > 0 => load_and_render(
-            &req,
-            pool.get_ref(),
-            &config,
-            String::new(),
-            String::new(),
-            String::new(),
-            format!("share '{token}' revoked"),
-        )
-        .await,
+        Ok(rows) if rows.rows_affected() > 0 => {
+            load_and_render(
+                &req,
+                pool.get_ref(),
+                &config,
+                String::new(),
+                String::new(),
+                String::new(),
+                format!("share '{token}' revoked"),
+            )
+            .await
+        }
         Ok(_) => AppError::NotFound(format!("share '{token}' not found")).error_response(),
         Err(err) => AppError::Database(err).error_response(),
     }

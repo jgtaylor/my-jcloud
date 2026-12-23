@@ -141,16 +141,20 @@ fn share_password_from(req: &HttpRequest, body: &[u8], token: &str) -> Option<St
     if let Some(query) = req.uri().query() {
         for pair in query.split('&') {
             if let Some((key, value)) = pair.split_once('=')
-                && key.eq_ignore_ascii_case("password") && !value.is_empty() {
-                    return Some(storage::percent_decode(value));
-                }
+                && key.eq_ignore_ascii_case("password")
+                && !value.is_empty()
+            {
+                return Some(storage::percent_decode(value));
+            }
         }
     }
-    if req.method() == actix_web::http::Method::POST && !body.is_empty()
+    if req.method() == actix_web::http::Method::POST
+        && !body.is_empty()
         && let Ok(form) = serde_urlencoded::from_bytes::<SharePasswordForm>(body)
-        && !form.password.is_empty() {
-            return Some(form.password);
-        }
+        && !form.password.is_empty()
+    {
+        return Some(form.password);
+    }
     let name = unlock_cookie_name(token);
     req.headers()
         .get("Cookie")
@@ -249,12 +253,7 @@ pub async fn show(
         Err(err) => return err.error_response(),
     };
 
-    let file_name = storage::percent_decode(
-        rel_path
-            .rsplit('/')
-            .next()
-            .unwrap_or(&rel_path),
-    );
+    let file_name = storage::percent_decode(rel_path.rsplit('/').next().unwrap_or(&rel_path));
 
     if share_expired(&expires_at) {
         return render(ShareTemplate {
@@ -296,9 +295,7 @@ pub async fn show(
         let root_for_walk = root.clone();
         let listing = tokio::task::spawn_blocking(move || list_level(&root_for_walk, ""))
             .await
-            .map_err(|e| {
-                AppError::Internal(format!("share listing task join error: {e}"))
-            });
+            .map_err(|e| AppError::Internal(format!("share listing task join error: {e}")));
         let entries = match listing {
             Ok(Ok(entries)) => entries,
             Ok(Err(err)) => return err.error_response(),
@@ -348,18 +345,15 @@ fn set_unlock_cookie(
     unlocked: &Option<String>,
 ) {
     let supplied_now = req.method() == actix_web::http::Method::POST
-        || req
-            .uri()
-            .query()
-            .is_some_and(|q| q.contains("password="));
+        || req.uri().query().is_some_and(|q| q.contains("password="));
     if supplied_now
         && let Some(plain) = unlocked.clone().filter(|p| !p.is_empty())
-        && let Ok(value) = actix_web::http::header::HeaderValue::from_str(&unlock_cookie_value(
-            token, &plain,
-        )) {
-            response
-                .headers_mut()
-                .insert(actix_web::http::header::SET_COOKIE, value);
+        && let Ok(value) =
+            actix_web::http::header::HeaderValue::from_str(&unlock_cookie_value(token, &plain))
+    {
+        response
+            .headers_mut()
+            .insert(actix_web::http::header::SET_COOKIE, value);
     }
 }
 
@@ -411,18 +405,15 @@ pub async fn children(
     };
     let target_meta = match std::fs::metadata(&target) {
         Ok(meta) => meta,
-        Err(_) => {
-            return AppError::NotFound("shared item is missing".to_string()).error_response()
-        }
+        Err(_) => return AppError::NotFound("shared item is missing".to_string()).error_response(),
     };
     if !target_meta.is_dir() {
         return AppError::BadRequest("'dir' is not a directory".to_string()).error_response();
     }
 
-    let listing =
-        tokio::task::spawn_blocking(move || list_level(&target, &rel)).await.map_err(|e| {
-            AppError::Internal(format!("share children task join error: {e}"))
-        });
+    let listing = tokio::task::spawn_blocking(move || list_level(&target, &rel))
+        .await
+        .map_err(|e| AppError::Internal(format!("share children task join error: {e}")));
     let entries = match listing {
         Ok(Ok(entries)) => entries,
         Ok(Err(err)) => return err.error_response(),
@@ -475,9 +466,7 @@ pub async fn download(
     if share_expired(&expires_at) {
         return AppError::Gone("this share link has expired".to_string()).error_response();
     }
-    if password_hash.is_some()
-        && share_unlocked(&req, &body, &token, &password_hash).is_none()
-    {
+    if password_hash.is_some() && share_unlocked(&req, &body, &token, &password_hash).is_none() {
         return AppError::Forbidden("this share is password protected".to_string())
             .error_response();
     }
@@ -485,9 +474,7 @@ pub async fn download(
     let root = storage::user_root(&config, &owner).join(&rel_path);
     let root_meta = match std::fs::metadata(&root) {
         Ok(meta) => meta,
-        Err(_) => {
-            return AppError::NotFound("shared file is missing".to_string()).error_response()
-        }
+        Err(_) => return AppError::NotFound("shared file is missing".to_string()).error_response(),
     };
 
     let target: PathBuf = if root_meta.is_dir() {
@@ -505,8 +492,7 @@ pub async fn download(
         let meta = match std::fs::metadata(&target) {
             Ok(meta) => meta,
             Err(_) => {
-                return AppError::NotFound("shared file is missing".to_string())
-                    .error_response()
+                return AppError::NotFound("shared file is missing".to_string()).error_response();
             }
         };
         if meta.is_dir() {
@@ -520,12 +506,11 @@ pub async fn download(
     };
 
     // Bump the download counter (root files and children alike).
-    let _ = sqlx::query(
-        "UPDATE public_shares SET download_count = download_count + 1 WHERE token = ?",
-    )
-    .bind(&token)
-    .execute(pool.get_ref())
-    .await;
+    let _ =
+        sqlx::query("UPDATE public_shares SET download_count = download_count + 1 WHERE token = ?")
+            .bind(&token)
+            .execute(pool.get_ref())
+            .await;
 
     stream_file(&req, &target).await
 }
@@ -547,7 +532,10 @@ async fn stream_file(req: &HttpRequest, abs: &Path) -> HttpResponse {
     // re-transferred (matches the authenticated download endpoint).
     let etag = storage::etag_of(abs).await.unwrap_or_default();
     if !etag.is_empty()
-        && let Some(inm) = req.headers().get("If-None-Match").and_then(|v| v.to_str().ok())
+        && let Some(inm) = req
+            .headers()
+            .get("If-None-Match")
+            .and_then(|v| v.to_str().ok())
         && crate::webdav::handlers::etag_list_matches(inm, &etag)
     {
         let mut not_modified = HttpResponse::NotModified();
@@ -570,37 +558,35 @@ async fn stream_file(req: &HttpRequest, abs: &Path) -> HttpResponse {
 
     // Byte-range support so interrupted downloads can resume.
     if let Some(range_value) = req.headers().get("Range").and_then(|v| v.to_str().ok())
-        && let Some(plan) = storage::parse_range(range_value, total) {
-            match plan {
-                storage::RangePlan::Unsatisfiable => {
-                    response.insert_header(("Content-Range", format!("bytes */{total}")));
-                    response.insert_header(("Content-Length", 0));
-                    return response
-                        .status(actix_web::http::StatusCode::RANGE_NOT_SATISFIABLE)
-                        .finish();
+        && let Some(plan) = storage::parse_range(range_value, total)
+    {
+        match plan {
+            storage::RangePlan::Unsatisfiable => {
+                response.insert_header(("Content-Range", format!("bytes */{total}")));
+                response.insert_header(("Content-Length", 0));
+                return response
+                    .status(actix_web::http::StatusCode::RANGE_NOT_SATISFIABLE)
+                    .finish();
+            }
+            storage::RangePlan::Single { start, end } => {
+                let len = end - start + 1;
+                response.insert_header(("Content-Range", format!("bytes {start}-{end}/{total}")));
+                response.insert_header(("Content-Length", len));
+                let file = match tokio::fs::File::open(abs).await {
+                    Ok(f) => f,
+                    Err(err) => return AppError::Io(err).error_response(),
+                };
+                use tokio::io::{AsyncReadExt, AsyncSeekExt};
+                let mut file = file;
+                if file.seek(std::io::SeekFrom::Start(start)).await.is_err() {
+                    return AppError::Internal("range seek failed".into()).error_response();
                 }
-                storage::RangePlan::Single { start, end } => {
-                    let len = end - start + 1;
-                    response.insert_header((
-                        "Content-Range",
-                        format!("bytes {start}-{end}/{total}"),
-                    ));
-                    response.insert_header(("Content-Length", len));
-                    let file = match tokio::fs::File::open(abs).await {
-                        Ok(f) => f,
-                        Err(err) => return AppError::Io(err).error_response(),
-                    };
-                    use tokio::io::{AsyncReadExt, AsyncSeekExt};
-                    let mut file = file;
-                    if file.seek(std::io::SeekFrom::Start(start)).await.is_err() {
-                        return AppError::Internal("range seek failed".into()).error_response();
-                    }
-                    return response
-                        .status(actix_web::http::StatusCode::PARTIAL_CONTENT)
-                        .streaming(tokio_util::io::ReaderStream::new(file.take(len)));
-                }
+                return response
+                    .status(actix_web::http::StatusCode::PARTIAL_CONTENT)
+                    .streaming(tokio_util::io::ReaderStream::new(file.take(len)));
             }
         }
+    }
 
     let file = match tokio::fs::File::open(abs).await {
         Ok(f) => f,
@@ -632,9 +618,7 @@ pub async fn download_zip(
     if share_expired(&expires_at) {
         return AppError::Gone("this share link has expired".to_string()).error_response();
     }
-    if password_hash.is_some()
-        && share_unlocked(&req, &[], &token, &password_hash).is_none()
-    {
+    if password_hash.is_some() && share_unlocked(&req, &[], &token, &password_hash).is_none() {
         return AppError::Forbidden("this share is password protected".to_string())
             .error_response();
     }
@@ -642,21 +626,18 @@ pub async fn download_zip(
     let root = storage::user_root(&config, &owner).join(&rel_path);
     let root_meta = match std::fs::metadata(&root) {
         Ok(meta) => meta,
-        Err(_) => {
-            return AppError::NotFound("shared file is missing".to_string()).error_response()
-        }
+        Err(_) => return AppError::NotFound("shared file is missing".to_string()).error_response(),
     };
     if !root_meta.is_dir() {
         return AppError::BadRequest("this share is not a folder".to_string()).error_response();
     }
 
     // Bump the download counter (a folder zip counts as one download).
-    let _ = sqlx::query(
-        "UPDATE public_shares SET download_count = download_count + 1 WHERE token = ?",
-    )
-    .bind(&token)
-    .execute(pool.get_ref())
-    .await;
+    let _ =
+        sqlx::query("UPDATE public_shares SET download_count = download_count + 1 WHERE token = ?")
+            .bind(&token)
+            .execute(pool.get_ref())
+            .await;
 
     let dir_name = root
         .file_name()
@@ -684,7 +665,13 @@ pub async fn download_zip(
 fn zip_disposition(dir_name: &str) -> String {
     let ascii: String = dir_name
         .chars()
-        .map(|c| if c.is_ascii_graphic() && c != '"' { c } else { '_' })
+        .map(|c| {
+            if c.is_ascii_graphic() && c != '"' {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect();
     format!(
         "attachment; filename=\"{ascii}.zip\"; filename*=UTF-8''{}.zip",
@@ -974,11 +961,7 @@ fn central_entry(record: &ZipCentral) -> Vec<u8> {
 /// DOS date/time pair for a filesystem timestamp (clamped to 1980–2107, the
 /// representable range; earlier files are stored as 1980-01-01).
 fn dos_datetime(meta: &Metadata) -> (u16, u16) {
-    dos_datetime_from(
-        &meta
-            .modified()
-            .unwrap_or(std::time::UNIX_EPOCH),
-    )
+    dos_datetime_from(&meta.modified().unwrap_or(std::time::UNIX_EPOCH))
 }
 
 fn dos_datetime_from(mtime: &std::time::SystemTime) -> (u16, u16) {

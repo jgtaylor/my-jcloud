@@ -42,13 +42,19 @@ async fn http_with_headers<K: AsRef<str>, V: AsRef<str>>(
     }
     request.push_str(&format!("Content-Length: {}\r\n", body.len()));
     request.push_str("\r\n");
-    stream.write_all(request.as_bytes()).await.expect("write request");
+    stream
+        .write_all(request.as_bytes())
+        .await
+        .expect("write request");
     if !body.is_empty() {
         stream.write_all(body).await.expect("write body");
     }
 
     let mut response = Vec::new();
-    stream.read_to_end(&mut response).await.expect("read response");
+    stream
+        .read_to_end(&mut response)
+        .await
+        .expect("read response");
     let text = String::from_utf8_lossy(&response);
     let status = text
         .split("\r\n")
@@ -96,7 +102,6 @@ async fn spawn_server_with(data_dir: PathBuf, version: Option<&str>) -> TestServ
     let pool = db::init_pool(&data_dir).await.expect("init pool");
 
     let server = HttpServer::new(move || {
-        
         App::new()
             .app_data(web::Data::new(pool.clone()))
             .app_data(web::Data::new(cfg.clone()))
@@ -111,8 +116,7 @@ async fn spawn_server_with(data_dir: PathBuf, version: Option<&str>) -> TestServ
                     .route(web::route().to(webdav::handlers::files_path)),
             )
             .service(
-                web::resource("/remote.php/dav")
-                    .route(web::route().to(webdav::handlers::dav_root)),
+                web::resource("/remote.php/dav").route(web::route().to(webdav::handlers::dav_root)),
             )
             .service(
                 web::resource("/remote.php/dav/")
@@ -126,9 +130,7 @@ async fn spawn_server_with(data_dir: PathBuf, version: Option<&str>) -> TestServ
                 web::resource("/remote.php/dav/files/")
                     .route(web::route().to(webdav::handlers::dav_root)),
             )
-            .service(
-                web::resource("/").route(web::route().to(webdav::handlers::site_root)),
-            )
+            .service(web::resource("/").route(web::route().to(webdav::handlers::site_root)))
             .service(
                 web::resource("/remote.php/dav/uploads/{username}")
                     .route(web::route().to(webdav::handlers::uploads_root)),
@@ -166,8 +168,7 @@ async fn spawn_server_with(data_dir: PathBuf, version: Option<&str>) -> TestServ
                     .route(web::get().to(my_jcloud::api::ocs::ocs_user)),
             )
             .service(
-                web::resource("/{path:.*}")
-                    .route(web::route().to(webdav::handlers::path_fallback)),
+                web::resource("/{path:.*}").route(web::route().to(webdav::handlers::path_fallback)),
             )
     })
     .bind("127.0.0.1:0")
@@ -188,9 +189,15 @@ async fn seed_user(server: &TestServer, username: &str) -> (String, String, Stri
     let cfg = config::AppConfig::default();
     let mut cfg = cfg;
     cfg.server.data_dir = server.data_dir.clone();
-    let user = auth::users::create_user(&pool, &cfg, username, &format!("{username}@example.com"), "user")
-        .await
-        .expect("create user");
+    let user = auth::users::create_user(
+        &pool,
+        &cfg,
+        username,
+        &format!("{username}@example.com"),
+        "user",
+    )
+    .await
+    .expect("create user");
     let (_id, plain) = auth::app_passwords::create_app_password(
         &pool,
         &user.id,
@@ -213,7 +220,14 @@ async fn webdav_roundtrip() {
     let auth_slice: [(String, String); 1] = [(auth.0.clone(), auth.1.clone())];
 
     // MKCOL
-    let (status, _) = http(server.addr, "MKCOL", "/remote.php/dav/files/walter/Documents", &auth_slice, b"").await;
+    let (status, _) = http(
+        server.addr,
+        "MKCOL",
+        "/remote.php/dav/files/walter/Documents",
+        &auth_slice,
+        b"",
+    )
+    .await;
     assert_eq!(status, 201, "MKCOL");
 
     // PUT a file
@@ -306,7 +320,13 @@ async fn webdav_roundtrip() {
         server.addr,
         "MOVE",
         "/remote.php/dav/files/walter/Documents/notes.md",
-        &[(auth.0.as_str(), auth.1.as_str()), ("Destination", "/remote.php/dav/files/walter/Documents/notes2.md")],
+        &[
+            (auth.0.as_str(), auth.1.as_str()),
+            (
+                "Destination",
+                "/remote.php/dav/files/walter/Documents/notes2.md",
+            ),
+        ],
         b"",
     )
     .await;
@@ -338,7 +358,13 @@ async fn webdav_roundtrip() {
         server.addr,
         "COPY",
         "/remote.php/dav/files/walter/Documents/notes2.md",
-        &[(auth.0.as_str(), auth.1.as_str()), ("Destination", "/remote.php/dav/files/walter/Documents/notes3.md")],
+        &[
+            (auth.0.as_str(), auth.1.as_str()),
+            (
+                "Destination",
+                "/remote.php/dav/files/walter/Documents/notes3.md",
+            ),
+        ],
         b"",
     )
     .await;
@@ -367,14 +393,13 @@ async fn webdav_roundtrip() {
     // Share preservation across MOVE: a share row pointing at the moved
     // file must survive another MOVE, re-pointed at the item's new index
     // row (the old row cascade-deletes, so restore must re-insert it).
-    let moved_id: i64 = sqlx::query_scalar(
-        "SELECT file_id FROM files_metadata WHERE user_id = ? AND rel_path = ?",
-    )
-    .bind(&user_id)
-    .bind("Documents/notes2.md")
-    .fetch_one(&pool)
-    .await
-    .expect("moved row id");
+    let moved_id: i64 =
+        sqlx::query_scalar("SELECT file_id FROM files_metadata WHERE user_id = ? AND rel_path = ?")
+            .bind(&user_id)
+            .bind("Documents/notes2.md")
+            .fetch_one(&pool)
+            .await
+            .expect("moved row id");
     sqlx::query(
         "INSERT INTO public_shares (id, token, user_id, file_id, password_hash, \
          expires_at, download_count, created_at) \
@@ -392,7 +417,13 @@ async fn webdav_roundtrip() {
         server.addr,
         "MOVE",
         "/remote.php/dav/files/walter/Documents/notes2.md",
-        &[(auth.0.as_str(), auth.1.as_str()), ("Destination", "/remote.php/dav/files/walter/Documents/notes4.md")],
+        &[
+            (auth.0.as_str(), auth.1.as_str()),
+            (
+                "Destination",
+                "/remote.php/dav/files/walter/Documents/notes4.md",
+            ),
+        ],
         b"",
     )
     .await;
@@ -494,7 +525,10 @@ async fn chunked_upload_assembly() {
     .await;
     assert_eq!(status, 207, "staging PROPFIND (resume)");
     let xml = String::from_utf8_lossy(&body);
-    assert!(xml.contains("00001") && xml.contains("00002"), "chunks listed: {xml}");
+    assert!(
+        xml.contains("00001") && xml.contains("00002"),
+        "chunks listed: {xml}"
+    );
     assert!(
         xml.contains("/remote.php/dav/uploads/chunky/upload-1/00001"),
         "staging hrefs stay under the uploads path: {xml}"
@@ -610,7 +644,10 @@ async fn quota_enforced() {
         server.addr,
         "PUT",
         "/remote.php/dav/files/small/claim-big.txt",
-        &[(auth.0.as_str(), auth.1.as_str()), ("OC-Total-Length", "1000")],
+        &[
+            (auth.0.as_str(), auth.1.as_str()),
+            ("OC-Total-Length", "1000"),
+        ],
         b"tiny body",
     )
     .await;
@@ -700,21 +737,27 @@ async fn auth_and_ocs() {
         ("/ocs/v1.php/cloud/capabilities", 100),
         ("/ocs/v2.php/cloud/capabilities", 200),
     ] {
-        let (status, body) = http(
-            server.addr,
-            "GET",
-            path,
-            &[("OCS-APIRequest", "true")],
-            b"",
-        )
-        .await;
+        let (status, body) =
+            http(server.addr, "GET", path, &[("OCS-APIRequest", "true")], b"").await;
         assert_eq!(status, 200, "capabilities {path}");
         let xml = String::from_utf8_lossy(&body);
-        assert!(xml.contains(&format!("<statuscode>{statuscode}</statuscode>")), "statuscode {statuscode} in {path}: {xml}");
-        assert!(xml.contains("<bigfilechunking>true</bigfilechunking>"), "bigfilechunking in {path}");
+        assert!(
+            xml.contains(&format!("<statuscode>{statuscode}</statuscode>")),
+            "statuscode {statuscode} in {path}: {xml}"
+        );
+        assert!(
+            xml.contains("<bigfilechunking>true</bigfilechunking>"),
+            "bigfilechunking in {path}"
+        );
         assert!(xml.contains("remote.php/dav"), "webdav-root in {path}");
-        assert!(xml.contains("<chunking>1.0</chunking>"), "dav.chunking in {path}");
-        assert!(xml.contains("<undelete>true</undelete>"), "trashbin-backed undelete=true in {path}");
+        assert!(
+            xml.contains("<chunking>1.0</chunking>"),
+            "dav.chunking in {path}"
+        );
+        assert!(
+            xml.contains("<undelete>true</undelete>"),
+            "trashbin-backed undelete=true in {path}"
+        );
     }
 
     // User endpoint (v2): single (not double-nested) <data>, both the
@@ -723,7 +766,10 @@ async fn auth_and_ocs() {
         server.addr,
         "GET",
         "/ocs/v2.php/cloud/user",
-        &[("OCS-APIRequest", "true"), (auth.0.as_str(), auth.1.as_str())],
+        &[
+            ("OCS-APIRequest", "true"),
+            (auth.0.as_str(), auth.1.as_str()),
+        ],
         b"",
     )
     .await;
@@ -731,7 +777,11 @@ async fn auth_and_ocs() {
     let xml = String::from_utf8_lossy(&body);
     assert!(xml.contains("<id>ocsuser</id>"), "user id in {xml}");
     assert!(xml.contains("<quota>"), "quota block in {xml}");
-    assert_eq!(xml.matches("<data>").count(), 1, "single <data> element in {xml}");
+    assert_eq!(
+        xml.matches("<data>").count(),
+        1,
+        "single <data> element in {xml}"
+    );
     assert!(xml.contains("<displayname>"), "displayname key in {xml}");
     assert!(xml.contains("<display-name>"), "display-name key in {xml}");
 
@@ -740,13 +790,19 @@ async fn auth_and_ocs() {
         server.addr,
         "GET",
         "/ocs/v1.php/cloud/user",
-        &[("OCS-APIRequest", "true"), (auth.0.as_str(), auth.1.as_str())],
+        &[
+            ("OCS-APIRequest", "true"),
+            (auth.0.as_str(), auth.1.as_str()),
+        ],
         b"",
     )
     .await;
     assert_eq!(status, 200, "ocs user v1");
     let xml = String::from_utf8_lossy(&body);
-    assert!(xml.contains("<statuscode>100</statuscode>"), "v1 statuscode in {xml}");
+    assert!(
+        xml.contains("<statuscode>100</statuscode>"),
+        "v1 statuscode in {xml}"
+    );
     assert!(xml.contains("<id>ocsuser</id>"), "v1 user id in {xml}");
 
     // `?format=json` on capabilities: desktop's JsonApiJob parses this shape.
@@ -759,23 +815,37 @@ async fn auth_and_ocs() {
     )
     .await;
     assert_eq!(status, 200, "capabilities json");
-    let json: serde_json::Value = serde_json::from_str(&String::from_utf8_lossy(&body)).expect("capabilities json body");
+    let json: serde_json::Value =
+        serde_json::from_str(&String::from_utf8_lossy(&body)).expect("capabilities json body");
     assert_eq!(json["ocs"]["meta"]["statuscode"], 200);
-    assert_eq!(json["ocs"]["data"]["capabilities"]["dav"]["chunking"], "1.0");
-    assert_eq!(json["ocs"]["data"]["capabilities"]["files"]["undelete"], true);
-    assert_eq!(json["ocs"]["data"]["capabilities"]["core"]["webdav-root"], "remote.php/dav");
+    assert_eq!(
+        json["ocs"]["data"]["capabilities"]["dav"]["chunking"],
+        "1.0"
+    );
+    assert_eq!(
+        json["ocs"]["data"]["capabilities"]["files"]["undelete"],
+        true
+    );
+    assert_eq!(
+        json["ocs"]["data"]["capabilities"]["core"]["webdav-root"],
+        "remote.php/dav"
+    );
 
     // `?format=json` on v1 user: statuscode 100 inside the envelope.
     let (status, body) = http(
         server.addr,
         "GET",
         "/ocs/v1.php/cloud/user?format=json",
-        &[("OCS-APIRequest", "true"), (auth.0.as_str(), auth.1.as_str())],
+        &[
+            ("OCS-APIRequest", "true"),
+            (auth.0.as_str(), auth.1.as_str()),
+        ],
         b"",
     )
     .await;
     assert_eq!(status, 200, "ocs user json");
-    let json: serde_json::Value = serde_json::from_str(&String::from_utf8_lossy(&body)).expect("user json body");
+    let json: serde_json::Value =
+        serde_json::from_str(&String::from_utf8_lossy(&body)).expect("user json body");
     assert_eq!(json["ocs"]["meta"]["statuscode"], 100);
     assert_eq!(json["ocs"]["data"]["id"], "ocsuser");
     assert!(json["ocs"]["data"]["display-name"].is_string());
@@ -836,7 +906,10 @@ async fn ocs_hardening() {
         .find(|l| l.to_lowercase().starts_with("etag:"))
         .and_then(|l| l.split_once(':').map(|(_, v)| v.trim().to_string()))
         .expect("ETag header on capabilities");
-    assert!(etag.starts_with('"') && etag.ends_with('"'), "quoted etag: {etag}");
+    assert!(
+        etag.starts_with('"') && etag.ends_with('"'),
+        "quoted etag: {etag}"
+    );
     let _ = body;
 
     // If-None-Match with the current etag -> 304; a stale one -> 200.
@@ -854,7 +927,10 @@ async fn ocs_hardening() {
         server.addr,
         "GET",
         "/ocs/v2.php/cloud/capabilities",
-        &[("OCS-APIRequest", "true"), ("If-None-Match", "\"deadbeef\"")],
+        &[
+            ("OCS-APIRequest", "true"),
+            ("If-None-Match", "\"deadbeef\""),
+        ],
         b"",
     )
     .await;
@@ -870,7 +946,8 @@ async fn ocs_hardening() {
     )
     .await;
     assert_eq!(status, 200, "status.php");
-    let json: serde_json::Value = serde_json::from_str(&String::from_utf8_lossy(&body)).expect("status json");
+    let json: serde_json::Value =
+        serde_json::from_str(&String::from_utf8_lossy(&body)).expect("status json");
     assert_eq!(json["version"], "9.8.7.6");
     assert_eq!(json["versionstring"], "9.8.7");
 
@@ -941,7 +1018,10 @@ async fn mtime_and_root_propfind() {
     )
     .await;
     assert_eq!(status, 200, "GET");
-    assert!(headers.contains("Sep 2020"), "Last-Modified honors X-OC-Mtime: {headers}");
+    assert!(
+        headers.contains("Sep 2020"),
+        "Last-Modified honors X-OC-Mtime: {headers}"
+    );
 
     // PROPFIND on the tracked file -> 207 with non-empty oc:id and file perms.
     let (status, body) = http(
@@ -1047,8 +1127,10 @@ async fn copy_preserves_mtime() {
         server.addr,
         "COPY",
         "/remote.php/dav/files/copyman/origin.txt",
-        &[(auth.0.as_str(), auth.1.as_str()),
-          ("Destination", "/remote.php/dav/files/copyman/copy.txt")],
+        &[
+            (auth.0.as_str(), auth.1.as_str()),
+            ("Destination", "/remote.php/dav/files/copyman/copy.txt"),
+        ],
         b"",
     )
     .await;
@@ -1088,19 +1170,21 @@ async fn copy_preserves_mtime() {
         server.addr,
         "COPY",
         "/remote.php/dav/files/copyman/dirsrc",
-        &[(auth.0.as_str(), auth.1.as_str()),
-          ("Destination", "/remote.php/dav/files/copyman/dircopy")],
+        &[
+            (auth.0.as_str(), auth.1.as_str()),
+            ("Destination", "/remote.php/dav/files/copyman/dircopy"),
+        ],
         b"",
     )
     .await;
     assert_eq!(status, 201, "COPY directory");
 
-    let src_child = std::fs::metadata(
-        server.data_dir.join("users/copyman/files/dirsrc/child.txt"),
-    )
-    .expect("child on disk");
+    let src_child = std::fs::metadata(server.data_dir.join("users/copyman/files/dirsrc/child.txt"))
+        .expect("child on disk");
     let dst_child = std::fs::metadata(
-        server.data_dir.join("users/copyman/files/dircopy/child.txt"),
+        server
+            .data_dir
+            .join("users/copyman/files/dircopy/child.txt"),
     )
     .expect("copied child on disk");
     assert_eq!(
@@ -1135,10 +1219,7 @@ async fn range_requests() {
         server.addr,
         "GET",
         path,
-        &[
-            (auth.0.as_str(), auth.1.as_str()),
-            ("Range", "bytes=0-3"),
-        ],
+        &[(auth.0.as_str(), auth.1.as_str()), ("Range", "bytes=0-3")],
         b"",
     )
     .await;
@@ -1160,10 +1241,7 @@ async fn range_requests() {
         server.addr,
         "GET",
         path,
-        &[
-            (auth.0.as_str(), auth.1.as_str()),
-            ("Range", "bytes=7-"),
-        ],
+        &[(auth.0.as_str(), auth.1.as_str()), ("Range", "bytes=7-")],
         b"",
     )
     .await;
@@ -1180,10 +1258,7 @@ async fn range_requests() {
         server.addr,
         "GET",
         path,
-        &[
-            (auth.0.as_str(), auth.1.as_str()),
-            ("Range", "bytes=-2"),
-        ],
+        &[(auth.0.as_str(), auth.1.as_str()), ("Range", "bytes=-2")],
         b"",
     )
     .await;
@@ -1195,10 +1270,7 @@ async fn range_requests() {
         server.addr,
         "GET",
         path,
-        &[
-            (auth.0.as_str(), auth.1.as_str()),
-            ("Range", "bytes=20-25"),
-        ],
+        &[(auth.0.as_str(), auth.1.as_str()), ("Range", "bytes=20-25")],
         b"",
     )
     .await;
@@ -1214,10 +1286,7 @@ async fn range_requests() {
         server.addr,
         "GET",
         path,
-        &[
-            (auth.0.as_str(), auth.1.as_str()),
-            ("Range", "items=0-3"),
-        ],
+        &[(auth.0.as_str(), auth.1.as_str()), ("Range", "items=0-3")],
         b"",
     )
     .await;
@@ -1225,14 +1294,7 @@ async fn range_requests() {
     assert_eq!(body, contents, "whole entity served");
 
     // HEAD advertises Accept-Ranges.
-    let (status, headers, _) = http_with_headers(
-        server.addr,
-        "HEAD",
-        path,
-        &auth_slice,
-        b"",
-    )
-    .await;
+    let (status, headers, _) = http_with_headers(server.addr, "HEAD", path, &auth_slice, b"").await;
     assert_eq!(status, 200, "HEAD");
     assert_eq!(
         header_value(&headers, "Accept-Ranges").as_deref(),
@@ -1241,14 +1303,8 @@ async fn range_requests() {
     );
 
     // OPTIONS advertises Accept-Ranges.
-    let (status, headers, _) = http_with_headers(
-        server.addr,
-        "OPTIONS",
-        path,
-        &auth_slice,
-        b"",
-    )
-    .await;
+    let (status, headers, _) =
+        http_with_headers(server.addr, "OPTIONS", path, &auth_slice, b"").await;
     assert_eq!(status, 200, "OPTIONS");
     assert_eq!(
         header_value(&headers, "Accept-Ranges").as_deref(),
@@ -1305,7 +1361,8 @@ async fn conditional_requests() {
     let path = "/remote.php/dav/files/conduser/cond.txt";
 
     // Create the file and capture its ETag.
-    let (status, headers, _) = http_with_headers(server.addr, "PUT", path, &auth_slice, b"one").await;
+    let (status, headers, _) =
+        http_with_headers(server.addr, "PUT", path, &auth_slice, b"one").await;
     assert_eq!(status, 201, "initial PUT");
     let etag1 = header_value(&headers, "ETag").expect("ETag on PUT response");
 
@@ -1375,10 +1432,7 @@ async fn conditional_requests() {
         server.addr,
         "PUT",
         path,
-        &[
-            (auth.0.as_str(), auth.1.as_str()),
-            ("If-Match", "*"),
-        ],
+        &[(auth.0.as_str(), auth.1.as_str()), ("If-Match", "*")],
         b"v4",
     )
     .await;
@@ -1532,7 +1586,11 @@ async fn incremental_etags_and_quota_deltas() {
     )
     .await;
     assert_eq!(status, 204, "PUT overwrite");
-    assert_eq!(used_bytes(&pool, &user_id).await, 12, "quota after overwrite");
+    assert_eq!(
+        used_bytes(&pool, &user_id).await,
+        12,
+        "quota after overwrite"
+    );
 
     // Delete one file: it moves to the trashbin, so quota is unchanged
     // (Nextcloud semantics — trashbin bytes count until purged).
@@ -1545,12 +1603,17 @@ async fn incremental_etags_and_quota_deltas() {
     )
     .await;
     assert_eq!(status, 204, "DELETE f1");
-    assert_eq!(used_bytes(&pool, &user_id).await, 12, "quota unchanged (trashbin counts)");
-    let trash: i64 = sqlx::query_scalar("SELECT COALESCE(SUM(size_bytes), 0) FROM trashbin WHERE user_id = ?")
-        .bind(&user_id)
-        .fetch_one(&pool)
-        .await
-        .expect("trashbin sum");
+    assert_eq!(
+        used_bytes(&pool, &user_id).await,
+        12,
+        "quota unchanged (trashbin counts)"
+    );
+    let trash: i64 =
+        sqlx::query_scalar("SELECT COALESCE(SUM(size_bytes), 0) FROM trashbin WHERE user_id = ?")
+            .bind(&user_id)
+            .fetch_one(&pool)
+            .await
+            .expect("trashbin sum");
     assert_eq!(trash, 4, "trashed file recorded with its size");
 
     // Delete the whole subtree: also to the trashbin, quota unchanged.
@@ -1563,7 +1626,11 @@ async fn incremental_etags_and_quota_deltas() {
     )
     .await;
     assert_eq!(status, 204, "DELETE dirA");
-    assert_eq!(used_bytes(&pool, &user_id).await, 12, "quota unchanged (subtree in trashbin)");
+    assert_eq!(
+        used_bytes(&pool, &user_id).await,
+        12,
+        "quota unchanged (subtree in trashbin)"
+    );
     let gone: Option<i64> = sqlx::query_scalar(
         "SELECT file_id FROM files_metadata WHERE user_id = ? AND (rel_path = ? OR rel_path LIKE ?)",
     )
@@ -1585,7 +1652,11 @@ async fn incremental_etags_and_quota_deltas() {
     )
     .await;
     assert_eq!(status, 204, "DELETE trashbin root");
-    assert_eq!(used_bytes(&pool, &user_id).await, 1, "quota freed after trash purge");
+    assert_eq!(
+        used_bytes(&pool, &user_id).await,
+        1,
+        "quota freed after trash purge"
+    );
     let trash_left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM trashbin WHERE user_id = ?")
         .bind(&user_id)
         .fetch_one(&pool)
@@ -1650,7 +1721,11 @@ async fn trashbin_soft_delete_and_restore() {
     )
     .await;
     assert_eq!(status, 404, "gone from the files tree");
-    assert_eq!(used_bytes(&pool, &user_id).await, 7, "quota unchanged (trashbin counts)");
+    assert_eq!(
+        used_bytes(&pool, &user_id).await,
+        7,
+        "quota unchanged (trashbin counts)"
+    );
 
     // The entry is listed with its original path.
     let (status, body) = http(
@@ -1667,7 +1742,10 @@ async fn trashbin_soft_delete_and_restore() {
         xml.contains("<oc:original-path>docs/keep.txt</oc:original-path>"),
         "original path advertised: {xml}"
     );
-    assert!(xml.contains("<d:displayname>keep.txt</d:displayname>"), "display name: {xml}");
+    assert!(
+        xml.contains("<d:displayname>keep.txt</d:displayname>"),
+        "display name: {xml}"
+    );
 
     let entry_id: i64 = sqlx::query_scalar("SELECT id FROM trashbin WHERE user_id = ?")
         .bind(&user_id)
@@ -1758,7 +1836,11 @@ async fn trashbin_soft_delete_and_restore() {
     .await;
     assert_eq!(status, 204, "empty trashbin");
     // keep.txt (7) remains; blocker (7) was purged; docs dir row (0).
-    assert_eq!(used_bytes(&pool, &user_id).await, 7, "quota after trash purge");
+    assert_eq!(
+        used_bytes(&pool, &user_id).await,
+        7,
+        "quota after trash purge"
+    );
 
     // Permanent delete of a trashed entry frees its quota immediately.
     let (status, _) = http(
@@ -1770,11 +1852,12 @@ async fn trashbin_soft_delete_and_restore() {
     )
     .await;
     assert_eq!(status, 204, "DELETE keep.txt");
-    let entry_id2: i64 = sqlx::query_scalar("SELECT id FROM trashbin WHERE user_id = ? ORDER BY id DESC")
-        .bind(&user_id)
-        .fetch_one(&pool)
-        .await
-        .expect("new trashbin row");
+    let entry_id2: i64 =
+        sqlx::query_scalar("SELECT id FROM trashbin WHERE user_id = ? ORDER BY id DESC")
+            .bind(&user_id)
+            .fetch_one(&pool)
+            .await
+            .expect("new trashbin row");
     let (status, _) = http(
         server.addr,
         "DELETE",
@@ -1814,12 +1897,17 @@ async fn trashbin_soft_delete_and_restore() {
     )
     .await;
     assert_eq!(status, 204, "DELETE directory");
-    assert_eq!(used_bytes(&pool, &user_id).await, 4, "directory bytes still counted");
-    let dir_rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM trashbin WHERE user_id = ? AND is_dir = 1")
-        .bind(&user_id)
-        .fetch_one(&pool)
-        .await
-        .expect("dir trash rows");
+    assert_eq!(
+        used_bytes(&pool, &user_id).await,
+        4,
+        "directory bytes still counted"
+    );
+    let dir_rows: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM trashbin WHERE user_id = ? AND is_dir = 1")
+            .bind(&user_id)
+            .fetch_one(&pool)
+            .await
+            .expect("dir trash rows");
     assert!(dir_rows >= 1, "directory trashed as a unit");
 
     // Retention purge (lazy): an expired entry is dropped on the next
@@ -1842,18 +1930,20 @@ async fn trashbin_soft_delete_and_restore() {
     )
     .await;
     assert_eq!(status, 204, "DELETE expired.txt to trashbin");
-    assert_eq!(used_bytes(&pool, &user_id).await, 6, "trashed file still counted");
+    assert_eq!(
+        used_bytes(&pool, &user_id).await,
+        6,
+        "trashed file still counted"
+    );
 
     // Backdate its retention deadline (the docs entry stays unexpired).
-    sqlx::query(
-        "UPDATE trashbin SET expires_at = ? WHERE user_id = ? AND original_path = ?",
-    )
-    .bind("2020-01-01T00:00:00Z")
-    .bind(&user_id)
-    .bind("expired.txt")
-    .execute(&pool)
-    .await
-    .expect("backdate expiry");
+    sqlx::query("UPDATE trashbin SET expires_at = ? WHERE user_id = ? AND original_path = ?")
+        .bind("2020-01-01T00:00:00Z")
+        .bind(&user_id)
+        .bind("expired.txt")
+        .execute(&pool)
+        .await
+        .expect("backdate expiry");
 
     // Any trashbin access triggers the lazy purge.
     let (status, _) = http(
@@ -1865,23 +1955,25 @@ async fn trashbin_soft_delete_and_restore() {
     )
     .await;
     assert_eq!(status, 207, "PROPFIND triggers purge");
-    let expired_left: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM trashbin WHERE user_id = ? AND original_path = ?",
-    )
-    .bind(&user_id)
-    .bind("expired.txt")
-    .fetch_one(&pool)
-    .await
-    .expect("expired row gone");
+    let expired_left: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM trashbin WHERE user_id = ? AND original_path = ?")
+            .bind(&user_id)
+            .bind("expired.txt")
+            .fetch_one(&pool)
+            .await
+            .expect("expired row gone");
     assert_eq!(expired_left, 0, "expired entry purged");
-    assert_eq!(used_bytes(&pool, &user_id).await, 4, "purged bytes freed from quota");
-    let doc_left: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM trashbin WHERE user_id = ? AND is_dir = 1",
-    )
-    .bind(&user_id)
-    .fetch_one(&pool)
-    .await
-    .expect("docs row kept");
+    assert_eq!(
+        used_bytes(&pool, &user_id).await,
+        4,
+        "purged bytes freed from quota"
+    );
+    let doc_left: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM trashbin WHERE user_id = ? AND is_dir = 1")
+            .bind(&user_id)
+            .fetch_one(&pool)
+            .await
+            .expect("docs row kept");
     assert!(doc_left >= 1, "unexpired entries survive the purge");
 
     server._handle.abort();
@@ -1990,14 +2082,8 @@ async fn dav_root_discovery() {
         "/remote.php/dav/files",
         "/remote.php/dav/files/",
     ] {
-        let (status, headers, _) = http_with_headers(
-            server.addr,
-            "PROPFIND",
-            path,
-            &[("Depth", "0")],
-            b"",
-        )
-        .await;
+        let (status, headers, _) =
+            http_with_headers(server.addr, "PROPFIND", path, &[("Depth", "0")], b"").await;
         assert_eq!(status, 401, "anon PROPFIND {path} -> 401");
         assert!(
             headers
@@ -2033,7 +2119,8 @@ async fn dav_root_discovery() {
     }
 
     // GET `/` keeps redirecting to the web UI (unchanged behaviour).
-    let (status, headers, _) = http_with_headers(server.addr, "GET", "/", &[] as &[(&str, &str)], b"").await;
+    let (status, headers, _) =
+        http_with_headers(server.addr, "GET", "/", &[] as &[(&str, &str)], b"").await;
     assert_eq!(status, 307, "GET / redirects");
     assert!(
         headers.to_lowercase().contains("location: /files"),
@@ -2063,14 +2150,7 @@ async fn dav_root_discovery() {
     )
     .await;
     assert_eq!(status, 201, "PUT via root mount");
-    let (status, _) = http(
-        server.addr,
-        "GET",
-        "/davdir/file.txt",
-        &auth_slice,
-        b"",
-    )
-    .await;
+    let (status, _) = http(server.addr, "GET", "/davdir/file.txt", &auth_slice, b"").await;
     assert_eq!(status, 200, "GET via root mount");
 
     // The root-mounted entries show up in the tree listing (one level per
@@ -2113,17 +2193,13 @@ async fn dav_root_discovery() {
     let (status, body) = http(server.addr, "PROPFIND", "/", &depth2, b"").await;
     assert_eq!(status, 207, "other user PROPFIND /");
     let xml = String::from_utf8_lossy(&body);
-    assert!(!xml.contains("davdir"), "other user sees their own tree: {xml}");
+    assert!(
+        !xml.contains("davdir"),
+        "other user sees their own tree: {xml}"
+    );
 
     // DELETE via the catch-all cleans up.
-    let (status, _) = http(
-        server.addr,
-        "DELETE",
-        "/davdir/file.txt",
-        &auth_slice,
-        b"",
-    )
-    .await;
+    let (status, _) = http(server.addr, "DELETE", "/davdir/file.txt", &auth_slice, b"").await;
     assert_eq!(status, 204, "DELETE file via root mount");
     let (status, _) = http(server.addr, "DELETE", "/davdir", &auth_slice, b"").await;
     assert_eq!(status, 204, "DELETE dir via root mount");
@@ -2133,8 +2209,14 @@ async fn dav_root_discovery() {
     // -> 404 (no such file). Non-storage methods (POST/…) on unknown paths
     // keep the plain empty 404 the default router gives, so the web UI's
     // unknown-URL behaviour is unchanged.
-    let (status, headers, _) =
-        http_with_headers(server.addr, "GET", "/no-such-page", &[] as &[(&str, &str)], b"").await;
+    let (status, headers, _) = http_with_headers(
+        server.addr,
+        "GET",
+        "/no-such-page",
+        &[] as &[(&str, &str)],
+        b"",
+    )
+    .await;
     assert_eq!(status, 401, "anon unknown GET -> 401");
     assert!(
         headers.to_lowercase().contains("www-authenticate"),
@@ -2142,8 +2224,14 @@ async fn dav_root_discovery() {
     );
     let (status, _) = http(server.addr, "GET", "/no-such-page", &auth_slice, b"").await;
     assert_eq!(status, 404, "authed unknown GET -> 404");
-    let (status, _, body) =
-        http_with_headers(server.addr, "POST", "/no-such-page", &[] as &[(&str, &str)], b"x").await;
+    let (status, _, body) = http_with_headers(
+        server.addr,
+        "POST",
+        "/no-such-page",
+        &[] as &[(&str, &str)],
+        b"x",
+    )
+    .await;
     assert_eq!(status, 404, "unknown POST -> 404");
     assert!(body.is_empty(), "unknown POST keeps the empty 404 body");
 

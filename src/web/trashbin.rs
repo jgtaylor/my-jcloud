@@ -13,8 +13,8 @@ use askama::Template;
 use crate::auth::users::UserRow;
 use crate::config::AppConfig;
 use crate::error::AppError;
-use crate::web::{quota_available_display, quota_over, quota_percent, render, size_display};
 use crate::web::files::{auth_error, wants_json, web_context};
+use crate::web::{quota_available_display, quota_over, quota_percent, render, size_display};
 use crate::webdav::trashbin;
 
 #[derive(Template)]
@@ -60,7 +60,10 @@ async fn render_trashbin_fresh(
     pool: &sqlx::SqlitePool,
     config: &AppConfig,
 ) -> HttpResponse {
-    let fresh = crate::auth::users::get_user_by_id(pool, &user.id).await.ok().flatten();
+    let fresh = crate::auth::users::get_user_by_id(pool, &user.id)
+        .await
+        .ok()
+        .flatten();
     render_trashbin(fresh.as_ref().unwrap_or(user), config)
 }
 
@@ -119,15 +122,7 @@ pub async fn trash(
             if wants_json(&req) {
                 let result: Result<Vec<serde_json::Value>, AppError> = async {
                     trashbin::purge_expired(pool.get_ref(), &user.id).await?;
-                    let rows: Vec<(
-                        i64,
-                        String,
-                        String,
-                        i8,
-                        i64,
-                        String,
-                        String,
-                    )> = sqlx::query_as(
+                    let rows: Vec<(i64, String, String, i8, i64, String, String)> = sqlx::query_as(
                         "SELECT id, original_path, storage_path, is_dir, size_bytes, \
                          deleted_at, expires_at FROM trashbin WHERE user_id = ? \
                          ORDER BY original_path",
@@ -138,9 +133,7 @@ pub async fn trash(
                     Ok(rows
                         .into_iter()
                         .map(|(id, op, sp, is_dir, size, del, exp)| {
-                            let entry = TrashEntry::from_row(
-                                id, op, sp, is_dir, size, del, exp,
-                            );
+                            let entry = TrashEntry::from_row(id, op, sp, is_dir, size, del, exp);
                             serde_json::json!({
                                 "id": entry.id,
                                 "name": entry.name,
@@ -186,8 +179,7 @@ pub async fn restore(
 ) -> HttpResponse {
     match web_context(&req, pool.get_ref(), &config).await {
         Ok((user, _root)) => {
-            let result =
-                trashbin::restore(pool.get_ref(), &user, &config, form.id).await;
+            let result = trashbin::restore(pool.get_ref(), &user, &config, form.id).await;
             match result {
                 Ok(()) => {
                     if wants_json(&req) {
@@ -215,8 +207,7 @@ pub async fn purge(
 ) -> HttpResponse {
     match web_context(&req, pool.get_ref(), &config).await {
         Ok((user, _root)) => {
-            let result =
-                trashbin::purge_entry(pool.get_ref(), &user.id, form.id).await;
+            let result = trashbin::purge_entry(pool.get_ref(), &user.id, form.id).await;
             match result {
                 Ok(()) => {
                     if wants_json(&req) {
@@ -258,4 +249,3 @@ pub async fn empty(
         Err(err) => auth_error(err, &req),
     }
 }
-

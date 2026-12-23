@@ -5,8 +5,8 @@ pub mod settings;
 pub mod share;
 pub mod trashbin;
 
-use actix_web::{HttpResponse, ResponseError};
 use actix_web::HttpRequest;
+use actix_web::{HttpResponse, ResponseError};
 use askama::Template;
 
 use crate::auth::users::UserRow;
@@ -104,7 +104,10 @@ pub fn url_encode_component(value: &str) -> String {
 pub fn login_redirect(req: &HttpRequest) -> HttpResponse {
     let uri = req.uri().to_string();
     HttpResponse::Found()
-        .insert_header(("Location", format!("/login?redirect={}", url_encode_component(&uri))))
+        .insert_header((
+            "Location",
+            format!("/login?redirect={}", url_encode_component(&uri)),
+        ))
         .finish()
 }
 
@@ -193,31 +196,44 @@ pub async fn load_share_rows(
     pool: &sqlx::SqlitePool,
     user_id: Option<&str>,
 ) -> Result<Vec<ShareListRow>, sqlx::Error> {
-    type Row = (String, String, String, bool, bool, Option<String>, i64, String);
+    type Row = (
+        String,
+        String,
+        String,
+        bool,
+        bool,
+        Option<String>,
+        i64,
+        String,
+    );
     let rows: Vec<Row> = match user_id {
-        Some(id) => sqlx::query_as::<_, Row>(
-            "SELECT ps.token, u.username, fm.rel_path, fm.is_dir, \
+        Some(id) => {
+            sqlx::query_as::<_, Row>(
+                "SELECT ps.token, u.username, fm.rel_path, fm.is_dir, \
              (ps.password_hash IS NOT NULL) AS password_set, \
              ps.expires_at, ps.download_count, ps.created_at \
              FROM public_shares ps \
              JOIN users u ON u.id = ps.user_id \
              JOIN files_metadata fm ON fm.file_id = ps.file_id \
              WHERE ps.user_id = ? ORDER BY ps.created_at DESC",
-        )
-        .bind(id)
-        .fetch_all(pool)
-        .await?,
-        None => sqlx::query_as::<_, Row>(
-            "SELECT ps.token, u.username, fm.rel_path, fm.is_dir, \
+            )
+            .bind(id)
+            .fetch_all(pool)
+            .await?
+        }
+        None => {
+            sqlx::query_as::<_, Row>(
+                "SELECT ps.token, u.username, fm.rel_path, fm.is_dir, \
              (ps.password_hash IS NOT NULL) AS password_set, \
              ps.expires_at, ps.download_count, ps.created_at \
              FROM public_shares ps \
              JOIN users u ON u.id = ps.user_id \
              JOIN files_metadata fm ON fm.file_id = ps.file_id \
              ORDER BY ps.created_at DESC",
-        )
-        .fetch_all(pool)
-        .await?,
+            )
+            .fetch_all(pool)
+            .await?
+        }
     };
     Ok(rows
         .into_iter()

@@ -25,7 +25,7 @@ fn generate_client_key(key_path: &std::path::Path) -> String {
         String::from_utf8_lossy(&out.stderr)
     );
     let pub_path = PathBuf::from(format!("{}.pub", key_path.display()));
-    
+
     std::fs::read_to_string(&pub_path)
         .expect("read generated public key")
         .trim()
@@ -33,8 +33,7 @@ fn generate_client_key(key_path: &std::path::Path) -> String {
 }
 
 fn canonical_fingerprint(public_key: &str) -> String {
-    my_jcloud::ssh_rsync::canonical_fingerprint(public_key)
-        .expect("parse public key")
+    my_jcloud::ssh_rsync::canonical_fingerprint(public_key).expect("parse public key")
 }
 
 struct TestSsh {
@@ -53,15 +52,10 @@ async fn spawn_ssh(name: &str, legacy_fingerprint: bool) -> TestSsh {
     config.ssh_rsync.host_key_path = data_dir.join("ssh_host_ed25519_key");
     let pool = my_jcloud::db::init_pool(&data_dir).await.expect("pool");
 
-    let user = my_jcloud::auth::users::create_user(
-        &pool,
-        &config,
-        "alice",
-        "alice@example.com",
-        "user",
-    )
-    .await
-    .expect("create user");
+    let user =
+        my_jcloud::auth::users::create_user(&pool, &config, "alice", "alice@example.com", "user")
+            .await
+            .expect("create user");
 
     let key_path = data_dir.join("client_key");
     let public = generate_client_key(&key_path);
@@ -156,11 +150,7 @@ async fn ssh_rsync_push_pull_and_reindex() {
     std::fs::write(src.join("sub/deep.txt"), b"deep").expect("write deep");
 
     // Push the tree into the user's files root.
-    let out = ssh_rsync(
-        vec!["payload".to_string(), format!("{host}:")],
-        &test,
-    )
-    .await;
+    let out = ssh_rsync(vec!["payload".to_string(), format!("{host}:")], &test).await;
     assert!(
         out.status.success(),
         "rsync push failed: {}",
@@ -168,11 +158,16 @@ async fn ssh_rsync_push_pull_and_reindex() {
     );
 
     let root = test.data_dir.join("users/alice/files");
-    assert!(root.join("payload/hello.txt").is_file(), "pushed file on disk");
+    assert!(
+        root.join("payload/hello.txt").is_file(),
+        "pushed file on disk"
+    );
     assert!(root.join("payload/sub/deep.txt").is_file(), "nested pushed");
 
     // The disconnect re-index must land in SQLite. Poll up to 5 seconds.
-    let pool = my_jcloud::db::init_pool(&test.data_dir).await.expect("pool");
+    let pool = my_jcloud::db::init_pool(&test.data_dir)
+        .await
+        .expect("pool");
     let mut rows = Vec::new();
     for _ in 0..50 {
         rows = sqlx::query_as::<_, (String, i64)>(
@@ -224,7 +219,10 @@ async fn ssh_rsync_legacy_fingerprint_self_heals() {
     std::fs::write(work.join("legacy.txt"), b"old fingerprint").expect("write src");
 
     let out = ssh_rsync(
-        vec!["legacy.txt".to_string(), format!("alice@{}:", test.addr.ip())],
+        vec![
+            "legacy.txt".to_string(),
+            format!("alice@{}:", test.addr.ip()),
+        ],
         &test,
     )
     .await;
@@ -239,13 +237,17 @@ async fn ssh_rsync_legacy_fingerprint_self_heals() {
     );
 
     // The stored fingerprint must have been repaired to the canonical value.
-    let pool = my_jcloud::db::init_pool(&test.data_dir).await.expect("pool");
-    let stored: String =
-        sqlx::query_scalar("SELECT fingerprint FROM ssh_keys LIMIT 1")
-            .fetch_one(&pool)
-            .await
-            .expect("fingerprint");
-    assert!(stored.starts_with("SHA256:"), "fingerprint healed: {stored}");
+    let pool = my_jcloud::db::init_pool(&test.data_dir)
+        .await
+        .expect("pool");
+    let stored: String = sqlx::query_scalar("SELECT fingerprint FROM ssh_keys LIMIT 1")
+        .fetch_one(&pool)
+        .await
+        .expect("fingerprint");
+    assert!(
+        stored.starts_with("SHA256:"),
+        "fingerprint healed: {stored}"
+    );
     assert!(!stored.contains("legacyplaceholder"), "healed: {stored}");
 
     std::fs::remove_dir_all(&test.data_dir).ok();

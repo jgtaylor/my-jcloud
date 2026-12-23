@@ -27,7 +27,12 @@ struct LoginTemplate {
     username: String,
 }
 
-fn render_login(error: String, redirect: String, bootstrap: bool, username: String) -> HttpResponse {
+fn render_login(
+    error: String,
+    redirect: String,
+    bootstrap: bool,
+    username: String,
+) -> HttpResponse {
     HttpResponse::Ok().body(
         LoginTemplate {
             error,
@@ -70,7 +75,11 @@ pub async fn show(
         Ok(Some(_)) => HttpResponse::Found()
             .insert_header((
                 "Location",
-                if redirect.is_empty() { "/files".to_string() } else { redirect },
+                if redirect.is_empty() {
+                    "/files".to_string()
+                } else {
+                    redirect
+                },
             ))
             .finish(),
         Ok(None) => {
@@ -161,18 +170,14 @@ pub async fn submit(
                 match users::get_password_hash(pool, &user.id).await? {
                     Some(hash) => {
                         if !passwords::verify_password(password, &hash) {
-                            return Err(AppError::Unauthorized(
-                                "invalid credentials".to_string(),
-                            ));
+                            return Err(AppError::Unauthorized("invalid credentials".to_string()));
                         }
                         Ok(user)
                     }
                     None => {
                         // Bootstrap: claim the first local password.
                         if users::any_password_configured(pool).await? {
-                            return Err(AppError::Unauthorized(
-                                "invalid credentials".to_string(),
-                            ));
+                            return Err(AppError::Unauthorized("invalid credentials".to_string()));
                         }
                         let hash = passwords::hash_password(password)?;
                         users::set_password(pool, &user.id, &hash).await?;
@@ -256,10 +261,7 @@ pub async fn logout(
 
 /// The user id carried by the request's session cookie, if valid.
 fn current_session_user(req: &HttpRequest, config: &AppConfig) -> Option<String> {
-    let cookie_value = req
-        .headers()
-        .get("Cookie")
-        .and_then(|v| v.to_str().ok())?;
+    let cookie_value = req.headers().get("Cookie").and_then(|v| v.to_str().ok())?;
     let secret = config.auth.session_secret.trim();
     if secret.is_empty() {
         return None;
