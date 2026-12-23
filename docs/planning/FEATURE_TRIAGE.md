@@ -337,6 +337,16 @@ degrades a core feature; the rest fix documented-but-unwired behavior.
    current server master; 424 FailedDependency (historical ownCloud
    semantics; no client branch found); live captures were against
    NC 35.0.4.3 — master-source claims may differ per deployment.
+4. **V4 — Re-verify desktop-client sync after the Caddy + Authelia
+   cutover.** V1 (2026-12-23) was verified behind an **Apache2 reverse
+   proxy**; the Caddy + Authelia path is configured in-repo
+   (`deploy/Caddyfile`, `deploy/authelia*`) but not yet deployed, and the
+   official client has never exercised it (header trust via `Remote-*`
+   stripping + `forward_auth`, proxy_mode interaction). Once Caddy +
+   Authelia are live, run one short whole-client sync session and record
+   it as an IRL session; until then the login page's "Behind Caddy +
+   Authelia" copy describes the target state, not the running stack
+   (decision 2026-12-23: template stays as-is — working as designed).
 
 ## Source references
 

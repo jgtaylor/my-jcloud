@@ -92,6 +92,10 @@ Detail and rationale: `docs/history/PROJECT_STATUS.md` §§3–4.
   re-index/purge/quota controls, app-password revoke UI, in-UI file move.
 - **Audit follow-ups (2026-12-23):** triage #8–#14 (security, #8 is High),
   §6 E8–E16 + §7 LDP1–LDP5 (quality) in the planning files.
+- **V4 — re-verify desktop-client sync after the Caddy + Authelia
+  cutover** (V1 rode an Apache2 proxy; the official client has not yet
+  exercised the Caddy `Remote-*`/`forward_auth` path — see
+  `planning/FEATURE_TRIAGE.md` verification item 4).
 - **Performance:** Tier 3/4 candidates in
   `planning/OPTIMIZATION_CANDIDATES.md` (deferred).
 
