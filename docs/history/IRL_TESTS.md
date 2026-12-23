@@ -377,3 +377,28 @@ tested against `data-test-20261219` on :8081/:2222:
   disk-driven, so UI/DAV saw it anyway); `POST /admin/reindex` healed the
   index in 26.6 s — +36,930 rows, `used_bytes` +767,358,586 byte-exact vs.
   the rsync total.
+
+## V1 verification — live desktop-client sync on production — 2026-12-23
+
+**Verdict: V1 COMPLETE (user sign-off).** The Nextcloud desktop sync client
+completed a full whole-client sync session against the production deployment
+at `https://papertigerautomatons.ch/` (Caddy + Authelia front end; the
+server page renders its "no SSO identity" fallback when accessed without
+portal auth, as designed).
+
+- **Client:** Nextcloud desktop client, account `jgtaylor`, all 16 local
+  folders selected for sync (`.ssh`, `Documents`, `Geissbergweg-25`,
+  `hardplatz9-letters`, `homeplay`, `HomoSadicus`, `Josh_setup`,
+  `nerd-fonts`, `Notebooks`, `Notes`, `Office Document Scans`, `Photos`,
+  `Talk`, `Templates`, `Tilix-Themes`, `workspace`).
+- **Evidence:** screenshot of the client settings window mid-sync —
+  "Connected to https://papertigerautomatons.ch/ as jgtaylor", progress
+  bar active, downloading at ~44 MB/s
+  (`docs/assets/irl-tests/Screenshot_20261223_195614-Nextcloud-client-sync-running.png`).
+- **Sign-off:** the user confirms the whole-client sync completed
+  successfully (2026-12-23) and marks verification item **V1** done.
+- **Context:** this supersedes the 2026-12-19/20 session (≈14k/100k files
+  before a reboot, §"Desktop-client first session"): the production
+  deployment — not the :8081 dev instance — carried a complete session.
+- **Remaining:** V2 (Android Login Flow v2 without the spurious alert) is
+  the last blocker for "MVP done".

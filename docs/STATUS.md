@@ -42,23 +42,28 @@ session, (2) Android completes Login Flow v2 without the spurious alert (M9),
 | Area | Done | Notes |
 | --- | --- | --- |
 | Roadmap phases 1–6 | ~100% | All implemented and running |
-| MVP protocol parity (M1–M11) | 100% | Source-verified; live client verification pending (V1/V2) |
+| MVP protocol parity (M1–M11) | 100% | Source-verified; live client verification: V1 done (2026-12-23 sign-off), V2 pending |
 | Web UI | ~97% | Tree view, detail pane, context menu, DnD upload, editor, trashbin, share panels; live-verified at 100k-file scale; in-UI move missing |
 | rsync-over-SSH | ~97% | Working + indexed on disconnect; D24 remainder pending |
 | Deployment (Caddy/Authelia/Podman) | ~100% | Templates + Containerfile + compose + dev-pod stack (`ca46b12`) + Debian package (`c4f8271`); no known gaps |
 | Protocol hardening (D1–D15) | ~53% | D1–D3, D5–D8, D15 done; 7 low-impact items remain |
 | Product features (D16–D25) | ~7% | Trashbin + upload staging landed; rest is optional |
-| Verification plan | 0/3 | V1 unblocked (connection-check fixes); awaiting successful sync retry |
+| Verification plan | 1/3 | V1 done — full desktop-client sync on production (2026-12-23, user sign-off); V2 next |
 
 Detail and rationale: `docs/history/PROJECT_STATUS.md` §§3–4.
 
 ## Open items (blocking MVP first)
 
-- [ ] **V1** — live desktop-client sync session against :8081 (first attempt
-  transferred ~14k/100k files before a reboot; resumes etag-based).
-- [ ] **V2** — Android Login Flow v2 without the spurious alert.
-- [ ] After V1/V2: `git push origin main` (7 commits staged locally:
-  `ca46b12`…`75a354f`).
+- [x] **V1** — live desktop-client sync session. Complete against the
+  production deployment `https://papertigerautomatons.ch/` on 2026-12-23
+  (whole-client sync, all 16 folders, user sign-off). Evidence:
+  `docs/history/IRL_TESTS.md` §"V1 verification" + screenshot
+  `docs/assets/irl-tests/Screenshot_20261223_195614-Nextcloud-client-sync-running.png`.
+  (Supersedes the 2026-12-19/20 :8081 session that rebooted at ~14k files.)
+- [ ] **V2** — Android Login Flow v2 without the spurious alert. Last
+  remaining blocker for "MVP done".
+- [ ] After V2: `git push origin main` (8 commits staged locally:
+  `ca46b12`…`52d0f92` + this record).
 - [x] **Security review fixes** — 7 critical/high from the frozen SEC-ARCH
   review (`docs/reviews/Muse-Glimmer-SEC-ARCH-REVIEW.md`) all fixed and
   regression-tested; committed `c255f5a` (fixes) + `2bc8228` (triage/docs).
@@ -114,14 +119,17 @@ Detail and rationale: `docs/history/PROJECT_STATUS.md` §§3–4.
 
 Functionally complete as an MVP: every roadmap phase and M-item implemented
 and tested, backed by a live 100k-file stress test and first-authenticated
-WebDAV verification. What stands between it and "MVP done" is the live
-desktop-client sync (V1) and the Android check (V2). Roughly 75–80% of the
-remaining surface is optional polish (D9–D15) or optional product features
-(D16–D25); none of it blocks official-client sync. The frozen security
-review's 7 critical/high findings are **all fixed** (committed `c255f5a` —
-see `docs/planning/SECURITY_TRIAGE.md`). The 2026-12-23 audit suite added
-one High (editor 32 KiB cap, triage #8) and a batch of quality items — no
-new correctness-critical or security-critical defects.
+WebDAV verification. **V1 is done** (2026-12-23): the Nextcloud desktop
+client completed a whole-client sync against production
+(`https://papertigerautomatons.ch/`, user sign-off — evidence in
+`docs/history/IRL_TESTS.md`). What remains before "MVP done" is the Android
+check (V2). Roughly 75–80% of the remaining surface is optional polish
+(D9–D15) or optional product features (D16–D25); none of it blocks
+official-client sync. The frozen security review's 7 critical/high findings
+are **all fixed** (committed `c255f5a` — see `docs/planning/SECURITY_TRIAGE.md`).
+The 2026-12-23 audit suite added one High (editor 32 KiB cap, triage #8)
+and a batch of quality items — no new correctness-critical or
+security-critical defects.
 
-Recommended path: triage #8 (one-line fix + test) → V1/V2 → push → D9 →
+Recommended path: V2 → push → triage #8 (one-line fix + test) → D9 →
 pick P3 features by demand.
