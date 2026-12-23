@@ -1352,3 +1352,28 @@ against production on 2026-12-23 (`docs/history/IRL_TESTS.md`), the production
 front end was corrected to an Apache2 reverse proxy (`3429582`), D26's Debian
 package deliverable was recorded (`3429582`), and V4 was added to track the
 Caddy + Authelia cutover re-verification (`b5378e6`).
+
+### 2026-12-23 (late) — Login Flow v2 client compatibility (D11 + iOS poll fix)
+
+The user reported the iPhone client failing at `/login/v2`. Root cause per
+nextcloud/server#50619: the iOS client polls `POST
+/index.php/login/v2/poll?token=*** with an **empty body**, while our poll
+handler resolved the token from the request body only and answered 400 —
+the app spun forever. Fixed in `ee92e4e` (D11 flipped in
+`docs/planning/FEATURE_TRIAGE.md`):
+
+- poll token resolved from JSON body → form body → query string (body wins
+  when present; the query fallback is the iOS fix);
+- start response hands out the official path-style approval URL
+  `/index.php/login/v2/flow/<token>`; the legacy query-style route stays
+  registered so in-flight sessions survive;
+- browser approval refactored into one shared handler behind both routes;
+- tokens 64 → 128 chars, TTL 15 → 20 min (documented official shape).
+
+Gates: **106/106** `cargo test --workspace` (new
+`login_flow_v2_ios_query_poll` reproduces the iOS request shape end to
+end: 128-char tokens, path-style URL, 404-while-pending, approval,
+query-poll 200 with app password); clippy `--all-targets -D warnings`
+clean; `cargo fmt --check` clean. The packaged service was rebuilt and
+upgraded on the same pass. Remaining for MVP "done": the V2 **device**
+check (real iPhone/Android clients against a build with `ee92e4e`).

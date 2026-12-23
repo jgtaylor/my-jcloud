@@ -227,9 +227,13 @@ degrades a core feature; the rest fix documented-but-unwired behavior.
   (`handlers.rs:274-277`); fine for the desktop client (lists per-dir with
   `Depth: 1`), needed for recursive-walking third-party tools. **UNVERIFIED**
   against specific tool versions.
-- **D11. Login Flow parity niceties** — TTL 900 s→1200 s, tokens
-  64→128 chars, path-style `/login/v2/flow/<token>` URL. All invisible to
-  current clients; do only for byte-level parity.
+- **D11. Login Flow parity niceties** — **DONE** (`ee92e4e`). TTL
+  900 s→1200 s, tokens 64→128 chars, path-style `/login/v2/flow/<token>`
+  URL — plus the iOS-shaped poll fix beyond D11's scope: the poll token is
+  now also resolved from the query string (nextcloud/server#50619), the
+  shape the iOS client actually sends, which previously answered 400 and
+  left the app spinning at `/login/v2`. The legacy query-style approval
+  route stays registered so in-flight sessions survive the change.
 - **D12. More OCS user fields** — `groups`, `language`, `timezone`,
   `additional_mail`, quota `quota` percentage key.
 - **D13. `oc:checksums`, `oc:quota-*` PROPFIND properties** — client
