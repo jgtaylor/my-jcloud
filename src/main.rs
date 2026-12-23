@@ -25,7 +25,7 @@ async fn main() -> std::io::Result<()> {
 async fn run() -> anyhow::Result<()> {
     // Configuration: optional --config <path>; falls back to
     // /config/config.toml if present; MYJCLOUD_* env vars override all.
-    let config_path = config::parse_config_arg(std::env::args().skip(1));
+    let config_path = config::parse_config_arg(std::env::args().skip(1))?;
     let config = config::AppConfig::load(config_path.as_ref())?;
     config.ensure_data_dirs()?;
 
@@ -44,7 +44,14 @@ async fn run() -> anyhow::Result<()> {
 
     // Drop thumbnail cache entries older than 30 days (the cache is otherwise
     // unbounded: every distinct path/mtime/size/width ever requested stays).
-    my_jcloud::web::files::sweep_thumb_cache(&config.server.data_dir);
+    // Spawned, not run inline (triage E15): a slow filesystem must not delay
+    // bind — the staging sweep below already uses this pattern.
+    {
+        let sweep_dir = config.server.data_dir.clone();
+        tokio::spawn(async move {
+            my_jcloud::web::files::sweep_thumb_cache(&sweep_dir);
+        });
+    }
 
     // Sweep orphaned upload staging files at startup (a server that died
     // mid-upload leaves them behind) and every 6 hours thereafter.

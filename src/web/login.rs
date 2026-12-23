@@ -155,7 +155,15 @@ pub async fn submit(
     let target = target_from(&form.redirect);
 
     if username.is_empty() || password.is_empty() {
-        let bootstrap = users::any_password_configured(pool).await.unwrap_or(false);
+        // triage E8: a DB failure degrades the hint — fail open (show it)
+        // but log, so the degrade is visible instead of silent.
+        let bootstrap = match users::any_password_configured(pool).await {
+            Ok(b) => b,
+            Err(err) => {
+                tracing::warn!(%err, "login bootstrap hint: DB check failed; failing open");
+                false
+            }
+        };
         return render_login(
             "Username and password are required.".to_string(),
             redirect,
@@ -230,7 +238,15 @@ pub async fn submit(
     match result {
         Ok(user) => issued_session_response(&user, &config, &target),
         Err(AppError::Unauthorized(_)) => {
-            let bootstrap = users::any_password_configured(pool).await.unwrap_or(false);
+            // triage E8: a DB failure degrades the hint — fail open (show it)
+            // but log, so the degrade is visible instead of silent.
+            let bootstrap = match users::any_password_configured(pool).await {
+                Ok(b) => b,
+                Err(err) => {
+                    tracing::warn!(%err, "login bootstrap hint: DB check failed; failing open");
+                    false
+                }
+            };
             render_login(
                 "Invalid username or password.".to_string(),
                 redirect,

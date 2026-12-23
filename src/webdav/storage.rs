@@ -215,7 +215,11 @@ fn etag_of_inner(path: &Path) -> futures_util::future::BoxFuture<'_, Result<Stri
                     .unwrap_or_default()
                     .to_string_lossy()
                     .to_string();
-                let child_etag = etag_of(&child).await.unwrap_or_default();
+                // triage E14: propagate instead of `unwrap_or_default` — a
+                // failed child stat used to silently change the digest. A
+                // raced delete surfaces as an error here; the next PROPFIND
+                // recomputes against the settled state.
+                let child_etag = etag_of(&child).await?;
                 children.push(format!("{name}:{child_etag}"));
             }
             Ok(format!("\"{}\"", short_hash(&children.join("|"))))

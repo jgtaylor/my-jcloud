@@ -29,11 +29,98 @@ pub struct MetaEntry {
     pub value: String,
 }
 
+/// `(extension, media kind)` — the single source of truth for what this
+/// crate recognises. `media_kind` classifies from this table; `PARSERS`
+/// below covers the formats that also carry parseable metadata, and the
+/// drift test enforces `PARSERS ⊆ RECOGNIZED_EXTS` so the classifier and
+/// the metadata layer cannot drift apart again (E16).
+const RECOGNIZED_EXTS: &[(&str, &str)] = &[
+    // Images
+    ("png", "image"),
+    ("jpg", "image"),
+    ("jpeg", "image"),
+    ("gif", "image"),
+    ("webp", "image"),
+    ("bmp", "image"),
+    ("svg", "image"),
+    ("avif", "image"),
+    ("avifs", "image"),
+    ("tiff", "image"),
+    ("tif", "image"),
+    ("ico", "image"),
+    ("heic", "image"),
+    ("heif", "image"),
+    // Video
+    ("mkv", "video"),
+    ("webm", "video"),
+    ("ogv", "video"),
+    ("mp4", "video"),
+    ("mp4v", "video"),
+    ("m4v", "video"),
+    ("mov", "video"),
+    ("3gp", "video"),
+    ("3g2", "video"),
+    ("mts", "video"),
+    ("m2ts", "video"),
+    // Audio
+    ("mp3", "audio"),
+    ("mka", "audio"),
+    ("oga", "audio"),
+    ("oggva", "audio"),
+    ("ogg", "audio"),
+    ("opus", "audio"),
+    ("m4a", "audio"),
+    ("aac", "audio"),
+    ("wav", "audio"),
+    ("wave", "audio"),
+    ("wma", "audio"),
+    ("flac", "audio"),
+    ("alac", "audio"),
+];
+
+/// Parser function for one metadata format (see [`PARSERS`]).
+type MetaParser = fn(&[u8]) -> Vec<MetaEntry>;
+
+/// `(extension, parser)` — every format `gather` can read. Each entry must
+/// also appear in `RECOGNIZED_EXTS` (the drift test enforces it); the parser
+/// set used to contain extensions the classifier did not know (`avifs`,
+/// `wave`, `3g2`).
+const PARSERS: &[(&str, MetaParser)] = &[
+    ("jpg", exif::jpeg_meta),
+    ("jpeg", exif::jpeg_meta),
+    ("png", exif::png_meta),
+    ("webp", exif::webp_meta),
+    ("tif", exif::tiff_meta),
+    ("tiff", exif::tiff_meta),
+    ("heic", exif::heif_meta),
+    ("heif", exif::heif_meta),
+    ("avif", exif::heif_meta),
+    ("avifs", exif::heif_meta),
+    ("mp3", id3::mp3_meta),
+    ("flac", audio::flac_meta),
+    ("ogg", audio::ogg_meta),
+    ("oga", audio::ogg_meta),
+    ("opus", audio::ogg_meta),
+    ("wav", audio::riff_meta),
+    ("wave", audio::riff_meta),
+    ("mp4", mp4::mp4_meta),
+    ("m4a", mp4::mp4_meta),
+    ("m4v", mp4::mp4_meta),
+    ("mov", mp4::mp4_meta),
+    ("mp4v", mp4::mp4_meta),
+    ("3gp", mp4::mp4_meta),
+    ("3g2", mp4::mp4_meta),
+    ("mkv", ebml::ebml_meta),
+    ("webm", ebml::ebml_meta),
+    ("mka", ebml::ebml_meta),
+    ("ogv", ebml::ebml_meta),
+];
+
 /// Media kind of a file for the browser viewer: `"image"`, `"video"`, or
 /// `"audio"`; `None` for everything else. Trusts the mime type first, then
-/// falls back to a curated extension list for containers/codecs the mime
-/// lookup may miss. HTML5 playback coverage is intentionally broad: every
-/// format a major browser can play natively.
+/// falls back to [`RECOGNIZED_EXTS`] for containers/codecs the mime lookup
+/// may miss. HTML5 playback coverage is intentionally broad: every format a
+/// major browser can play natively.
 pub fn media_kind(name: &str, mime: &str) -> Option<&'static str> {
     let kind = match mime {
         m if m.starts_with("image/") => Some("image"),
@@ -45,24 +132,15 @@ pub fn media_kind(name: &str, mime: &str) -> Option<&'static str> {
     if kind.is_some() {
         return kind;
     }
-    match name
-        .rsplit_once('.')
+    name.rsplit_once('.')
         .map(|(_, ext)| ext.to_lowercase())
         .as_deref()
-    {
-        Some(
-            "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "svg" | "avif" | "tiff" | "tif"
-            | "ico" | "heic" | "heif",
-        ) => Some("image"),
-        Some("mkv" | "webm" | "ogv" | "mp4" | "mp4v" | "m4v" | "mov" | "3gp" | "mts" | "m2ts") => {
-            Some("video")
-        }
-        Some(
-            "mp3" | "mka" | "oga" | "oggva" | "ogg" | "opus" | "m4a" | "aac" | "wav" | "wma"
-            | "flac" | "alac",
-        ) => Some("audio"),
-        _ => None,
-    }
+        .and_then(|ext| {
+            RECOGNIZED_EXTS
+                .iter()
+                .find(|(re, _)| *re == ext)
+                .map(|(_, k)| *k)
+        })
 }
 
 /// Collect text-based metadata for a media file (see module docs). Empty
@@ -72,24 +150,14 @@ pub fn gather(path: &Path) -> Vec<MetaEntry> {
         .extension()
         .map(|e| e.to_string_lossy().to_lowercase())
         .unwrap_or_default();
+    let Some(parser) = PARSERS.iter().find(|(e, _)| *e == ext).map(|(_, p)| p) else {
+        return Vec::new();
+    };
     let data = match std::fs::read(path) {
         Ok(d) => d,
         Err(_) => return Vec::new(),
     };
-    match ext.as_str() {
-        "jpg" | "jpeg" => exif::jpeg_meta(&data),
-        "png" => exif::png_meta(&data),
-        "webp" => exif::webp_meta(&data),
-        "tif" | "tiff" => exif::tiff_meta(&data),
-        "heic" | "heif" | "avif" | "avifs" => exif::heif_meta(&data),
-        "mp3" => id3::mp3_meta(&data),
-        "flac" => audio::flac_meta(&data),
-        "ogg" | "oga" | "opus" => audio::ogg_meta(&data),
-        "wav" | "wave" => audio::riff_meta(&data),
-        "mp4" | "m4a" | "m4v" | "mov" | "mp4v" | "3gp" | "3g2" => mp4::mp4_meta(&data),
-        "mkv" | "webm" | "mka" | "ogv" => ebml::ebml_meta(&data),
-        _ => Vec::new(),
-    }
+    parser(&data)
 }
 
 /// Embedded cover art for audio files (ID3v2 APIC, FLAC PICTURE, MP4 covr).
@@ -129,5 +197,21 @@ mod tests {
         assert_eq!(media_kind("notes.txt", ""), None);
         // Mime still wins over extension.
         assert_eq!(media_kind("notes.txt", "audio/mpeg"), Some("audio"));
+    }
+
+    #[test]
+    fn parser_extensions_are_all_classified() {
+        // E16 drift guard: every extension `gather` can parse must also be
+        // classified by `media_kind`. The two tables serve different
+        // purposes (parser-backed formats vs. browser-viewable formats), so
+        // this test — not a shared table — is the guarantee that they stay
+        // aligned; it failed on the pre-fix divergence (`avifs`, `wave`,
+        // `3g2` were parsed but not classified).
+        for (ext, _) in PARSERS {
+            assert!(
+                RECOGNIZED_EXTS.iter().any(|(re, _)| re == ext),
+                "gather parses {ext:?} but RECOGNIZED_EXTS does not classify it"
+            );
+        }
     }
 }

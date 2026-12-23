@@ -832,9 +832,14 @@ pub async fn upload(
                         continue;
                     }
                     let path = target_dir.join(&file_name);
-                    overwritten += std::fs::metadata(&path)
-                        .map(|m| m.len() as i64)
-                        .unwrap_or(0);
+                    // triage E11: only a missing target counts as zero
+                    // overwritten bytes; a real stat failure must not
+                    // silently under-count the overwrite in the quota math.
+                    overwritten += match std::fs::metadata(&path) {
+                        Ok(m) => m.len() as i64,
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
+                        Err(e) => return Err(storage::fs_error(e, &path)),
+                    };
                     // Stream to a staging temp file beside the destination:
                     // one chunk in memory at a time instead of the whole file.
                     // The staged name embeds the (possibly relative) file
@@ -940,6 +945,15 @@ pub async fn upload(
         // Restore the client-supplied modification times before indexing, so
         // stored etags and `ls -l`/PROPFIND reflect the source file, not the
         // upload clock.
+        // triage E10: warn instead of silently zip-truncating the pair list
+        // when the client sent a different number of mtimes than files.
+        if saved_paths.len() != mtimes.len() {
+            tracing::warn!(
+                files = saved_paths.len(),
+                mtimes = mtimes.len(),
+                "upload mtime/file count mismatch; applying the overlapping prefix only"
+            );
+        }
         for (path, m) in saved_paths.iter().zip(mtimes.iter()) {
             if let Ok(secs) = m.parse::<i64>() {
                 let st = if secs >= 0 {
@@ -1370,7 +1384,12 @@ pub async fn thumb(
     config: web::Data<AppConfig>,
     file: web::Query<ThumbQuery>,
 ) -> HttpResponse {
-    let width = (file.w.unwrap_or(THUMB_DEFAULT) as u32).clamp(THUMB_MIN, THUMB_MAX);
+    // triage E12: clamp in the wide (i64) domain — casting first would wrap
+    // negative or huge widths into the valid range instead of clamping.
+    let width = file
+        .w
+        .unwrap_or(THUMB_DEFAULT)
+        .clamp(THUMB_MIN as i64, THUMB_MAX as i64) as u32;
     let rel = file.file.trim_matches('/').to_string();
 
     let result: Result<ThumbServed, AppError> = async {

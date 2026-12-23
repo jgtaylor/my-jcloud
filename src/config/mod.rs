@@ -189,16 +189,24 @@ impl AppConfig {
 /// Extract an optional `--config <path>` argument from the process arguments.
 ///
 /// Unknown arguments are ignored; the first `--config` (or `--config=<path>`)
-/// wins. Returns `None` when no config file was requested.
-pub fn parse_config_arg(args: impl IntoIterator<Item = String>) -> Option<PathBuf> {
+/// wins. Returns `Ok(None)` when no config file was requested, and `Err` when
+/// the flag is present but its value is missing or empty — a bare `--config`
+/// used to fall back to the defaults silently, hiding a typo.
+pub fn parse_config_arg(args: impl IntoIterator<Item = String>) -> Result<Option<PathBuf>> {
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         if arg == "--config" {
-            return args.next().map(PathBuf::from);
+            return match args.next() {
+                Some(value) => Ok(Some(PathBuf::from(value))),
+                None => Err(anyhow::anyhow!("--config requires a path argument")),
+            };
         }
         if let Some(rest) = arg.strip_prefix("--config=") {
-            return Some(PathBuf::from(rest));
+            if rest.is_empty() {
+                return Err(anyhow::anyhow!("--config requires a path argument"));
+            }
+            return Ok(Some(PathBuf::from(rest)));
         }
     }
-    None
+    Ok(None)
 }

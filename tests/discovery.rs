@@ -154,18 +154,26 @@ fn parses_config_argument() {
             "my-jcloud".to_string(),
             "--config".to_string(),
             "/tmp/custom.toml".to_string()
-        ]),
+        ])
+        .unwrap(),
         Some(Path::new("/tmp/custom.toml").to_path_buf())
     );
     assert_eq!(
         config::parse_config_arg(vec![
             "my-jcloud".to_string(),
             "--config=/etc/jcloud.toml".to_string()
-        ]),
+        ])
+        .unwrap(),
         Some(Path::new("/etc/jcloud.toml").to_path_buf())
     );
     assert_eq!(
-        config::parse_config_arg(vec!["my-jcloud".to_string()]),
+        config::parse_config_arg(vec!["my-jcloud".to_string()]).unwrap(),
         None
     );
+    // triage E9: flag present, value missing or empty → error, not a silent
+    // fallback to the defaults.
+    assert!(
+        config::parse_config_arg(vec!["my-jcloud".to_string(), "--config".to_string()]).is_err()
+    );
+    assert!(config::parse_config_arg(vec!["--config=".to_string()]).is_err());
 }

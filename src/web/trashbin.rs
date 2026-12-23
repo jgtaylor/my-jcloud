@@ -54,17 +54,19 @@ fn render_trashbin(user: &UserRow, config: &AppConfig) -> HttpResponse {
 /// restore/purge/empty handlers mutate quota and the trashbin, and the
 /// pre-mutation `user` row captured at auth time would otherwise render
 /// stale usage (files.rs handlers re-read after mutations; this page did
-/// not). Falls back to the stale row if the re-read fails.
+/// not). Propagates the re-read failure (triage E13); falls back to the
+/// stale row only if the user row itself is gone.
 async fn render_trashbin_fresh(
     user: &UserRow,
     pool: &sqlx::SqlitePool,
     config: &AppConfig,
 ) -> HttpResponse {
-    let fresh = crate::auth::users::get_user_by_id(pool, &user.id)
-        .await
-        .ok()
-        .flatten();
-    render_trashbin(fresh.as_ref().unwrap_or(user), config)
+    let fresh = match crate::auth::users::get_user_by_id(pool, &user.id).await {
+        Ok(Some(fresh)) => fresh,
+        Ok(None) => user.clone(),
+        Err(err) => return err.error_response(),
+    };
+    render_trashbin(&fresh, config)
 }
 
 /// One trashbin entry as sent to the tree UI.
