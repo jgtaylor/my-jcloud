@@ -1,0 +1,370 @@
+//! WebDAV `SEARCH` (RFC 5323 `d:searchrequest`) and `REPORT`
+//! (`oc:search-files`, `oc:filter-files`) handlers (CS1).
+//!
+//! Queries run against the `files_metadata` index only — no filesystem
+//! walk — and responses are rendered from the index row (ETag, size, MIME,
+//! updated timestamp), so a search costs one SQL query per request.
+//! `oc:filter-files` favorite rules are parsed here but return an empty
+//! result set until CS2 adds the `favorite` column; `oc:systemtag` rules
+//! correctly match nothing (no tags exist).
+use actix_web::HttpResponse;
+use quick_xml::events::Event;
+use quick_xml::reader::Reader;
+use serde::Deserialize;
+
+use crate::auth::users::UserRow;
+use crate::error::AppError;
+use crate::webdav::storage;
+
+/// Default result cap when the request names no `d:limit` / `oc:limit`.
+pub(crate) const DEFAULT_LIMIT: i64 = 500;
+/// Hard cap: a client asking for more never gets more.
+pub(crate) const MAX_LIMIT: i64 = 500;
+
+/// One `files_metadata` row, as a search result needs it.
+#[derive(Debug, Clone, Deserialize, sqlx::FromRow)]
+pub(crate) struct SearchHit {
+    /// `files_metadata.file_id` — the `oc:fileid` clients see.
+    pub file_id: i64,
+    /// Path relative to the user's files root.
+    pub rel_path: String,
+    /// Current ETag.
+    pub etag: String,
+    /// MIME type.
+    pub mime_type: String,
+    /// Size in bytes.
+    pub size_bytes: i64,
+    /// Whether this is a directory.
+    pub is_dir: bool,
+    /// Last-modified stamp, `"%Y-%m-%dT%H:%M:%SZ"`.
+    pub updated_at: String,
+}
+
+/// A structured file query against `files_metadata`.
+#[derive(Debug, Default, Clone)]
+pub(crate) struct FileQuery {
+    /// Subtree base (relative path, no leading/trailing slash); `None`
+    /// searches the whole tree.
+    pub base: Option<String>,
+    /// `d:depth 0` — only the base resource itself, not its subtree.
+    pub depth_zero: bool,
+    /// Case-sensitive substring match on `rel_path` (already un-`%`-ed).
+    pub term: Option<String>,
+    /// Exact `oc:fileid` match.
+    pub file_id: Option<i64>,
+    /// Maximum rows to return.
+    pub limit: i64,
+    /// Rows to skip (for `oc:offset` paging).
+    pub offset: i64,
+}
+
+/// Run a [`FileQuery`] against the index. SQL is assembled with
+/// `QueryBuilder` only from fixed fragments; all values are binds.
+pub(crate) async fn query_files(
+    pool: &sqlx::SqlitePool,
+    user_id: &str,
+    q: &FileQuery,
+) -> Result<Vec<SearchHit>, AppError> {
+    let limit = q.limit.clamp(1, MAX_LIMIT);
+    let mut qb = sqlx::QueryBuilder::new(
+        "SELECT file_id, rel_path, etag, mime_type, size_bytes, \
+         is_dir, updated_at FROM files_metadata WHERE user_id = ",
+    );
+    qb.push_bind(user_id);
+    if let Some(file_id) = q.file_id {
+        qb.push(" AND file_id = ").push_bind(file_id);
+    } else {
+        if let Some(base) = &q.base
+            && !base.is_empty()
+        {
+            if q.depth_zero {
+                qb.push(" AND rel_path = ").push_bind(base.as_str());
+            } else {
+                qb.push(" AND (rel_path = ").push_bind(base.as_str());
+                qb.push(" OR rel_path LIKE ")
+                    .push_bind(format!("{}/%", escape_like(base)));
+                qb.push(" ESCAPE '\\')");
+            }
+        }
+        if let Some(term) = &q.term {
+            qb.push(" AND rel_path LIKE ")
+                .push_bind(format!("%{}%", escape_like(term)));
+            qb.push(" ESCAPE '\\'");
+        }
+    }
+    qb.push(" ORDER BY rel_path LIMIT ").push_bind(limit);
+    qb.push(" OFFSET ").push_bind(q.offset.max(0));
+    Ok(qb.build_query_as::<SearchHit>().fetch_all(pool).await?)
+}
+
+/// Escape `%`, `_` and `\` so a literal term matches literally in `LIKE`.
+fn escape_like(term: &str) -> String {
+    term.replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_")
+}
+
+/// Extract the subtree base from a `d:scope/d:href` value such as
+/// `/remote.php/dav/files/<user>/Photos` or `/files/<user>`.
+/// Returns `""` for the user root or when the user segment isn't found.
+fn scope_base(href: &str, username: &str) -> String {
+    let decoded = storage::percent_decode(href);
+    let segments: Vec<&str> = decoded
+        .trim_start_matches('/')
+        .split('/')
+        .filter(|s| !s.is_empty())
+        .collect();
+    for i in 0..segments.len() {
+        if segments[i] == username {
+            return segments[i + 1..].join("/");
+        }
+    }
+    String::new()
+}
+
+struct ParsedRequest {
+    kind: &'static str,
+    scope_href: Option<String>,
+    depth: Option<String>,
+    like_literal: Option<String>,
+    file_id: Option<i64>,
+    pattern: Option<String>,
+    limit: Option<i64>,
+    offset: Option<i64>,
+    favorite: Option<String>,
+    systemtag: bool,
+}
+
+/// Parse one request body. Unknown root elements and unparseable integers
+/// answer 400; a parse failure is never a 500.
+fn parse_request(body: &[u8]) -> Result<ParsedRequest, AppError> {
+    if body.trim_ascii().is_empty() {
+        return Err(AppError::BadRequest("empty search body".to_string()));
+    }
+    let mut reader = Reader::from_reader(std::io::Cursor::new(body));
+    reader.config_mut().trim_text(true);
+    let mut buf: Vec<u8> = Vec::new();
+    let mut stack: Vec<String> = Vec::new();
+    let mut kind: Option<&'static str> = None;
+    let mut like_prop_fileid = false;
+    let mut parsed = ParsedRequest {
+        kind: "",
+        scope_href: None,
+        depth: None,
+        like_literal: None,
+        file_id: None,
+        pattern: None,
+        limit: None,
+        offset: None,
+        favorite: None,
+        systemtag: false,
+    };
+    loop {
+        match reader.read_event_into(&mut buf) {
+            Ok(Event::Start(e)) => {
+                let local = local_name(e.name());
+                if stack.is_empty() {
+                    kind = Some(classify_root(&local)?);
+                }
+                stack.push(local);
+            }
+            Ok(Event::Empty(e)) => {
+                let local = local_name(e.name());
+                if stack.is_empty() {
+                    kind = Some(classify_root(&local)?);
+                } else if stack.iter().any(|s| s == "where") && local == "fileid" {
+                    like_prop_fileid = true;
+                }
+            }
+            Ok(Event::End(e)) => {
+                let local = local_name(e.name());
+                if stack.last().is_some_and(|s| s == &local) {
+                    stack.pop();
+                }
+                if local == "fileid" {
+                    like_prop_fileid = false;
+                }
+            }
+            Ok(Event::Text(e)) => {
+                let text = e.xml10_content().trim().to_string();
+                if text.is_empty() {
+                    continue;
+                }
+                let top = stack.last().map(String::as_str).unwrap_or_default();
+                let in_scope = stack.iter().any(|s| s == "scope");
+                let in_where = stack.iter().any(|s| s == "where");
+                match top {
+                    "href" if in_scope => parsed.scope_href = Some(text),
+                    "depth" if in_scope => parsed.depth = Some(text),
+                    "literal" if in_where => {
+                        if like_prop_fileid {
+                            parsed.file_id = text.parse().ok();
+                        } else {
+                            parsed.like_literal = Some(text);
+                        }
+                    }
+                    "pattern" => parsed.pattern = Some(text),
+                    "limit" | "nresults" => parsed.limit = text.parse().ok(),
+                    "offset" => parsed.offset = text.parse().ok(),
+                    "favorite" => parsed.favorite = Some(text),
+                    "systemtag" => parsed.systemtag = true,
+                    _ => {}
+                }
+            }
+            Ok(Event::Eof) => break,
+            Err(err) => return Err(AppError::BadRequest(format!("malformed XML: {err}"))),
+            _ => {}
+        }
+    }
+    parsed.kind = kind.unwrap_or("search");
+    Ok(parsed)
+}
+
+/// Classify the root element of a search request body.
+fn classify_root(local: &str) -> Result<&'static str, AppError> {
+    match local {
+        "searchrequest" => Ok("search"),
+        "search-files" => Ok("search-files"),
+        "filter-files" => Ok("filter-files"),
+        other => Err(AppError::BadRequest(format!(
+            "unsupported search request: <{other}>"
+        ))),
+    }
+}
+
+/// Local name of a qualified element (`d:href` → `href`).
+fn local_name(name: quick_xml::name::QName) -> String {
+    name.local_name().into_inner().to_string()
+}
+
+/// Handle a `SEARCH` or `REPORT` request.
+pub(crate) async fn handle(
+    pool: &sqlx::SqlitePool,
+    user: &UserRow,
+    username: &str,
+    body: &[u8],
+) -> Result<HttpResponse, AppError> {
+    let parsed = parse_request(body)?;
+    let hits = match parsed.kind {
+        "search" => {
+            if let Some(file_id) = parsed.file_id {
+                query_files(
+                    pool,
+                    &user.id,
+                    &FileQuery {
+                        file_id: Some(file_id),
+                        limit: 1,
+                        ..Default::default()
+                    },
+                )
+                .await?
+            } else if let Some(literal) = &parsed.like_literal {
+                let base = parsed
+                    .scope_href
+                    .as_deref()
+                    .map(|h| scope_base(h, username))
+                    .unwrap_or_default();
+                query_files(
+                    pool,
+                    &user.id,
+                    &FileQuery {
+                        base: if base.is_empty() { None } else { Some(base) },
+                        depth_zero: parsed.depth.as_deref() == Some("0"),
+                        term: Some(literal.trim_matches('%').to_string()),
+                        limit: parsed.limit.unwrap_or(DEFAULT_LIMIT),
+                        ..Default::default()
+                    },
+                )
+                .await?
+            } else {
+                Vec::new()
+            }
+        }
+        "search-files" => {
+            query_files(
+                pool,
+                &user.id,
+                &FileQuery {
+                    term: parsed.pattern,
+                    limit: parsed.limit.unwrap_or(DEFAULT_LIMIT),
+                    offset: parsed.offset.unwrap_or(0),
+                    ..Default::default()
+                },
+            )
+            .await?
+        }
+        // `oc:filter-files`: favorites land with CS2 (the `favorite`
+        // column does not exist yet); system tags do not exist at all.
+        // Both correctly match nothing today.
+        "filter-files" => {
+            let _ = (&parsed.favorite, parsed.systemtag);
+            Vec::new()
+        }
+        _ => Vec::new(),
+    };
+    Ok(render_multistatus(&user.username, &hits))
+}
+
+/// Render search hits as a `207 Multi-Status` from index rows only.
+fn render_multistatus(username: &str, hits: &[SearchHit]) -> HttpResponse {
+    let mut xml = String::from(
+        "<?xml version=\"1.0\" encoding=\"utf-8\" ?>\n\
+         <d:multistatus xmlns:d=\"DAV:\" xmlns:oc=\"http://owncloud.org/ns\">\n",
+    );
+    for hit in hits {
+        let href = format!(
+            "/remote.php/dav/files/{username}/{}",
+            xml_escape(&hit.rel_path)
+        );
+        let name = hit.rel_path.rsplit('/').next().unwrap_or(&hit.rel_path);
+        let resourcetype = if hit.is_dir {
+            "<d:resourcetype><d:collection/></d:resourcetype>"
+        } else {
+            "<d:resourcetype/>"
+        };
+        let perms = if hit.is_dir { "RGDNVCK" } else { "RGDNVW" };
+        let last_modified = http_date_from_stamp(&hit.updated_at);
+        xml.push_str(&format!(
+            "<d:response><d:href>{href}</d:href><d:propstat><d:prop>\\\n         \
+             {resourcetype}\n         \
+             <d:displayname>{name}</d:displayname>\n         \
+             <d:getlastmodified>{last_modified}</d:getlastmodified>\n         \
+             <d:getcontentlength>{size}</d:getcontentlength>\n         \
+             <d:getcontenttype>{mime}</d:getcontenttype>\n         \
+             <d:getetag>{etag}</d:getetag>\n         \
+             <oc:permissions>{perms}</oc:permissions>\n         \
+             <oc:size>{size}</oc:size>\n         \
+             <oc:id>{file_id:08}</oc:id>\n         \
+             <oc:fileid>{file_id}</oc:fileid>\n         \
+             <oc:owner-id>{owner}</oc:owner-id>\n         \
+             </d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>\n",
+            name = xml_escape(name),
+            size = hit.size_bytes,
+            mime = xml_escape(&hit.mime_type),
+            etag = xml_escape(&hit.etag),
+            file_id = hit.file_id,
+            owner = xml_escape(username),
+        ));
+    }
+    xml.push_str("</d:multistatus>");
+    let mut response = HttpResponse::Ok();
+    response.status(actix_web::http::StatusCode::MULTI_STATUS);
+    response
+        .content_type("application/xml; charset=utf-8")
+        .body(xml)
+}
+
+/// `"%Y-%m-%dT%H:%M:%SZ"` stamp → RFC 7231 HTTP date; falls back to the
+/// raw stamp if it does not parse.
+fn http_date_from_stamp(stamp: &str) -> String {
+    chrono::NaiveDateTime::parse_from_str(stamp, "%Y-%m-%dT%H:%M:%SZ")
+        .map(|dt| dt.format("%a, %d %b %Y %H:%M:%S GMT").to_string())
+        .unwrap_or_else(|_| stamp.to_string())
+}
+
+fn xml_escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}

@@ -308,10 +308,23 @@ async fn run(
         "MOVE" => move_resource(req, pool, config, &user, &abs, &rel, tree).await,
         "COPY" => copy_resource(req, pool, config, &user, &abs, &rel).await,
         "OPTIONS" => Ok(options()),
+        "SEARCH" | "REPORT" => {
+            let body = read_body(payload).await?;
+            crate::webdav::reports::handle(pool, &user, username, &body).await
+        }
         _ => Err(AppError::NotFound(format!(
             "method {method} not supported on this server"
         ))),
     }
+}
+
+/// Consume a request payload into a byte buffer (SEARCH/REPORT bodies).
+async fn read_body(mut payload: actix_web::web::Payload) -> Result<Vec<u8>, AppError> {
+    let mut bytes = Vec::new();
+    while let Some(chunk) = payload.next().await {
+        bytes.extend_from_slice(&chunk.map_err(|e| AppError::Internal(e.to_string()))?);
+    }
+    Ok(bytes)
 }
 
 fn options() -> HttpResponse {
@@ -319,7 +332,7 @@ fn options() -> HttpResponse {
         .insert_header(("DAV", "1, 2"))
         .insert_header((
             "Allow",
-            "OPTIONS, GET, HEAD, PUT, DELETE, MKCOL, MOVE, COPY, PROPFIND",
+            "OPTIONS, GET, HEAD, PUT, DELETE, MKCOL, MOVE, COPY, PROPFIND, SEARCH, REPORT",
         ))
         .insert_header(("Accept-Ranges", "bytes"))
         .finish()

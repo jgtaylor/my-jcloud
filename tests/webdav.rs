@@ -2499,3 +2499,277 @@ async fn path_fallback_api_prefixes_404_structured() {
     server._handle.abort();
     std::fs::remove_dir_all(&data_dir).ok();
 }
+
+fn search_request_body(href: &str, depth: &str, literal: &str) -> Vec<u8> {
+    format!(
+        r#"<?xml version="1.0" encoding="utf-8" ?>
+<d:searchrequest xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns" xmlns:nc="http://nextcloud.org/ns">
+  <d:basicsearch>
+    <d:select><d:prop><d:displayname/><d:getcontenttype/><oc:fileid/></d:prop></d:select>
+    <d:from><d:scope><d:href>{href}</d:href><d:depth>{depth}</d:depth></d:scope></d:from>
+    <d:where><d:like><d:prop><d:displayname/></d:prop><d:literal>{literal}</d:literal></d:like></d:where>
+  </d:basicsearch>
+</d:searchrequest>"#
+    )
+    .into_bytes()
+}
+
+async fn seed_search_tree(server: &TestServer, username: &str, password: &str) {
+    let auth = basic(username, password);
+    let auth_slice: [(String, String); 1] = [(auth.0.clone(), auth.1.clone())];
+    let (status, _) = http(
+        server.addr,
+        "MKCOL",
+        &format!("/remote.php/dav/files/{username}/Documents"),
+        &auth_slice,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 201, "MKCOL Documents");
+    let (status, _) = http(
+        server.addr,
+        "PUT",
+        &format!("/remote.php/dav/files/{username}/Documents/notes.md"),
+        &auth_slice,
+        b"# notes",
+    )
+    .await;
+    assert_eq!(status, 201, "PUT notes.md");
+    let (status, _) = http(
+        server.addr,
+        "PUT",
+        &format!("/remote.php/dav/files/{username}/other.txt"),
+        &auth_slice,
+        b"other",
+    )
+    .await;
+    assert_eq!(status, 201, "PUT other.txt");
+}
+
+/// CS1: SEARCH (RFC 5323) finds files by name from the index, honoring
+/// scope and depth.
+#[actix_web::test]
+async fn search_finds_files_by_name_with_scope_and_depth() {
+    let data_dir = temp_data_dir("cs1-search-name");
+    let server = spawn_server(data_dir.clone()).await;
+    let (username, password, _) = seed_user(&server, "walter").await;
+    seed_search_tree(&server, &username, &password).await;
+    let auth = basic(&username, &password);
+    let auth_slice: [(String, String); 1] = [(auth.0.clone(), auth.1.clone())];
+
+    let body = search_request_body("/remote.php/dav/files/walter", "infinity", "%notes%");
+    let (status, resp) = http(
+        server.addr,
+        "SEARCH",
+        "/remote.php/dav/files/walter",
+        &auth_slice,
+        &body,
+    )
+    .await;
+    assert_eq!(status, 207, "SEARCH -> 207");
+    let xml = String::from_utf8_lossy(&resp);
+    assert!(xml.contains("Documents/notes.md"), "hit: {xml}");
+    assert!(!xml.contains("other.txt"), "no false hit: {xml}");
+    assert!(xml.contains("<oc:fileid>"), "fileid present: {xml}");
+
+    // Scoped to Documents with depth 0: the collection itself only.
+    let body = search_request_body("/remote.php/dav/files/walter/Documents", "0", "%notes%");
+    let (status, resp) = http(
+        server.addr,
+        "SEARCH",
+        "/remote.php/dav/files/walter",
+        &auth_slice,
+        &body,
+    )
+    .await;
+    assert_eq!(status, 207);
+    assert!(
+        !String::from_utf8_lossy(&resp).contains("<d:response>"),
+        "depth 0 on the collection finds no file: {}",
+        String::from_utf8_lossy(&resp)
+    );
+
+    server._handle.abort();
+    std::fs::remove_dir_all(&data_dir).ok();
+}
+
+/// CS1: SEARCH by exact oc:fileid.
+#[actix_web::test]
+async fn search_by_file_id() {
+    let data_dir = temp_data_dir("cs1-search-fileid");
+    let server = spawn_server(data_dir.clone()).await;
+    let (username, password, user_id) = seed_user(&server, "walter").await;
+    seed_search_tree(&server, &username, &password).await;
+    let auth = basic(&username, &password);
+    let auth_slice: [(String, String); 1] = [(auth.0.clone(), auth.1.clone())];
+
+    let pool = db::init_pool(&server.data_dir).await.expect("pool");
+    let file_id: i64 =
+        sqlx::query_scalar("SELECT file_id FROM files_metadata WHERE user_id = ? AND rel_path = ?")
+            .bind(&user_id)
+            .bind("Documents/notes.md")
+            .fetch_one(&pool)
+            .await
+            .expect("file_id");
+
+    let body = format!(
+        r#"<?xml version="1.0" encoding="utf-8" ?>
+<d:searchrequest xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns">
+  <d:basicsearch>
+    <d:select><d:prop><d:displayname/></d:prop></d:select>
+    <d:from><d:scope><d:href>/remote.php/dav/files/walter</d:href><d:depth>infinity</d:depth></d:scope></d:from>
+    <d:where><d:eq><d:prop><oc:fileid/></d:prop><d:literal>{file_id}</d:literal></d:eq></d:where>
+  </d:basicsearch>
+</d:searchrequest>"#
+    )
+    .into_bytes();
+    let (status, resp) = http(
+        server.addr,
+        "SEARCH",
+        "/remote.php/dav/files/walter",
+        &auth_slice,
+        &body,
+    )
+    .await;
+    assert_eq!(status, 207);
+    let xml = String::from_utf8_lossy(&resp);
+    assert!(xml.contains("Documents/notes.md"), "id hit: {xml}");
+    assert!(!xml.contains("other.txt"), "only the id hit: {xml}");
+
+    server._handle.abort();
+    std::fs::remove_dir_all(&data_dir).ok();
+}
+
+/// CS1: REPORT oc:search-files with pattern + limit.
+#[actix_web::test]
+async fn report_search_files_pattern_and_limit() {
+    let data_dir = temp_data_dir("cs1-report-search-files");
+    let server = spawn_server(data_dir.clone()).await;
+    let (username, password, _) = seed_user(&server, "walter").await;
+    seed_search_tree(&server, &username, &password).await;
+    let auth = basic(&username, &password);
+    let auth_slice: [(String, String); 1] = [(auth.0.clone(), auth.1.clone())];
+
+    let body = br#"<?xml version="1.0" encoding="utf-8" ?>
+<oc:search-files xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns">
+  <d:prop><d:displayname/></d:prop>
+  <oc:search><oc:pattern>notes</oc:pattern></oc:search>
+  <oc:limit>1</oc:limit>
+</oc:search-files>"#
+        .to_vec();
+    let (status, resp) = http(
+        server.addr,
+        "REPORT",
+        "/remote.php/dav/files/walter",
+        &auth_slice,
+        &body,
+    )
+    .await;
+    assert_eq!(status, 207, "REPORT search-files -> 207");
+    let xml = String::from_utf8_lossy(&resp);
+    assert!(xml.contains("Documents/notes.md"), "hit: {xml}");
+    assert_eq!(xml.matches("<d:response>").count(), 1, "limit 1: {xml}");
+
+    let body = br#"<?xml version="1.0" encoding="utf-8" ?>
+<oc:search-files xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns">
+  <d:prop><d:displayname/></d:prop>
+  <oc:search><oc:pattern>zzz-no-match</oc:pattern></oc:search>
+</oc:search-files>"#
+        .to_vec();
+    let (status, resp) = http(
+        server.addr,
+        "REPORT",
+        "/remote.php/dav/files/walter",
+        &auth_slice,
+        &body,
+    )
+    .await;
+    assert_eq!(status, 207);
+    assert!(
+        !String::from_utf8_lossy(&resp).contains("<d:response>"),
+        "no match -> empty multistatus: {}",
+        String::from_utf8_lossy(&resp)
+    );
+
+    server._handle.abort();
+    std::fs::remove_dir_all(&data_dir).ok();
+}
+
+/// CS1: REPORT oc:filter-files (favorites) parses and answers an empty
+/// multistatus until CS2 adds the favorite column.
+#[actix_web::test]
+async fn report_filter_files_favorites_empty_before_cs2() {
+    let data_dir = temp_data_dir("cs1-report-filter-files");
+    let server = spawn_server(data_dir.clone()).await;
+    let (username, password, _) = seed_user(&server, "walter").await;
+    seed_search_tree(&server, &username, &password).await;
+    let auth = basic(&username, &password);
+    let auth_slice: [(String, String); 1] = [(auth.0.clone(), auth.1.clone())];
+
+    let body = br#"<?xml version="1.0" encoding="utf-8" ?>
+<oc:filter-files xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns">
+  <d:prop><d:displayname/></d:prop>
+  <oc:filter-rules><oc:favorite>1</oc:favorite></oc:filter-rules>
+</oc:filter-files>"#
+        .to_vec();
+    let (status, resp) = http(
+        server.addr,
+        "REPORT",
+        "/remote.php/dav/files/walter",
+        &auth_slice,
+        &body,
+    )
+    .await;
+    assert_eq!(status, 207, "filter-files -> 207");
+    assert!(
+        !String::from_utf8_lossy(&resp).contains("<d:response>"),
+        "no favorites yet: {}",
+        String::from_utf8_lossy(&resp)
+    );
+
+    server._handle.abort();
+    std::fs::remove_dir_all(&data_dir).ok();
+}
+
+/// CS1: malformed / empty bodies answer 400; unauthenticated SEARCH 401.
+#[actix_web::test]
+async fn search_bad_body_and_unauthenticated() {
+    let data_dir = temp_data_dir("cs1-search-bad");
+    let server = spawn_server(data_dir.clone()).await;
+    let (username, password, _) = seed_user(&server, "walter").await;
+    let auth = basic(&username, &password);
+    let auth_slice: [(String, String); 1] = [(auth.0.clone(), auth.1.clone())];
+
+    let (status, _) = http(
+        server.addr,
+        "SEARCH",
+        "/remote.php/dav/files/walter",
+        &auth_slice,
+        b"<garbage/>",
+    )
+    .await;
+    assert_eq!(status, 400, "unknown root element -> 400");
+
+    let (status, _) = http(
+        server.addr,
+        "SEARCH",
+        "/remote.php/dav/files/walter",
+        &auth_slice,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 400, "empty body -> 400");
+
+    let (status, _) = http(
+        server.addr,
+        "SEARCH",
+        "/remote.php/dav/files/walter",
+        &[] as &[(&str, &str)],
+        &search_request_body("/remote.php/dav/files/walter", "infinity", "%x%"),
+    )
+    .await;
+    assert_eq!(status, 401, "no credentials -> 401");
+
+    server._handle.abort();
+    std::fs::remove_dir_all(&data_dir).ok();
+}

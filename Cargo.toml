@@ -117,4 +117,5 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 tracing-log = "0.2"
 zstd = "0.14"
 tar = "0.4"
+quick-xml = "0.43.0"
 
