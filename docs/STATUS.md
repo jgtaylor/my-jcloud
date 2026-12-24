@@ -3,9 +3,10 @@
 > **Status:** STATUS — current snapshot only. Rewrite wholesale; the full
 > work log lives in `docs/history/PROJECT_STATUS.md` (append-only).
 > **Authoritative for:** where the project stands right now.
-> **Last verified:** 2026-12-23 · committed on `main` (`79fba34`) · clean
-> tree · 4 commits ahead of `origin/main` (`76476a0`; `ee92e4e`, `04c5acb`,
-> `7f6c908`, `79fba34` unpushed)
+> **Last verified:** 2026-12-24 · committed on `main` (`d1dd158`) · clean
+> tree · 10 commits ahead of `origin/main` (`76476a0`; `ee92e4e`, `04c5acb`,
+> `7f6c908`, `79fba34`, `409fb81`, `b94cdf4`, `e5d2828`, `149f890`,
+> `d1dd158` + this docs sync unpushed)
 
 ## Commit-hash convention (new, 2026-12-23)
 
@@ -62,16 +63,17 @@ Detail and rationale: `docs/history/PROJECT_STATUS.md` §§3–4.
   `docs/history/IRL_TESTS.md` §"V1 verification" + screenshot
   `docs/assets/irl-tests/Screenshot_20261223_195614-Nextcloud-client-sync-running.png`.
   (Supersedes the 2026-12-19/20 :8081 session that rebooted at ~14k files.)
-- [ ] **V2** — Android Login Flow v2 without the spurious alert. Last
-  remaining blocker for "MVP done". Server-side compatibility landed at
-  `ee92e4e`: path-style `/index.php/login/v2/flow/<token>` approval URL,
-  poll token resolved from the query string as the iOS client sends it
-  (nextcloud/server#50619 — the user-reported iPhone failure at
-  `/login/v2`), 128-char tokens, 20-minute TTL. Remaining: run the real
-  iPhone/Android clients against a build with `ee92e4e` and sign off.
-- [ ] After V2: `git push origin main` (4 commits ahead: `ee92e4e`,
-  `04c5acb`, `7f6c908`, `79fba34`; `origin/main` is at `76476a0` — the
-  audit-suite and LDP commits were pushed since the last record).
+- [ ] **V2** — Mobile Login Flow v2 sign-off (Android spurious alert +
+  iOS first login). Server-side work is complete: `ee92e4e` (query-string
+  poll token, path-style approval URL, nextcloud/server#50619), `b94cdf4`
+  (external_url trailing-slash trim), `e5d2828` (text/html approval page),
+  `d1dd158` (OCS Accept-header negotiation, NextcloudKit profile fields,
+  `/cloud/users/{user_id}`). The iPhone reached the post-login profile step
+  against production on `0.1.0-2`; deploy `0.1.0-3` and re-verify the iOS
+  and Android clients end to end, then sign off.
+- [ ] After V2: `git push origin main` (10 commits ahead: `ee92e4e`,
+  `04c5acb`, `7f6c908`, `79fba34`, `409fb81`, `b94cdf4`, `e5d2828`,
+  `149f890`, `d1dd158`, + the docs sync; `origin/main` is at `76476a0`).
 - [x] **Security review fixes** — 7 critical/high from the frozen SEC-ARCH
   review (`docs/reviews/Muse-Glimmer-SEC-ARCH-REVIEW.md`) all fixed and
   regression-tested; committed `c255f5a` (fixes) + `2bc8228` (triage/docs).
@@ -112,14 +114,11 @@ Detail and rationale: `docs/history/PROJECT_STATUS.md` §§3–4.
 
 ## Verified state (latest)
 
-- **Tests:** 106/106 green on `main` (`ee92e4e`) — re-run 2026-12-23 after
-  the Login Flow v2 client-compatibility work: lib unit (28 in `my-jcloud`,
-  incl. the 8 `jail_tests` resolver regressions and the rsync flag-
-  validation tests), `auth_flow` (6, incl. the new
-  `login_flow_v2_ios_query_poll` iOS request-shape regression),
-  `discovery`, `ssh_rsync`, `web_ui`, `webdav`, plus 23 in `jcloud-media`
-  (incl. the 2026-12-22 audit regression fixtures and the E16
-  `parser_extensions_are_all_classified` drift test). Breakdown:
+- **Tests:** 108/108 green on `main` (`d1dd158`) — re-run 2026-12-24 after
+  the OCS negotiation fix: my-jcloud 85 (lib unit 29, `auth_flow` 6,
+  `discovery` 3, `ssh_rsync` 4, `web_ui` 29, `webdav` 14 — incl. the new
+  `ocs_accept_header_negotiation_and_user_metadata` iOS request-shape
+  regression) plus 23 in `jcloud-media`. Breakdown:
   `docs/history/PROJECT_STATUS.md` §3.
 - **Clippy:** `--all-targets -D warnings` clean (re-run 2026-12-23 after
   every LDP commit). `cargo fmt --check` clean for the whole tree.
