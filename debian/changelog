@@ -1,3 +1,22 @@
+my-jcloud (0.1.0-3) unstable; urgency=medium
+
+  * OCS endpoints now negotiate the wire format the way real Nextcloud
+    does: the ?format= parameter wins, otherwise the Accept header
+    (application/<suffix>), otherwise XML. NextcloudKit — the networking
+    library of the official iOS and Android apps — sends
+    "Accept: application/json" on every OCS request and parses the body
+    as JSON unconditionally, so without header negotiation the mobile
+    clients failed to read the profile after Login Flow v2 and reported
+    "The server sent an unexpected response".
+  * The OCS user profile JSON now carries the fields NextcloudKit
+    decodes: enabled, groups and the full quota object (free/used/total/
+    relative/quota).
+  * New endpoints /ocs/v1.php|v2.php/cloud/users/{user_id} — per-user
+    metadata the official clients fetch right after login; admins may
+    read any row, other users only their own.
+
+ -- Joshua Taylor <sonicbphuct@gmail.com>  Thu, 24 Dec 2026 01:15:00 +0100
+
 my-jcloud (0.1.0-2) unstable; urgency=medium
 
   * Login Flow v2: serve the browser-side pages (missing token, expired

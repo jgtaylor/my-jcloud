@@ -178,6 +178,16 @@ async fn run() -> anyhow::Result<()> {
                 // The desktop client only ever calls the v1 user endpoint.
                 web::resource("/ocs/v1.php/cloud/user").route(web::get().to(api::ocs::ocs_user)),
             )
+            .service(
+                // Per-user metadata — the official mobile clients call this
+                // right after login to refresh the stored profile.
+                web::resource("/ocs/v2.php/cloud/users/{user_id}")
+                    .route(web::get().to(api::ocs::ocs_user_by_id)),
+            )
+            .service(
+                web::resource("/ocs/v1.php/cloud/users/{user_id}")
+                    .route(web::get().to(api::ocs::ocs_user_by_id)),
+            )
             // Web UI (HTMX + askama)
             .service(
                 // `/` is the UI front door (GET → /files) and the DAV root

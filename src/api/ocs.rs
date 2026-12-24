@@ -5,23 +5,47 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::auth::extractor::authenticate_dav;
+use crate::auth::users::UserRow;
 use crate::config::AppConfig;
 use crate::error::AppError;
 
-/// Whether the request asked for the JSON OCS format (`?format=json`).
+/// The wire format the client asked for, negotiated exactly the way real
+/// Nextcloud does (`OC\AppFramework\Http\Request::getFormat`):
 ///
-/// The desktop client's `JsonApiJob` always appends `format=json` and
-/// parses the body as JSON; the Android app does the same for capabilities.
-fn wants_json(req: &HttpRequest) -> bool {
-    req.uri()
-        .query()
-        .unwrap_or_default()
-        .split('&')
-        .any(|pair| {
-            pair.split_once('=').is_some_and(|(k, v)| {
-                k.eq_ignore_ascii_case("format") && v.eq_ignore_ascii_case("json")
-            })
-        })
+/// 1. the `format` query parameter wins;
+/// 2. otherwise the first `application/<suffix>` entry of the `Accept`
+///    header (quality parameters stripped);
+/// 3. `None` when the client asked for neither — the caller defaults to XML.
+///
+/// NextcloudKit — the networking library behind the official iOS and Android
+/// apps — sends `Accept: application/json` on every OCS request and parses
+/// the body as JSON unconditionally (`getUserProfile(json:)`), so this header
+/// negotiation is what makes the mobile clients work. The desktop client
+/// always appends `?format=json` explicitly, which rule 1 covers.
+fn requested_format(req: &HttpRequest) -> Option<String> {
+    if let Some(query) = req.uri().query() {
+        for pair in query.split('&') {
+            if let Some((k, v)) = pair.split_once('=')
+                && k.eq_ignore_ascii_case("format")
+                && !v.is_empty()
+            {
+                return Some(v.to_ascii_lowercase());
+            }
+        }
+    }
+    let accept = req.headers().get("accept")?.to_str().ok()?;
+    for token in accept.split(',') {
+        let media_type = token
+            .split(';')
+            .next()
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase();
+        if let Some(suffix) = media_type.strip_prefix("application/") {
+            return Some(suffix.to_string());
+        }
+    }
+    None
 }
 
 /// Real Nextcloud gates every OCS controller on the `OCS-APIRequest: true`
@@ -81,7 +105,14 @@ fn ocs_response(
         200
     };
 
-    if wants_json(req) {
+    // Real Nextcloud renders JSON only when the negotiated format is `json`
+    // and falls back to the XML envelope for everything else, labelling
+    // unknown formats `application/octet-stream` (OCS\ApiHelper::
+    // setContentType). Mirror that so header-negotiating clients get what
+    // the official server would have answered.
+    let format = requested_format(req).unwrap_or_else(|| "xml".to_string());
+
+    if format == "json" {
         let body = json!({
             "ocs": {
                 "meta": {
@@ -106,7 +137,12 @@ fn ocs_response(
              </data>\n\
             </ocs>\n"
         );
-        ocs_reply(req, "application/xml; charset=utf-8", xml, with_etag)
+        let content_type = if format == "xml" {
+            "text/xml; charset=UTF-8"
+        } else {
+            "application/octet-stream; charset=utf-8"
+        };
+        ocs_reply(req, content_type, xml, with_etag)
     }
 }
 
@@ -211,51 +247,119 @@ pub async fn capabilities(req: HttpRequest, config: web::Data<AppConfig>) -> Htt
 
 /// `GET /ocs/v1.php/cloud/user` and `/ocs/v2.php/cloud/user`
 ///
-/// Returns the authenticated user's identity and quota usage. Emits both
-/// `displayname` and `display-name`: the desktop client reads the
-/// hyphenated key (`userinfo.cpp`), the Android app reads the camelCase one.
+/// Returns the authenticated user's identity and quota usage.
 pub async fn ocs_user(
     req: HttpRequest,
     pool: web::Data<sqlx::SqlitePool>,
     config: web::Data<AppConfig>,
 ) -> Result<HttpResponse, AppError> {
     let user = authenticate_dav(req.headers(), pool.get_ref(), &config).await?;
+    Ok(render_user_profile(&req, &user))
+}
+
+/// Render the OCS user profile for one user — shared by `cloud/user` and
+/// `cloud/users/{user_id}`.
+///
+/// Emits both `displayname` and `display-name`: the desktop client reads
+/// the hyphenated key (`userinfo.cpp`), the Android app reads the
+/// camelCase one. The JSON shape matches what NextcloudKit's
+/// `getUserProfile(json:)` decodes — `display-name`, `id`, `email`,
+/// `enabled`, `groups` and the five quota keys `free`/`used`/`total`/
+/// `relative`/`quota` — because the official mobile clients parse the
+/// body as JSON no matter which wire format was negotiated.
+fn render_user_profile(req: &HttpRequest, user: &UserRow) -> HttpResponse {
     let free = if user.quota_bytes < 0 {
         -1
     } else {
         (user.quota_bytes - user.used_bytes).max(0)
+    };
+    let relative = if user.quota_bytes > 0 {
+        (user.used_bytes as f64 / user.quota_bytes as f64) * 100.0
+    } else {
+        0.0
+    };
+    let enabled = if user.status == "active" {
+        "true"
+    } else {
+        "false"
+    };
+    let groups: Vec<&str> = if user.is_admin() {
+        vec!["admin"]
+    } else {
+        vec![]
+    };
+    let groups_xml = if user.is_admin() {
+        "<groups><element>admin</element></groups>\n"
+    } else {
+        ""
     };
     let display = xml_escape(&user.display_name);
     let data_xml = format!(
         "<id>{id}</id>\n \
          <displayname>{display}</displayname>\n \
          <display-name>{display}</display-name>\n \
+         <enabled>{enabled}</enabled>\n \
+         {groups_xml}\
          <quota>\n  \
           <used>{used}</used>\n  \
           <total>{total}</total>\n  \
+          <quota>{total}</quota>\n  \
           <free>{free}</free>\n  \
-          <relative>0</relative>\n \
+          <relative>{relative:.6}</relative>\n \
          </quota>\n \
          <email>{email}</email>",
         id = user.username,
+        display = display,
+        enabled = enabled,
+        groups_xml = groups_xml,
         used = user.used_bytes,
         total = user.quota_bytes,
         free = free,
+        relative = relative,
         email = xml_escape(&user.email),
     );
     let data_json = json!({
         "id": user.username,
         "displayname": user.display_name,
         "display-name": user.display_name,
+        "enabled": user.status == "active",
+        "groups": groups,
         "quota": {
             "used": user.used_bytes,
             "total": user.quota_bytes,
+            "quota": user.quota_bytes,
             "free": free,
-            "relative": 0,
+            "relative": relative,
         },
         "email": user.email,
     });
-    Ok(ocs_response(&req, &data_xml, &data_json, true))
+    ocs_response(req, &data_xml, &data_json, true)
+}
+
+/// `GET /ocs/v1.php|v2.php/cloud/users/{user_id}`
+///
+/// Metadata for a specific user — the provisioning endpoint the official
+/// clients call right after login to refresh the stored profile
+/// (NextcloudKit `getUserMetadata`). Visibility mirrors the real server:
+/// admins may read any row, everyone else only their own; unknown users
+/// answer 404.
+pub async fn ocs_user_by_id(
+    req: HttpRequest,
+    pool: web::Data<sqlx::SqlitePool>,
+    config: web::Data<AppConfig>,
+    target: web::Path<String>,
+) -> Result<HttpResponse, AppError> {
+    let requester = authenticate_dav(req.headers(), pool.get_ref(), &config).await?;
+    let target_username = target.into_inner();
+    if !(requester.is_admin() || requester.username == target_username) {
+        return Err(AppError::NotFound(format!(
+            "user {target_username} not found"
+        )));
+    }
+    let user = crate::auth::users::get_user_by_username(pool.get_ref(), &target_username)
+        .await?
+        .ok_or_else(|| AppError::NotFound(format!("user {target_username} not found")))?;
+    Ok(render_user_profile(&req, &user))
 }
 
 fn xml_escape(s: &str) -> String {

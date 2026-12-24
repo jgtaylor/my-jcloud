@@ -295,7 +295,18 @@ A download (root file, child file, or folder zip) increments the share's
 - `/remote.php/dav/trashbin/{username}/**` — trashbin listing/restore/delete.
 - `/ocs/v1.php|v2.php/cloud/capabilities` — OCS envelope, `OCS-APIRequest`
   enforcement (412), capabilities ETag/304.
-- `/ocs/v1.php|v2.php/cloud/user` — user info (OCS envelope).
+- `/ocs/v1.php|v2.php/cloud/user` — the authenticated user's profile (OCS
+  envelope). Wire format negotiated exactly like the real server
+  (`IRequest::getFormat`): `?format=json|xml` wins, else the first
+  `application/<suffix>` entry of the `Accept` header, else XML. The JSON
+  payload carries what NextcloudKit's `getUserProfile(json:)` decodes
+  (`display-name`, `id`, `email`, `enabled`, `groups`, and the quota keys
+  `free`/`used`/`total`/`relative`/`quota`) — the official mobile clients
+  send `Accept: application/json` and parse the body as JSON unconditionally.
+- `/ocs/v1.php|v2.php/cloud/users/{user_id}` — per-user metadata (same
+  profile shape); the official clients call it right after login to refresh
+  the stored profile. Visibility mirrors the real server: admins read any
+  row, everyone else only their own (404 otherwise).
 - `POST /index.php/login/v2` + `/poll` — Nextcloud Login Flow v2 (app
   password minting); the browser approval step works with SSO headers *or*
   the local session cookie.

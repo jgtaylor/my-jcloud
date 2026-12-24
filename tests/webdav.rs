@@ -168,6 +168,14 @@ async fn spawn_server_with(data_dir: PathBuf, version: Option<&str>) -> TestServ
                     .route(web::get().to(my_jcloud::api::ocs::ocs_user)),
             )
             .service(
+                web::resource("/ocs/v2.php/cloud/users/{user_id}")
+                    .route(web::get().to(my_jcloud::api::ocs::ocs_user_by_id)),
+            )
+            .service(
+                web::resource("/ocs/v1.php/cloud/users/{user_id}")
+                    .route(web::get().to(my_jcloud::api::ocs::ocs_user_by_id)),
+            )
+            .service(
                 web::resource("/{path:.*}").route(web::route().to(webdav::handlers::path_fallback)),
             )
     })
@@ -849,6 +857,199 @@ async fn auth_and_ocs() {
     assert_eq!(json["ocs"]["meta"]["statuscode"], 100);
     assert_eq!(json["ocs"]["data"]["id"], "ocsuser");
     assert!(json["ocs"]["data"]["display-name"].is_string());
+
+    server._handle.abort();
+    std::fs::remove_dir_all(&data_dir).ok();
+}
+
+/// OCS format negotiation the way the official mobile clients drive it:
+/// NextcloudKit sends `Accept: application/json` on every OCS request and
+/// parses the body as JSON unconditionally (`getUserProfile(json:)` in
+/// NextcloudKit; the app then reports "The server sent an unexpected
+/// response" when the body does not decode). Real Nextcloud honours that
+/// header (`IRequest::getFormat`: format parameter, else Accept, else XML),
+/// so the OCS endpoints must negotiate the same way. Also covers the
+/// per-user metadata endpoint the app calls right after login
+/// (`getUserMetadata`), whose visibility mirrors the real server.
+#[actix_web::test]
+async fn ocs_accept_header_negotiation_and_user_metadata() {
+    let data_dir = temp_data_dir("ocs-negotiation");
+    let server = spawn_server(data_dir.clone()).await;
+    let (username, password, _user_id) = seed_user(&server, "iosuser").await;
+    let auth = basic(&username, &password);
+
+    // An admin account, to prove cross-user visibility later on.
+    let pool = db::init_pool(&server.data_dir).await.expect("admin pool");
+    let mut cfg = config::AppConfig::default();
+    cfg.server.data_dir = server.data_dir.clone();
+    let admin = auth::users::create_user(&pool, &cfg, "iosadmin", "iosadmin@example.com", "admin")
+        .await
+        .expect("create admin");
+    let (_admin_id, admin_plain) = auth::app_passwords::create_app_password(
+        &pool,
+        &admin.id,
+        "Admin Client",
+        &cfg.auth.session_secret,
+    )
+    .await
+    .expect("admin app password");
+    let admin_auth = basic("iosadmin", &admin_plain);
+
+    // 1. The exact iOS request shape: Accept: application/json, no format
+    //    parameter -> JSON carrying every field NextcloudKit decodes.
+    let (status, headers, body) = http_with_headers(
+        server.addr,
+        "GET",
+        "/ocs/v2.php/cloud/user",
+        &[
+            ("Accept", "application/json"),
+            (auth.0.as_str(), auth.1.as_str()),
+            ("OCS-APIRequest", "true"),
+        ],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200, "accept-json -> 200");
+    assert!(
+        headers
+            .to_lowercase()
+            .contains("content-type: application/json"),
+        "json content-type negotiated from the Accept header: {headers}"
+    );
+    let json: serde_json::Value = serde_json::from_slice(&body).expect("json body");
+    assert_eq!(json["ocs"]["meta"]["statuscode"], 200, "v2 statuscode 200");
+    assert_eq!(json["ocs"]["data"]["id"], username.as_str(), "profile id");
+    assert!(
+        json["ocs"]["data"]["display-name"].is_string(),
+        "display-name"
+    );
+    assert_eq!(
+        json["ocs"]["data"]["enabled"], true,
+        "enabled for active user"
+    );
+    assert!(json["ocs"]["data"]["groups"].is_array(), "groups array");
+    for key in ["free", "used", "total", "relative", "quota"] {
+        assert!(
+            json["ocs"]["data"]["quota"][key].is_number(),
+            "quota.{key} present for the iOS profile parse"
+        );
+    }
+
+    // 2. No Accept, no format parameter -> XML, the real server's default.
+    let (status, headers, body) = http_with_headers(
+        server.addr,
+        "GET",
+        "/ocs/v2.php/cloud/user",
+        &[
+            (auth.0.as_str(), auth.1.as_str()),
+            ("OCS-APIRequest", "true"),
+        ],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200, "no negotiation -> 200");
+    assert!(
+        headers.to_lowercase().contains("content-type: text/xml"),
+        "default format stays XML: {headers}"
+    );
+    let xml = String::from_utf8_lossy(&body);
+    assert!(
+        xml.contains("<enabled>true</enabled>"),
+        "enabled in XML: {xml}"
+    );
+    assert!(xml.contains("<quota>"), "quota block in XML: {xml}");
+
+    // 3. An explicit format parameter still wins over the Accept header.
+    let (status, body) = http(
+        server.addr,
+        "GET",
+        "/ocs/v2.php/cloud/user?format=json",
+        &[
+            ("Accept", "text/xml"),
+            (auth.0.as_str(), auth.1.as_str()),
+            ("OCS-APIRequest", "true"),
+        ],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200, "format=json -> 200");
+    let json: serde_json::Value = serde_json::from_slice(&body).expect("format=json body");
+    assert_eq!(json["ocs"]["meta"]["statuscode"], 200);
+
+    // 4. Per-user metadata (the app's post-login profile refresh): own row
+    //    is readable, another user's row is not — unless you are an admin.
+    let own = format!("/ocs/v2.php/cloud/users/{username}");
+    let other = "/ocs/v2.php/cloud/users/iosadmin";
+    let (status, _) = http(
+        server.addr,
+        "GET",
+        &own,
+        &[
+            ("Accept", "application/json"),
+            (auth.0.as_str(), auth.1.as_str()),
+            ("OCS-APIRequest", "true"),
+        ],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200, "own metadata readable");
+    let (status, _) = http(
+        server.addr,
+        "GET",
+        other,
+        &[
+            ("Accept", "application/json"),
+            (auth.0.as_str(), auth.1.as_str()),
+            ("OCS-APIRequest", "true"),
+        ],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 404, "non-admin reading someone else -> 404");
+    let (status, body) = http(
+        server.addr,
+        "GET",
+        &format!("/ocs/v2.php/cloud/users/{username}"),
+        &[
+            ("Accept", "application/json"),
+            (admin_auth.0.as_str(), admin_auth.1.as_str()),
+            ("OCS-APIRequest", "true"),
+        ],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200, "admin reads any row");
+    let json: serde_json::Value = serde_json::from_slice(&body).expect("admin json body");
+    assert_eq!(
+        json["ocs"]["data"]["id"],
+        username.as_str(),
+        "admin sees target row"
+    );
+    assert_eq!(
+        json["ocs"]["data"]["groups"].as_array().map(|g| g.len()),
+        Some(0),
+        "target is not an admin"
+    );
+
+    // The admin's own profile carries the admin group.
+    let (status, body) = http(
+        server.addr,
+        "GET",
+        "/ocs/v2.php/cloud/users/iosadmin",
+        &[
+            ("Accept", "application/json"),
+            (admin_auth.0.as_str(), admin_auth.1.as_str()),
+            ("OCS-APIRequest", "true"),
+        ],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200, "admin reads own row");
+    let json: serde_json::Value = serde_json::from_slice(&body).expect("admin own body");
+    assert_eq!(
+        json["ocs"]["data"]["groups"][0], "admin",
+        "admin profile carries the admin group"
+    );
 
     server._handle.abort();
     std::fs::remove_dir_all(&data_dir).ok();
