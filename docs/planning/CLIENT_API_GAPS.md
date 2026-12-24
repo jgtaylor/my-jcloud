@@ -206,9 +206,10 @@ Today `path_fallback` resolves *any* GET into the user's files tree, so
   envelope for `ocs/`, plain 404 otherwise — instead of files-tree
   resolution. Bare storage paths (KIO's `webdav://host/` mounts) keep
   current behavior.
-- **Acceptance:** no `tree="files"` dispatch lines for `ocs/` or
-  `index.php/` URLs in the log; KIO mount behavior unchanged (regression
-  test in `tests/webdav.rs`).
+- **DONE** (`1f4f80e`): `path_fallback` guards `ocs/` (OCS 404 envelope via
+  `ocs_not_found_response`), `index.php/` / `apps/` / `core/` (plain 404)
+  before files-tree resolution; KIO bare-path behavior unchanged
+  (`tests/webdav.rs::path_fallback_api_prefixes_404_structured`).
 
 ### CS6. Docs + production re-verification — ongoing
 

@@ -289,7 +289,10 @@ A download (root file, child file, or folder zip) increments the share's
   any unmatched path resolve into the authenticated user's files tree, so a
   client mounted at `webdav://host/` can act on children against that base
   (a stock Nextcloud folds them into the DAV root the same way). Other
-  methods on unknown paths keep the default empty 404.
+  methods on unknown paths keep the default empty 404. API prefixes are
+  never storage paths: unknown `ocs/` URLs answer the OCS 404 envelope
+  (`<status>failed</status>`, `<statuscode>404</statuscode>`), and unknown
+  `index.php/` / `apps/` / `core/` URLs a plain empty 404 (CS5).
 - `/remote.php/dav/uploads/{username}/{upload_id}/**` — chunked-upload
   protocol (OCA `X-OC-File-Id`, `OC-Total-Length` quota pre-check).
 - `/remote.php/dav/trashbin/{username}/**` — trashbin listing/restore/delete.
