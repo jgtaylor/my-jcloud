@@ -86,7 +86,7 @@ fn etag_list_matches(requested: &str, current: &str) -> bool {
 /// rendered body and a matching `If-None-Match` request answers 304 — the
 /// capabilities document changes only with configuration, so clients can
 /// cache it aggressively.
-fn ocs_response(
+pub(crate) fn ocs_response(
     req: &HttpRequest,
     data_xml: &str,
     data_json: &Value,

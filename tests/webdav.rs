@@ -109,6 +109,18 @@ async fn spawn_server_with(data_dir: PathBuf, version: Option<&str>) -> TestServ
             .service(my_jcloud::api::status::status_php)
             .service(my_jcloud::api::avatar::avatar_index_php)
             .service(my_jcloud::api::avatar::avatar_legacy)
+            .service(my_jcloud::api::apps::dashboard::widgets)
+            .service(my_jcloud::api::apps::dashboard::widget_items)
+            .service(my_jcloud::api::apps::search_providers::providers)
+            .service(my_jcloud::api::apps::search_providers::provider_search)
+            .service(
+                web::resource("/ocs/v2.php/apps/{tail:.*}")
+                    .route(web::get().to(my_jcloud::api::apps::unknown_app)),
+            )
+            .service(
+                web::resource("/ocs/v1.php/apps/{tail:.*}")
+                    .route(web::get().to(my_jcloud::api::apps::unknown_app)),
+            )
             .service(
                 web::resource("/remote.php/dav/files/{username}")
                     .route(web::route().to(webdav::handlers::files_root)),
@@ -2868,6 +2880,150 @@ async fn avatar_public_png_etag_and_clamp() {
     )
     .await;
     assert_eq!(status, 200, "oversize clamps to 1024");
+
+    server._handle.abort();
+    std::fs::remove_dir_all(&data_dir).ok();
+}
+
+/// CS4: dashboard stub answers protocol-valid empty data; search
+/// providers list `files` and search returns NKSearchResult entries
+/// from the CS1 engine; unknown apps/providers answer the OCS 404.
+#[actix_web::test]
+async fn ocs_apps_dashboard_search_providers_and_unknown_app() {
+    let data_dir = temp_data_dir("cs4-ocs-apps");
+    let server = spawn_server(data_dir.clone()).await;
+    let (username, password, _) = seed_user(&server, "walter").await;
+    seed_search_tree(&server, &username, &password).await;
+    let auth = basic(&username, &password);
+    let ocs_headers: [(String, String); 2] = [
+        (auth.0.clone(), auth.1.clone()),
+        ("OCS-APIRequest".to_string(), "true".to_string()),
+    ];
+
+    // Dashboard widgets: empty object, JSON and XML.
+    let (status, _, body) = http_with_headers(
+        server.addr,
+        "GET",
+        "/ocs/v2.php/apps/dashboard/api/v1/widgets?format=json",
+        &ocs_headers,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert!(
+        String::from_utf8_lossy(&body).contains(r#""data":{}"#),
+        "empty widgets data: {}",
+        String::from_utf8_lossy(&body)
+    );
+    let (status, _, body) = http_with_headers(
+        server.addr,
+        "GET",
+        "/ocs/v2.php/apps/dashboard/api/v1/widgets",
+        &ocs_headers,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert!(
+        String::from_utf8_lossy(&body).contains("<statuscode>200</statuscode>"),
+        "XML widgets envelope: {}",
+        String::from_utf8_lossy(&body)
+    );
+
+    // Missing OCS-APIRequest header -> 412, like every OCS controller.
+    let (status, _, _) = http_with_headers(
+        server.addr,
+        "GET",
+        "/ocs/v2.php/apps/dashboard/api/v1/widgets",
+        &[(auth.0.clone(), auth.1.clone())],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 412, "OCS gate applies to app controllers");
+
+    // Providers list.
+    let (status, _, body) = http_with_headers(
+        server.addr,
+        "GET",
+        "/ocs/v2.php/search/providers?format=json",
+        &ocs_headers,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200);
+    let text = String::from_utf8_lossy(&body);
+    assert!(
+        text.contains(r#""id":"files""#) && text.contains(r#""name":"Files""#),
+        "files provider: {text}"
+    );
+
+    // Provider search finds the seeded file, NKSearchResult-shaped.
+    let (status, _, body) = http_with_headers(
+        server.addr,
+        "GET",
+        "/ocs/v2.php/search/providers/files/search?term=notes&format=json",
+        &ocs_headers,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200);
+    let text = String::from_utf8_lossy(&body);
+    assert!(text.contains(r#""title":"notes.md""#), "entry title: {text}");
+    assert!(
+        text.contains(r#""resourceUrl":"/remote.php/dav/files/walter/Documents/notes.md""#),
+        "resourceUrl: {text}"
+    );
+    assert!(text.contains(r#""fileId""#) && text.contains(r#""path":"Documents/notes.md""#), "attributes: {text}");
+    assert!(
+        !text.contains("other.txt"),
+        "only matching entries: {text}"
+    );
+
+    // Pagination: limit=1 over two matches is paginated with a cursor.
+    let (status, _, body) = http_with_headers(
+        server.addr,
+        "GET",
+        "/ocs/v2.php/search/providers/files/search?term=s&limit=1&format=json",
+        &ocs_headers,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200);
+    let text = String::from_utf8_lossy(&body);
+    assert!(
+        text.contains(r#""isPaginated":true"#) && text.contains(r#""cursor":"1""#),
+        "paginated cursor: {text}"
+    );
+
+    // Unknown provider and unknown app -> OCS 404 envelope.
+    let (status, _, body) = http_with_headers(
+        server.addr,
+        "GET",
+        "/ocs/v2.php/search/providers/gallery/search?term=x",
+        &ocs_headers,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 404, "unknown provider -> 404");
+    assert!(
+        String::from_utf8_lossy(&body).contains("<status>failed</status>"),
+        "provider 404 envelope: {}",
+        String::from_utf8_lossy(&body)
+    );
+    let (status, _, body) = http_with_headers(
+        server.addr,
+        "GET",
+        "/ocs/v2.php/apps/gallery/api/v1/photos",
+        &ocs_headers,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 404, "unknown app -> 404");
+    let text = String::from_utf8_lossy(&body);
+    assert!(
+        text.contains("<status>failed</status>") && text.contains("<statuscode>404</statuscode>"),
+        "app 404 envelope: {text}"
+    );
 
     server._handle.abort();
     std::fs::remove_dir_all(&data_dir).ok();

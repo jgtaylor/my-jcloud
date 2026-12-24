@@ -190,6 +190,20 @@ async fn run() -> anyhow::Result<()> {
                 web::resource("/ocs/v1.php/cloud/users/{user_id}")
                     .route(web::get().to(api::ocs::ocs_user_by_id)),
             )
+            // OCS apps (CS4): dashboard stub + unified-search providers,
+            // then the unknown-app OCS 404 catch-all.
+            .service(api::apps::dashboard::widgets)
+            .service(api::apps::dashboard::widget_items)
+            .service(api::apps::search_providers::providers)
+            .service(api::apps::search_providers::provider_search)
+            .service(
+                web::resource("/ocs/v2.php/apps/{tail:.*}")
+                    .route(web::get().to(api::apps::unknown_app)),
+            )
+            .service(
+                web::resource("/ocs/v1.php/apps/{tail:.*}")
+                    .route(web::get().to(api::apps::unknown_app)),
+            )
             // Web UI (HTMX + askama)
             .service(
                 // `/` is the UI front door (GET → /files) and the DAV root
