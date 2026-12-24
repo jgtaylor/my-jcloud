@@ -1,3 +1,23 @@
+my-jcloud (0.1.0-4) unstable; urgency=medium
+
+  * WebDAV SEARCH and REPORT file search (CS1): RFC 5323
+    d:searchrequest (like on displayname, eq on oc:fileid, scope/depth)
+    and REPORT oc:search-files, served from the files_metadata index.
+  * Favorites (CS2): PROPPATCH toggles oc:favorite; propstat emits it;
+    REPORT oc:filter-files filters on it (migration 0005).
+  * Generated user avatars (CS3): GET /index.php/avatar/{user}/{size}
+    (and legacy /avatar/...) serving deterministic initials-on-color
+    PNGs, public with ETag caching.
+  * OCS "apps" surface (CS4): dashboard widgets/widget-items answer
+    protocol-valid empty data; unified search providers
+    (ocs/v2.php/search/providers) return NKSearchResult entries from
+    the file index; unknown apps answer a proper OCS 404 envelope.
+  * Routing hygiene (CS5): unknown ocs/ URLs answer the OCS 404
+    envelope and unknown index.php/ apps/ core/ URLs a plain 404,
+    instead of falling through to the files tree.
+
+ -- Joshua Taylor <sonicbphuct@gmail.com>  Thu, 24 Dec 2026 23:50:00 +0100
+
 my-jcloud (0.1.0-3) unstable; urgency=medium
 
   * OCS endpoints now negotiate the wire format the way real Nextcloud
