@@ -21,7 +21,9 @@ docs/
 │   └── TESTING_CHECKLISTS.md
 ├── planning/            ← "what should exist" — backlog, one item = one ID
 │   ├── FEATURE_TRIAGE.md        (M/D/V items + acceptance criteria)
-│   └── OPTIMIZATION_CANDIDATES.md (tiered candidates + checkboxes)
+│   ├── OPTIMIZATION_CANDIDATES.md (tiered candidates + checkboxes)
+│   ├── CLIENT_API_GAPS.md       (CS items: SEARCH/REPORT, avatars, OCS apps)
+│   └── PLUGIN_ARCHITECTURE.md   (PA items: plugin options, parity roadmap)
 ├── history/             ← append-only; never rewrite older entries
 │   ├── PROJECT_STATUS.md        (full work log, §2.x entries)
 │   ├── IRL_TESTS.md             (dated test-session log)
@@ -29,7 +31,9 @@ docs/
 │   └── MANAGEMENT_AND_LIFECYCLE.md (FROZEN design intent)
 └── reviews/             ← immutable dated snapshots
     ├── Muse-Glimmer-SEC-ARCH-REVIEW.md
-    └── JCLOUD-MEDIA-AUDIT-2026-12-22.md
+    ├── JCLOUD-MEDIA-AUDIT-2026-12-22.md
+    └── NC-RESEARCH-2026-12-24-{core-architecture,caldav-carddav,
+        document-editing,rust-plugin-runtimes}.md  (Nextcloud parity research)
 ```
 
 ## Reading paths
