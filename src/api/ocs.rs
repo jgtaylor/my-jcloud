@@ -236,6 +236,44 @@ fn capabilities_payload(config: &AppConfig) -> &'static (String, Value) {
     })
 }
 
+/// 404 in the OCS envelope for an unknown OCS route — the shape real
+/// Nextcloud answers for a disabled or uninstalled app
+/// (`<status>failed</status>`, `<statuscode>404</statuscode>`), so clients
+/// degrade quietly instead of logging a bare files-tree 404. Shared by the
+/// `path_fallback` hygiene guard (CS5) and the unknown-app catch-all (CS4).
+/// Gate-free: this is a catch-all for routes that do not exist, not a
+/// controller; registered real OCS routes still gate themselves.
+pub(crate) fn ocs_not_found_response(req: &HttpRequest) -> HttpResponse {
+    let format = requested_format(req).unwrap_or_else(|| "xml".to_string());
+    if format == "json" {
+        let body = json!({
+            "ocs": {
+                "meta": {
+                    "status": "failed",
+                    "statuscode": 404,
+                    "message": "Not Found",
+                },
+                "data": Value::Null,
+            }
+        })
+        .to_string();
+        return HttpResponse::NotFound()
+            .content_type("application/json; charset=utf-8")
+            .body(body);
+    }
+    let xml = "<?xml version=\"1.0\"?>\n<ocs>\n \
+             <meta>\n  \
+              <status>failed</status>\n  \
+              <statuscode>404</statuscode>\n  \
+              <message>Not Found</message>\n \
+             </meta>\n \
+             <data/>\n\
+            </ocs>\n";
+    HttpResponse::NotFound()
+        .content_type("text/xml; charset=UTF-8")
+        .body(xml)
+}
+
 /// `GET /ocs/v1.php/cloud/capabilities` and `/ocs/v2.php/cloud/capabilities`
 ///
 /// Reports server capabilities (version, dav, webdav, files sharing, …) in

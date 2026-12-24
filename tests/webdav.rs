@@ -2439,3 +2439,63 @@ async fn dav_root_discovery() {
     server._handle.abort();
     std::fs::remove_dir_all(&data_dir).ok();
 }
+
+/// CS5: API prefixes never resolve into the files tree. Unknown `ocs/`
+/// URLs answer the OCS 404 envelope; unknown `index.php/` / `apps/` /
+/// `core/` URLs answer a plain 404. Bare storage paths (KIO mounts) keep
+/// resolving into the files tree.
+#[actix_web::test]
+async fn path_fallback_api_prefixes_404_structured() {
+    let data_dir = temp_data_dir("cs5-api-prefixes");
+    let server = spawn_server(data_dir.clone()).await;
+    let (username, password, _) = seed_user(&server, "walter").await;
+    let auth = basic(&username, &password);
+    let auth_slice: [(String, String); 1] = [(auth.0.clone(), auth.1.clone())];
+
+    // Unknown OCS route -> OCS 404 envelope (status failed, statuscode 404).
+    let (status, _, body) = http_with_headers(
+        server.addr,
+        "GET",
+        "/ocs/v2.php/apps/dashboard/api/v1/widgets",
+        &[
+            (auth.0.clone(), auth.1.clone()),
+            ("OCS-APIRequest".to_string(), "true".to_string()),
+        ],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 404, "unknown OCS route -> 404");
+    let text = String::from_utf8_lossy(&body);
+    assert!(
+        text.contains("<status>failed</status>") && text.contains("<statuscode>404</statuscode>"),
+        "OCS 404 envelope: {text}"
+    );
+
+    // Unknown index.php / apps / core URLs -> plain 404.
+    for path in [
+        "/index.php/avatar/walter/64",
+        "/apps/someapp/page",
+        "/core/js/oc.js",
+    ] {
+        let (status, _, body) = http_with_headers(server.addr, "GET", path, &auth_slice, b"").await;
+        assert_eq!(status, 404, "{path} -> 404");
+        assert!(body.is_empty(), "{path} keeps the empty 404 body");
+    }
+
+    // KIO regression: bare storage paths still resolve into the files tree.
+    let (status, _) = http(
+        server.addr,
+        "PUT",
+        "/kio-mounted.txt",
+        &auth_slice,
+        b"from the mount",
+    )
+    .await;
+    assert_eq!(status, 201, "bare PUT still lands in the files tree");
+    let (status, body) = http(server.addr, "GET", "/kio-mounted.txt", &auth_slice, b"").await;
+    assert_eq!(status, 200, "bare GET still downloads from the files tree");
+    assert_eq!(body, b"from the mount");
+
+    server._handle.abort();
+    std::fs::remove_dir_all(&data_dir).ok();
+}

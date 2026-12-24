@@ -7,6 +7,7 @@ use std::time::SystemTime;
 use actix_web::{HttpRequest, HttpResponse, ResponseError, http::header::HeaderMap, web};
 use futures_util::StreamExt;
 
+use crate::api::ocs;
 use crate::auth::extractor::authenticate_dav;
 use crate::auth::users::UserRow;
 use crate::config::AppConfig;
@@ -112,6 +113,16 @@ pub async fn path_fallback(
     pool: web::Data<sqlx::SqlitePool>,
     config: web::Data<AppConfig>,
 ) -> HttpResponse {
+    // API prefixes are never storage paths: `ocs/` gets the OCS 404
+    // envelope and `index.php/` / `apps/` / `core/` a plain 404, instead of
+    // a misleading files-tree dispatch + 404 (CS5). Registered routes win
+    // first, so only unknown URLs under these prefixes reach this guard.
+    let rel = req.path().trim_start_matches('/').to_string();
+    match rel.split('/').next().unwrap_or_default() {
+        "ocs" => return ocs::ocs_not_found_response(&req),
+        "index.php" | "apps" | "core" => return HttpResponse::NotFound().finish(),
+        _ => {}
+    }
     // Match on the string form: `http` 1.x's `Method` enum only carries the
     // standard methods, so DAV extensions (PROPFIND, MKCOL, …) are only
     // reachable via `as_str()` — the same trick `run()` uses. GET joins the
@@ -124,7 +135,6 @@ pub async fn path_fallback(
     if !is_dav {
         return HttpResponse::NotFound().finish();
     }
-    let rel = req.path().trim_start_matches('/').to_string();
     dispatch_authed(req, payload, pool, config, rel, DavTree::Files).await
 }
 
