@@ -304,7 +304,7 @@ Document editing ladder (from `docs/reviews/NC-RESEARCH-2026-12-24-document-edit
 | A | CodeMirror 6 + md preview + highlighting + ETag conflict on save | S | jcloud-web | — |
 | E | Text/PDF/office previews + cache (LibreOffice headless or converter) | S–M | jcloud-web | — |
 | C | Embedded `yrs` WebSocket collaborative editing (CodeMirror+yjs client) | M–L | jcloud-web | A, B |
-| D | Office editing via Collabora WOPI or OnlyOffice JWT (extra container) | L | jcloud-web | B |
+| D | Office editing via Collabora WOPI (extra container) — **decided 2026-12-24; OnlyOffice dropped** | L | jcloud-web | B |
 | F | directEditing + openlocaleditor OCS emulation for official clients | S | official-client | C |
 
 Sequencing: **B → A → E → C → D → F**. B is the only editing rung with
@@ -426,9 +426,13 @@ one feature/plugin with a stable ID prefix.
 1. **Async WIT ↔ actix bridge** — the PA-3 spike item (main technical risk).
 2. `yrs` maturity for long-lived shared docs under many concurrent sessions —
    benchmark before committing rung C (UNVERIFIED at production scale).
-3. Collabora vs OnlyOffice container choice — operator preference; both are
-   AGPL-family; the two auth models (opaque WOPI token vs JWT) are not
-   interchangeable.
+3. ~~Collabora vs OnlyOffice container choice~~ — **DECIDED 2026-12-24
+   (user sign-off): Collabora Online via WOPI.** Rationale: WOPI lock ops
+   (`X-WOPI-Lock`) map onto the rung-B lock tokens instead of a second
+   lock table; WOPI is a public protocol vs Ascensio's vendor API; the
+   same container's `/cool/convert-to` covers rung-E previews; opaque
+   fileId-bound tokens vs a shared JWT secret. OnlyOffice remains viable
+   but is dropped.
 4. Whether a third-party plugin ecosystem is actually a goal — if not, PA-3/4
    can be deferred indefinitely and PA-O1 alone carries parity.
 5. Sabre internals (server core, ACL plugin, VObject) are not vendored in the

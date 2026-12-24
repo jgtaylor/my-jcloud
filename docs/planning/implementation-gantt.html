@@ -97,7 +97,9 @@
   <div class="notes">
     <h2>How to read this chart</h2>
     <ul>
-      <li><strong>Choice groups</strong> (Office editing engine, WASM plugin runtime) show every alternative on the same dates.
+      <li>Hover any bar for its dates, hours, and source document (including its
+        triage item, e.g. D27 / V5, where one exists).</li>
+      <li><strong>Choice groups</strong> (WASM plugin runtime) show every alternative on the same dates.
         Pick one <em>before</em> the group starts; the others are not built and add no time. Green = the recommendation;
         yellow = viable with trade-offs; red = rejected (cdylib: Rust ABI instability + a segfault kills the whole server).</li>
       <li><strong>Optional work</strong> (yellow, bottom group) is not on the critical path — do it any time after its
@@ -121,13 +123,13 @@ const START = "2027-01-03";           // requested start; 3 Jan is a Sunday, so 
 const HOLIDAYS = new Set(["2027-01-01", "2028-01-01"]);
 const TASKS = [
   {phase:"Silence the client 404s"},
-  {name:"Routing hygiene — stop API URLs landing in the files tree", hours:8,  kind:"task", color:"task", src:"Client API gaps — routing hygiene"},
-  {name:"File search over WebDAV (SEARCH + REPORT)",                 hours:40, kind:"task", color:"task", src:"Client API gaps — WebDAV file search"},
+  {name:"Routing hygiene — stop API URLs landing in the files tree", hours:8,  kind:"task", color:"task", src:"Client API gaps — routing hygiene (CS5; defect fix, CLIENT_API_GAPS-only)"},
+  {name:"File search over WebDAV (SEARCH + REPORT)",                 hours:40, kind:"task", color:"task", src:"Client API gaps — WebDAV file search (CS1) · FEATURE_TRIAGE D27"},
   {name:"Milestone 1 — File search live",                            hours:0,  kind:"milestone"},
-  {name:"Generated user avatars",                                    hours:8,  kind:"task", color:"task", src:"Client API gaps — user avatars"},
-  {name:"OCS app endpoints — dashboard & unified search",            hours:24, kind:"task", color:"task", src:"Client API gaps — OCS apps surface"},
-  {name:"Favorites — mark and list",                                 hours:24, kind:"task", color:"task", src:"Client API gaps — favorites"},
-  {name:"Docs update & on-device re-verification",                   hours:8,  kind:"task", color:"task", src:"Client API gaps — docs & V5"},
+  {name:"Generated user avatars",                                    hours:8,  kind:"task", color:"task", src:"Client API gaps — user avatars (CS3) · FEATURE_TRIAGE D28"},
+  {name:"OCS app endpoints — dashboard & unified search",            hours:24, kind:"task", color:"task", src:"Client API gaps — OCS apps surface (CS4) · FEATURE_TRIAGE D29 — blocked by CS1 + CS5"},
+  {name:"Favorites — mark and list",                                 hours:24, kind:"task", color:"task", src:"Client API gaps — favorites (CS2) · FEATURE_TRIAGE D18 — blocked by CS1 + D18"},
+  {name:"Docs update & on-device re-verification",                   hours:8,  kind:"task", color:"task", src:"Client API gaps — docs & re-verification (CS6) · FEATURE_TRIAGE V5 — blocked by CS1–CS4"},
   {name:"Milestone 2 — iOS client fully quiet",                      hours:0,  kind:"milestone"},
 
   {phase:"Plugin foundation"},
@@ -159,8 +161,7 @@ const TASKS = [
   {name:"File previews (text, PDF, Office)",                         hours:16, kind:"task", color:"task", src:"Editing ladder — previews"},
   {name:"Collaborative editing with live cursors",                   hours:44, kind:"task", color:"task", src:"Editing ladder — yrs WebSocket collab"},
   {name:"Milestone 7 — Collaborative web editing",                   hours:0,  kind:"milestone"},
-  {group:"office", name:"Office editing — Collabora",                hours:60, kind:"choice", color:"green", tag:"Recommended", src:"Editing ladder — Collabora WOPI"},
-  {group:"office", name:"Office editing — OnlyOffice",               hours:60, kind:"choice", color:"yellow", tag:"Alternative", src:"Editing ladder — OnlyOffice JWT"},
+  {name:"Office editing — Collabora (WOPI)",                          hours:60, kind:"task", color:"task", src:"Editing ladder — Collabora WOPI (decided 2026-12-24)"},
   {name:"Official-client editor integration",                        hours:8,  kind:"task", color:"task", src:"Editing ladder — directEditing / openlocaleditor"},
   {name:"Milestone 8 — Official clients open documents in the editor", hours:0, kind:"milestone"},
 
