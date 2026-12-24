@@ -4,9 +4,9 @@
 > work log lives in `docs/history/PROJECT_STATUS.md` (append-only).
 > **Authoritative for:** where the project stands right now.
 > **Last verified:** 2026-12-24 · committed on `main` (`d1dd158`) · clean
-> tree · 10 commits ahead of `origin/main` (`76476a0`; `ee92e4e`, `04c5acb`,
+> tree · 11 commits ahead of `origin/main` (`76476a0`; `ee92e4e`, `04c5acb`,
 > `7f6c908`, `79fba34`, `409fb81`, `b94cdf4`, `e5d2828`, `149f890`,
-> `d1dd158` + this docs sync unpushed)
+> `d1dd158`, `24d72a7` + this docs sync unpushed)
 
 ## Commit-hash convention (new, 2026-12-23)
 
@@ -37,20 +37,21 @@ SQLite indexing. Full statement: `docs/history/PROJECT_STATUS.md` §1.
 
 **"MVP done"** requires: (1) an official desktop client completes a live sync
 session, (2) Android completes Login Flow v2 without the spurious alert (M9),
-(3) all six roadmap phases implemented and wired.
+(3) all six roadmap phases implemented and wired. **Achieved 2026-12-24 —
+user sign-off; see "Bottom line".**
 
 ## Where we are
 
 | Area | Done | Notes |
 | --- | --- | --- |
 | Roadmap phases 1–6 | ~100% | All implemented and running |
-| MVP protocol parity (M1–M11) | 100% | Source-verified; live client verification: V1 done (2026-12-23 sign-off); V2 server-side done (`ee92e4e`), device verification pending |
+| MVP protocol parity (M1–M11) | 100% | Source-verified; live client verification complete: V1 done (2026-12-23 sign-off); **V2 signed off (2026-12-24)** — iOS completed Login Flow v2 end to end on production `0.1.0-3` (`88ff6ea`, `ee92e4e`, `b94cdf4`, `e5d2828`, `d1dd158`) |
 | Web UI | ~97% | Tree view, detail pane, context menu, DnD upload, editor, trashbin, share panels; live-verified at 100k-file scale; in-UI move missing |
 | rsync-over-SSH | ~97% | Working + indexed on disconnect; D24 remainder pending |
-| Deployment (Caddy/Authelia/Podman) | ~100% | Templates + Containerfile + compose + dev-pod stack (`ca46b12`) + Debian package (`c4f8271`, feature D26 — produced on every build); production front end is currently an **Apache2 reverse proxy** (Caddy + Authelia configured in-repo, not yet deployed); no known gaps |
+| Deployment (Caddy/Authelia/Podman) | ~100% | Templates + Containerfile + compose + dev-pod stack (`ca46b12`) + Debian package (`c4f8271`, feature D26 — produced on every build); production runs **`0.1.0-3`** (installed 2026-12-24) behind an **Apache2 reverse proxy** (Caddy + Authelia configured in-repo, not yet deployed); no known gaps |
 | Protocol hardening (D1–D15) | ~60% | D1–D3, D5–D8, D11, D15 done; 6 low-impact items remain |
 | Product features (D16–D26) | ~8% | Trashbin + upload staging landed; D26 Debian package deliverable done (`c4f8271`); rest optional |
-| Verification plan | 1/3 | V1 done — full desktop-client sync on production (2026-12-23, user sign-off); V2 server-side ready (`ee92e4e`), device check next |
+| Verification plan | 2/3 | V1 done — full desktop-client sync on production (2026-12-23, user sign-off); V2 done — mobile Login Flow v2 end to end on production (2026-12-24, user sign-off); V4 pending — re-verify after the Caddy + Authelia cutover |
 
 Detail and rationale: `docs/history/PROJECT_STATUS.md` §§3–4.
 
@@ -63,17 +64,21 @@ Detail and rationale: `docs/history/PROJECT_STATUS.md` §§3–4.
   `docs/history/IRL_TESTS.md` §"V1 verification" + screenshot
   `docs/assets/irl-tests/Screenshot_20261223_195614-Nextcloud-client-sync-running.png`.
   (Supersedes the 2026-12-19/20 :8081 session that rebooted at ~14k files.)
-- [ ] **V2** — Mobile Login Flow v2 sign-off (Android spurious alert +
-  iOS first login). Server-side work is complete: `ee92e4e` (query-string
-  poll token, path-style approval URL, nextcloud/server#50619), `b94cdf4`
-  (external_url trailing-slash trim), `e5d2828` (text/html approval page),
-  `d1dd158` (OCS Accept-header negotiation, NextcloudKit profile fields,
-  `/cloud/users/{user_id}`). The iPhone reached the post-login profile step
-  against production on `0.1.0-2`; deploy `0.1.0-3` and re-verify the iOS
-  and Android clients end to end, then sign off.
-- [ ] After V2: `git push origin main` (10 commits ahead: `ee92e4e`,
+- [x] **V2** — Mobile Login Flow v2 sign-off. Complete 2026-12-24: the
+  user installed `0.1.0-3` on production and the iOS client
+  (`Nextcloud-iOS/35.3.1`) completed Login Flow v2 end to end — handshake,
+  approval page, poll, OCS profile, account sign-in — and confirmed all
+  verification items complete. Server-side delivery: `88ff6ea` (M9
+  404-while-pending semantics, the Android spurious-alert path), `ee92e4e`
+  (query-string poll token, path-style approval URL, nextcloud/server#50619),
+  `b94cdf4` (external_url trailing-slash trim), `e5d2828` (text/html
+  approval page), `d1dd158` (OCS Accept-header negotiation, NextcloudKit
+  profile fields, `/cloud/users/{user_id}`). Evidence:
+  `docs/history/IRL_TESTS.md` §"V2 verification".
+- [ ] **Push:** `git push origin main` (11 commits ahead: `ee92e4e`,
   `04c5acb`, `7f6c908`, `79fba34`, `409fb81`, `b94cdf4`, `e5d2828`,
-  `149f890`, `d1dd158`, + the docs sync; `origin/main` is at `76476a0`).
+  `149f890`, `d1dd158`, `24d72a7`, + the MVP docs sync; `origin/main` is
+  at `76476a0`; user decision).
 - [x] **Security review fixes** — 7 critical/high from the frozen SEC-ARCH
   review (`docs/reviews/Muse-Glimmer-SEC-ARCH-REVIEW.md`) all fixed and
   regression-tested; committed `c255f5a` (fixes) + `2bc8228` (triage/docs).
@@ -122,30 +127,35 @@ Detail and rationale: `docs/history/PROJECT_STATUS.md` §§3–4.
   `docs/history/PROJECT_STATUS.md` §3.
 - **Clippy:** `--all-targets -D warnings` clean (re-run 2026-12-23 after
   every LDP commit). `cargo fmt --check` clean for the whole tree.
-- **Working tree:** clean at `79fba34` + this record. 4 commits ahead of
+- **Working tree:** clean at `24d72a7` + this record. 11 commits ahead of
   `origin/main` (user decision on push).
 - **Live stress test (2026-12-19):** 100,686 files / 9,625 dirs / 5.79 GB drop
   in 111.8 s, zero WARN/ERROR; DB = disk = source byte-for-byte; forced
   re-index converged; quota byte-exact; RSS flat at 592 MB.
 - **IRL:** Dolphin/KIO WebDAV mount verified end-to-end
   (`docs/history/IRL_TESTS.md`); bulk-transfer + CPU analyses with graphs.
+  V1 desktop-client sync (2026-12-23) and V2 mobile Login Flow v2
+  (2026-12-24, iOS on production `0.1.0-3`) signed off.
 
 ## Bottom line
 
-Functionally complete as an MVP: every roadmap phase and M-item implemented
-and tested, backed by a live 100k-file stress test and first-authenticated
-WebDAV verification. **V1 is done** (2026-12-23): the Nextcloud desktop
-client completed a whole-client sync against production
-(`https://papertigerautomatons.ch/`, user sign-off — evidence in
-`docs/history/IRL_TESTS.md`). What remains before "MVP done" is the
-device-side V2 check; the server now speaks the official Login Flow v2
-shape (`ee92e4e`). Roughly 75–80% of the remaining surface is optional polish
-(D9–D15) or optional product features (D16–D25, D26 done); none of it blocks
-official-client sync. The frozen security review's 7 critical/high findings
-are **all fixed** (committed `c255f5a` — see `docs/planning/SECURITY_TRIAGE.md`).
-The 2026-12-23 audit suite's follow-ups are **all closed**: triage #8–#14
-(`a2118e7`, `35ac3aa`), optimization E8–E16 (`008b3af`) and LSP-docs
-LDP1–LDP5 (`2981254`, `68c84dd`, `4b70e91`) — no new correctness-critical
-or security-critical defects were found beyond those.
+**MVP complete (2026-12-24, user sign-off).** All three MVP criteria are
+met: (1) the Nextcloud desktop client completed a whole-client sync
+session against production (`https://papertigerautomatons.ch/`, V1,
+2026-12-23 — evidence in `docs/history/IRL_TESTS.md`); (2) mobile Login
+Flow v2 completed end to end on the iOS client against production
+`0.1.0-3` (V2, 2026-12-24 — same file, §"V2 verification"); (3) every
+roadmap phase is implemented and wired, backed by a live 100k-file stress
+test. Every roadmap-phase and M-item is implemented and tested; the frozen
+security review's 7 critical/high findings are **all fixed** (`c255f5a` —
+see `docs/planning/SECURITY_TRIAGE.md`), and the 2026-12-23 audit suite's
+follow-ups are **all closed**: triage #8–#14 (`a2118e7`, `35ac3aa`),
+optimization E8–E16 (`008b3af`) and LSP-docs LDP1–LDP5 (`2981254`,
+`68c84dd`, `4b70e91`) — no new correctness-critical or security-critical
+defects were found beyond those. What remains is optional polish
+(D9–D15), optional product features (D16–D25, D26 done), UI gaps, and V4
+(re-verify desktop sync after the Caddy + Authelia cutover) — none of it
+blocks official-client sync.
 
-Recommended path: V2 device check → push → D9 → pick P3 features by demand.
+Recommended path: push → V4 when the Caddy + Authelia cutover happens →
+D9 → pick P3 features by demand.

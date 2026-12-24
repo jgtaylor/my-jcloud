@@ -1377,3 +1377,27 @@ query-poll 200 with app password); clippy `--all-targets -D warnings`
 clean; `cargo fmt --check` clean. The packaged service was rebuilt and
 upgraded on the same pass. Remaining for MVP "done": the V2 **device**
 check (real iPhone/Android clients against a build with `ee92e4e`).
+### 2026-12-24 — MVP complete: V2 mobile Login Flow v2 signed off on production
+
+The iOS client (`Nextcloud-iOS/35.3.1`) completed Login Flow v2 end to end
+against production after `my-jcloud_0.1.0-3_amd64.deb` was installed on
+`cloud1`, and the user confirmed all verification items complete — closing
+the MVP criteria (V1 desktop sync 2026-12-23 + V2 mobile 2026-12-24 +
+roadmap phases 1–6). The final defect was OCS format negotiation: the iOS
+client sends `Accept: application/json` with no `?format=json` and
+NextcloudKit parses the body as JSON unconditionally, while our OCS layer
+only honoured the query parameter and answered XML — `getUserProfile`
+returned nil, `NCAccount.createAccount` threw `NKError.invalidData`, and
+the app showed "The server sent an unexpected response." Fixed in `d1dd158`
+by mirroring the real server's `IRequest::getFormat()` (query `format`
+param wins, else the first `application/<suffix>` Accept entry, else XML;
+content types per `OCS\ApiHelper::setContentType`), adding the
+NextcloudKit-decoded profile fields (`enabled`, `groups`, full quota
+object) and the `/ocs/v1.php|v2.php/cloud/users/{user_id}` endpoint.
+Regression test `ocs_accept_header_negotiation_and_user_metadata` pins all
+three request shapes. Gates: **108/108** `cargo test --workspace`, clippy
+and fmt clean. The full defect chain the user walked through in production
+logs — trailing-slash poll URLs (`b94cdf4`), missing `text/html` on the
+approval page (`e5d2828`), and this negotiation fix — is reconstructed in
+`docs/history/IRL_TESTS.md` §"V2 verification". 11 commits ahead of
+`origin/main` at sign-off; push is a user decision.

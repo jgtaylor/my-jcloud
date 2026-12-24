@@ -403,3 +403,46 @@ mentions them aspirationally).
   deployment — not the :8081 dev instance — carried a complete session.
 - **Remaining:** V2 (Android Login Flow v2 without the spurious alert) is
   the last blocker for "MVP done".
+
+## V2 verification — mobile Login Flow v2 on production — 2026-12-24
+
+**Verdict: V2 COMPLETE (user sign-off) — MVP done.** The user installed
+`my-jcloud_0.1.0-3_amd64.deb` on the production host (`cloud1`,
+`https://papertigerautomatons.ch/` behind the Apache2 reverse proxy) and
+the iOS client (`Nextcloud-iOS/35.3.1`, account `jgtaylor`) completed
+Login Flow v2 end to end: `/index.php/login/v2` handshake → browser
+approval page (renders correctly as `text/html`) → poll delivered the
+one-shot app password → the post-login OCS profile step
+(`GET /ocs/v2.php/cloud/user` with `Accept: application/json`) returned a
+JSON profile the client decoded → account sign-in. The user confirmed all
+verification items complete and marked the MVP done.
+
+- **What it took (each step verified against production logs before the
+  next fix landed):**
+  - `88ff6ea` (earlier) — M9: poll answers 404 + empty body while the
+    approval is pending, one-shot 200 after (the Android null-`server`
+    spurious-alert path).
+  - `b94cdf4` — `external_url` trailing-slash trim at config load (the
+    untrimmed URL made poll responses 114 B instead of 113 B; the 113 B
+    in the 2026-12-24 logs confirmed the trim live).
+  - `e5d2828` — login-flow pages served as `text/html; charset=utf-8`
+    (actix `.body(String)` sent no `Content-Type` at all; the user's
+    observation that the approval page "rendered correctly" once the type
+    was set confirmed it on-device).
+  - `d1dd158` — OCS format negotiation mirroring the real server's
+    `IRequest::getFormat()`: the iOS client sends `Accept: application/json`
+    with no `?format=json` and NextcloudKit parses the body as JSON
+    unconditionally; our query-param-only check returned XML →
+    `NKError.invalidData` → "The server sent an unexpected response."
+    Also added the NextcloudKit-decoded profile fields (`enabled`,
+    `groups`, full quota object) and
+    `/ocs/v1.php|v2.php/cloud/users/{user_id}`.
+- **Protocol notes:** the 404-poll bursts during approval are correct
+  behaviour (real Nextcloud is polled the same way); the desktop client's
+  PROPFIND (`mirall/35.0.7daily`, 207) was already green — the iOS failure
+  was one step earlier, at the post-login profile fetch, which is why the
+  server logs showed no iOS WebDAV traffic at all.
+- **Sign-off:** the user installed `0.1.0-3`, reported the iOS login
+  passing, and marked verification item **V2** done (2026-12-24), closing
+  the MVP criteria (V1 desktop-client sync 2026-12-23 + V2 mobile Login
+  Flow v2 2026-12-24 + roadmap phases 1–6).

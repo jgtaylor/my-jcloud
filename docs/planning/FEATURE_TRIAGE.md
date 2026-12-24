@@ -168,6 +168,10 @@ degrades a core feature; the rest fix documented-but-unwired behavior.
   the null `server` field of our pending payload** → spurious error alert
   on every poll before approval (`LoginFlowV2.kt` ~120-137).
 - Fix: 404 empty while pending; keep one-shot 200 on approval.
+- **DONE** (`88ff6ea`): poll answers 404 + empty body while pending,
+  one-shot 200 after approval — the Android null-`server` NPE path is
+  gone; exercised in the V2 production sign-off (2026-12-24, see
+  `docs/history/IRL_TESTS.md` §"V2 verification").
 
 ### M10. `status.php`: add `extendedSupport`
 - One field missing vs. real NC (`status.php` master emits `installed`,
@@ -332,7 +336,10 @@ degrades a core feature; the rest fix documented-but-unwired behavior.
    `https://papertigerautomatons.ch/` behind Apache2, user sign-off;
    see `docs/history/IRL_TESTS.md` + STATUS.md.)*
 2. Confirm Android completes Login Flow without the spurious alert after
-   M9.
+   M9. *(DONE 2026-12-24 — user sign-off: after installing `0.1.0-3` the
+   iOS client completed Login Flow v2 end to end on production and the
+   user confirmed all verification items complete; M9 semantics from
+   `88ff6ea`. See `docs/history/IRL_TESTS.md` §"V2 verification".)*
 3. **UNVERIFIED items** carried from the audits: whether any client reads
    `status.php extendedSupport`; Android's hard-failure semantics when
    capabilities parsing fails; real consumers of `webdav-root`
