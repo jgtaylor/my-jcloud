@@ -259,9 +259,10 @@ degrades a core feature; the rest fix documented-but-unwired behavior.
   free-space cap; no `versions` table today.
 - **D17. File Drop (upload-only public links)** — the shares table has no
   upload flag; a Web-UI workflow feature.
-- **D18. Favorites (`oc:favorite` + PROPPATCH)** — UI-only; no PROPPATCH
-  in dispatch today. REPORT/filter-files half + `favorite` column: see CS2
-  in `docs/planning/CLIENT_API_GAPS.md` (blocked by CS1/D27).
+- **D18. Favorites (`oc:favorite` + PROPPATCH)** — **DONE** (`028fdf2`):
+  PROPPATCH toggles `oc:favorite`; `propstat` emits it; REPORT
+  `oc:filter-files` filters on it (migration 0005). See CS2 in
+  `docs/planning/CLIENT_API_GAPS.md`.
 - **D19. External storage mounts** (SMB/SFTP/WebDAV) — no mounts table;
   client syncs whatever the server exposes, so purely additive.
 - **D20. Activity feed** — extend the underused `lifecycle_audit_log`

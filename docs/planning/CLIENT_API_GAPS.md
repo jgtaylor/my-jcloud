@@ -135,8 +135,15 @@ The recurring 404 in the log (`REPORT /remote.php/dav/files/jgtaylor` →
   favorites (DAV propertywrite vs an OCS call) — confirm from client
   source during implementation; the desktop client's favorite handling is
   a better-documented path.
-- **Acceptance:** favorites REPORT filters correctly; a client can mark a
-  file favorite and see it in the favorites listing after a refresh.
+- **DONE** (`028fdf2`): migration `0005_favorites.sql` adds
+  `files_metadata.favorite` (partial index on favorites only).
+  `src/webdav/proppatch.rs` toggles `oc:favorite` via PROPPATCH (207
+  per-property results; 403 for read-only props, 404 for unknown
+  paths); `propstat` emits `<oc:favorite>` from the index row; REPORT
+  `oc:filter-files` `favorite=1` filters on the column, `oc:systemtag`
+  stays empty (no tags table). Round-trip test in `tests/webdav.rs`.
+  The iOS favorite-set path was not re-verified from client source;
+  PROPPATCH is the standard DAV propertywrite the desktop client uses.
 
 ### CS3. User avatars — priority 2 (cheap, visible polish)
 

@@ -2,7 +2,7 @@
 
 > **Status:** REFERENCE · edit in place, keep in sync with code.
 > **Authoritative for:** every HTTP endpoint and its JSON/XML contract.
-> **Last verified:** 2026-12-24 · commit `782cce9` (main).
+> **Last verified:** 2026-12-24 · commit `028fdf2` (main).
 
 This document is the authoritative inventory of every HTTP surface `my-jcloud`
 exposes, with request/response details for the endpoints that carry structured
@@ -291,8 +291,12 @@ A download (root file, child file, or folder zip) increments the share's
   displayname, `d:eq` on `oc:fileid`, scope `d:href` + `d:depth`,
   `d:limit`/`d:nresults` (cap 500); `oc:search-files` takes
   `oc:pattern`/`oc:limit`/`oc:offset`. Responses are 207 `d:multistatus`
-  rendered from index rows. `oc:filter-files` favorites return an empty
-  multistatus until CS2; malformed/empty bodies answer 400.
+  rendered from index rows. Malformed/empty bodies answer 400.
+- **PROPPATCH** (`src/webdav/proppatch.rs`, CS2) toggles `oc:favorite`
+  (`<d:set>`/`<d:remove>`) on indexed files; other properties answer
+  403 in their own propstat, unknown paths 404. `propstat` emits
+  `<oc:favorite>`, and REPORT `oc:filter-files` with
+  `<oc:favorite>1</oc:favorite>` lists only favorites (migration 0005).
 - **Storage catch-all:** PROPFIND/PUT/DELETE/MKCOL/MOVE/COPY/OPTIONS/HEAD/GET on
   any unmatched path resolve into the authenticated user's files tree, so a
   client mounted at `webdav://host/` can act on children against that base
