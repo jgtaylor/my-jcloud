@@ -2,7 +2,7 @@
 
 > **Status:** REFERENCE · edit in place, keep in sync with code.
 > **Authoritative for:** every HTTP endpoint and its JSON/XML contract.
-> **Last verified:** 2026-12-24 · commit `05cbd7f` (main).
+> **Last verified:** 2026-12-24 · commit `2b9f9e5` (main).
 
 This document is the authoritative inventory of every HTTP surface `my-jcloud`
 exposes, with request/response details for the endpoints that carry structured
@@ -301,6 +301,9 @@ A download (root file, child file, or folder zip) increments the share's
   never storage paths: unknown `ocs/` URLs answer the OCS 404 envelope
   (`<status>failed</status>`, `<statuscode>404</statuscode>`), and unknown
   `index.php/` / `apps/` / `core/` URLs a plain empty 404 (CS5).
+- `/index.php/avatar/{user}/{size}` and legacy `/avatar/{user}/{size}` —
+  generated initials-on-color PNG avatars (CS3), public, size clamped
+  16–1024, strong ETag + 304, unknown user 404.
 - `/remote.php/dav/uploads/{username}/{upload_id}/**` — chunked-upload
   protocol (OCA `X-OC-File-Id`, `OC-Total-Length` quota pre-check).
 - `/remote.php/dav/trashbin/{username}/**` — trashbin listing/restore/delete.

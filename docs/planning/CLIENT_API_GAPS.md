@@ -159,9 +159,14 @@ The recurring 404 in the log (`REPORT /remote.php/dav/files/jgtaylor` →
 - Stage 2 (separate item if picked up): user-uploaded avatar per user
   (settings upload → stored under the user's data dir) takes precedence
   over the generated one, matching Nextcloud.
-- **Acceptance:** iOS account avatar renders in the app; curl checks for
-  content type/size/ETag/304; unit tests for color + initials
-  determinism.
+- **DONE** (`2b9f9e5`; test fix `c332a7c`): `src/api/avatar.rs` serves
+  `GET /index.php/avatar/{user}/{size}` and legacy `/avatar/{user}/{size}`,
+  public, PNG generated with the existing `image` crate (hashed palette
+  color + 5×7 bitmap-font initials from the display name), size clamped
+  16–1024, strong ETag + 304 + `Cache-Control: private, max-age=86400`,
+  unknown user 404. Unit tests cover initials/color/glyph/PNG output;
+  HTTP test covers public fetch, ETag, legacy shape, clamp and errors.
+  Stage 2 (uploaded avatars) remains a separate future item.
 
 ### CS4. OCS "apps" surface — priority 3
 

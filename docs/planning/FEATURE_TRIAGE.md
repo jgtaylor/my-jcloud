@@ -313,9 +313,9 @@ the desktop client never probes.
   `oc:search-files` REPORT served from the `files_metadata` index; new
   `quick-xml` dep (reverses D15's removal). `oc:filter-files` parses and
   answers empty until CS2. **Blocked by:** —
-- **D28. User avatars** (CS3) — `GET /index.php/avatar/{user}/{size}`
-  generated initials-on-color PNGs, public + cacheable, zero new deps.
-  **Blocked by:** —
+- **D28. User avatars** (CS3) — **DONE** (`2b9f9e5`): generated
+  initials-on-color PNGs at `GET /index.php/avatar/{user}/{size}` (+ legacy
+  shape), public + ETag-cached, zero new deps. **Blocked by:** —
 - **D29. OCS "apps" surface** (CS4) — compile-time app modules under
   `/ocs/v2.php/apps/<app>/...` (dashboard widget stub + unified-search
   providers); unknown apps answer a proper OCS 404 envelope. Builds on
