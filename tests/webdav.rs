@@ -2467,10 +2467,12 @@ async fn path_fallback_api_prefixes_404_structured() {
     let auth_slice: [(String, String); 1] = [(auth.0.clone(), auth.1.clone())];
 
     // Unknown OCS route -> OCS 404 envelope (status failed, statuscode 404).
+    // (The dashboard app is a real route now — CS4 — so probe an
+    // unimplemented app instead.)
     let (status, _, body) = http_with_headers(
         server.addr,
         "GET",
-        "/ocs/v2.php/apps/dashboard/api/v1/widgets",
+        "/ocs/v2.php/apps/gallery/api/v1/photos",
         &[
             (auth.0.clone(), auth.1.clone()),
             ("OCS-APIRequest".to_string(), "true".to_string()),
@@ -2968,16 +2970,19 @@ async fn ocs_apps_dashboard_search_providers_and_unknown_app() {
     .await;
     assert_eq!(status, 200);
     let text = String::from_utf8_lossy(&body);
-    assert!(text.contains(r#""title":"notes.md""#), "entry title: {text}");
+    assert!(
+        text.contains(r#""title":"notes.md""#),
+        "entry title: {text}"
+    );
     assert!(
         text.contains(r#""resourceUrl":"/remote.php/dav/files/walter/Documents/notes.md""#),
         "resourceUrl: {text}"
     );
-    assert!(text.contains(r#""fileId""#) && text.contains(r#""path":"Documents/notes.md""#), "attributes: {text}");
     assert!(
-        !text.contains("other.txt"),
-        "only matching entries: {text}"
+        text.contains(r#""fileId""#) && text.contains(r#""path":"Documents/notes.md""#),
+        "attributes: {text}"
     );
+    assert!(!text.contains("other.txt"), "only matching entries: {text}");
 
     // Pagination: limit=1 over two matches is paginated with a cursor.
     let (status, _, body) = http_with_headers(
