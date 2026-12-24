@@ -1,0 +1,275 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>my-jcloud implementation Gantt chart</title>
+<style>
+  :root{
+    --fg:#1a2433; --muted:#5b6b82; --border:#d6dee8; --panel:#ffffff; --bg:#f4f6f9;
+    --task:#2563eb; --task-d:#1d4ed8;
+    --green:#16a34a; --green-d:#15803d;
+    --yellow:#d97706; --yellow-d:#b45309;
+    --red:#dc2626; --red-d:#b91c1c;
+    --gold:#b8860b;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--fg);
+       font:14px/1.45 -apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif}
+  header{padding:20px 24px 12px;background:var(--panel);border-bottom:1px solid var(--border)}
+  header h1{margin:0 0 4px;font-size:22px}
+  header .sub{color:var(--muted);max-width:1100px}
+  .stats{display:flex;gap:28px;flex-wrap:wrap;margin-top:12px}
+  .stat b{display:block;font-size:18px}
+  .stat span{color:var(--muted);font-size:12px;text-transform:uppercase;letter-spacing:.05em}
+  .legend{display:flex;gap:18px;flex-wrap:wrap;margin-top:14px;font-size:13px}
+  .legend .key{display:flex;align-items:center;gap:7px}
+  .sw{width:34px;height:14px;border-radius:3px;flex:none}
+  .sw.task{background:var(--task)} .sw.green{background:var(--green)}
+  .sw.yellow{background:var(--yellow)} .sw.red{background:repeating-linear-gradient(45deg,var(--red) 0 6px,#fca5a5 6px 12px);border:1px solid var(--red-d)}
+  .sw.mile{width:14px;height:14px;background:var(--gold);transform:rotate(45deg);border-radius:2px}
+  main{padding:16px 24px 28px}
+  .scroll{overflow-x:auto;background:var(--panel);border:1px solid var(--border);border-radius:8px}
+  .grid{display:grid;grid-template-columns:340px 1fr}
+  .corner{border-right:1px solid var(--border);border-bottom:1px solid var(--border);
+          background:#eef2f7;padding:8px 12px;font-weight:600;position:sticky;left:0;z-index:3}
+  .months{display:flex;border-bottom:1px solid var(--border);background:#eef2f7;overflow:hidden}
+  .months div{flex:none;padding:8px 6px;font-size:12px;font-weight:600;color:var(--muted);
+              border-left:1px solid var(--border);white-space:nowrap}
+  .months div:first-child{border-left:none}
+  .phase{grid-column:1/-1;background:#e8edf4;border-top:1px solid var(--border);
+         border-bottom:1px solid var(--border);padding:7px 12px;font-weight:700;font-size:13px;
+         text-transform:uppercase;letter-spacing:.05em;color:#33465e}
+  .row{display:grid;grid-column:1/-1;grid-template-columns:340px 1fr;height:50px;align-items:stretch}
+  .row .lab{padding:6px 12px;border-bottom:1px solid #edf1f6;border-right:1px solid var(--border);
+            display:flex;flex-direction:column;justify-content:center;min-width:0;
+            position:sticky;left:0;z-index:2;background:var(--panel)}
+  .row .lab .n{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .row .lab .d{color:var(--muted);font-size:12px}
+  .row .lab.mile .n{color:var(--gold);font-weight:700}
+  .lane{position:relative;border-bottom:1px solid #edf1f6;
+        background:repeating-linear-gradient(to right,transparent 0,transparent calc(var(--daypx)*5 - 1px),#eef2f7 calc(var(--daypx)*5 - 1px),#eef2f7 calc(var(--daypx)*5))}
+  .bar{position:absolute;top:15px;height:20px;border-radius:4px;color:#fff;font-size:12px;
+       display:flex;align-items:center;padding:0 8px;white-space:nowrap;overflow:hidden;cursor:default}
+  .bar.task{background:var(--task)} .bar.task:hover{background:var(--task-d)}
+  .bar.green{background:var(--green)} .bar.yellow{background:var(--yellow)}
+  .bar.red{background:repeating-linear-gradient(45deg,var(--red) 0 6px,#ef4444 6px 12px);border:1px solid var(--red-d)}
+  .bar.alt{opacity:.75;border:1px dashed rgba(0,0,0,.35)}
+  .bar .tag{font-weight:700;margin-right:6px}
+  .diamond{position:absolute;top:16px;width:18px;height:18px;background:var(--gold);
+           transform:rotate(45deg);border:2px solid #8a6508;cursor:default;z-index:2}
+  .notes{margin-top:16px;background:var(--panel);border:1px solid var(--border);border-radius:8px;padding:14px 18px}
+  .notes h2{margin:0 0 8px;font-size:16px}
+  .notes ul{margin:6px 0 0 18px;padding:0}
+  .notes li{margin:4px 0}
+  .choice-note{font-style:italic;color:var(--muted)}
+</style>
+</head>
+<body>
+<header>
+  <h1>my-jcloud — implementation Gantt chart</h1>
+  <p class="sub">Single developer, <strong>4 hours per workday</strong> (Mon–Fri; New Year's Day excluded),
+  starting <strong>3 Jan 2027</strong> (first workday: Mon 4 Jan).
+  Durations converted from the effort tables in <code>docs/planning/PLUGIN_ARCHITECTURE.md</code> §7
+  and <code>docs/planning/CLIENT_API_GAPS.md</code> §3/§5: <strong>S = 8 h</strong>, <strong>M = 24 h</strong>,
+  <strong>L = 60 h</strong>, <strong>XL = 100 h</strong> (upper-middle of each range).
+  Tasks run sequentially on one person; <em>choice groups</em> overlap in time — only one alternative in each group is built.</p>
+  <div class="stats">
+    <div class="stat"><b id="stStart">—</b><span>start</span></div>
+    <div class="stat"><b id="stFinish">—</b><span>finish (recommended path)</span></div>
+    <div class="stat"><b id="stDays">—</b><span>workdays</span></div>
+    <div class="stat"><b id="stHours">—</b><span>hours of work</span></div>
+    <div class="stat"><b id="stMilestones">—</b><span>milestones</span></div>
+  </div>
+  <div class="legend">
+    <span class="key"><span class="sw task"></span>Planned work (recommended path)</span>
+    <span class="key"><span class="sw green"></span>Recommended choice</span>
+    <span class="key"><span class="sw yellow"></span>Could work, but drawbacks — or optional</span>
+    <span class="key"><span class="sw red"></span>Not recommended (shown for completeness — not built)</span>
+    <span class="key"><span class="sw mile"></span>Milestone (verified on production)</span>
+  </div>
+</header>
+<main>
+  <div class="scroll">
+    <div class="grid" id="chart"></div>
+  </div>
+
+  <div class="notes">
+    <h2>How to read this chart</h2>
+    <ul>
+      <li><strong>Choice groups</strong> (Office editing engine, WASM plugin runtime) show every alternative on the same dates.
+        Pick one <em>before</em> the group starts; the others are not built and add no time. Green = the recommendation;
+        yellow = viable with trade-offs; red = rejected (cdylib: Rust ABI instability + a segfault kills the whole server).</li>
+      <li><strong>Optional work</strong> (yellow, bottom group) is not on the critical path — do it any time after its
+        prerequisite, or never. Uploaded avatars and the full-text search index need nothing beyond the early phases.</li>
+      <li><strong>Not scheduled (deliberately deferred):</strong> file versions, comments, system tags, external storage,
+        federation/OCM — see <code>PLUGIN_ARCHITECTURE.md</code> §9.3. Groups and 2FA stay with Authelia by design.</li>
+      <li>Milestones are the verification gates, not just dates: each is only "done" when observed on production
+        (iOS client on device for Milestone 2; real CalDAV/CardDAV clients for Milestones 4–5; a second editing session
+        for Milestone 7; a third-party plugin install for Milestone 10).</li>
+      <li>Docs/API spec updates happen continuously with each feature (repo rule) — the one documentation bar marks the
+        final on-device re-verification gate, not all documentation work.</li>
+    </ul>
+  </div>
+</main>
+
+<script>
+// ---------- schedule data ----------
+// kind: task | choice | milestone.  choice rows sharing a group overlap; only
+// the first row of a group advances the cursor.  color: task|green|yellow|red
+const START = "2027-01-03";           // requested start; 3 Jan is a Sunday, so first workday is Mon 4 Jan
+const HOLIDAYS = new Set(["2027-01-01", "2028-01-01"]);
+const TASKS = [
+  {phase:"Silence the client 404s"},
+  {name:"Routing hygiene — stop API URLs landing in the files tree", hours:8,  kind:"task", color:"task", src:"Client API gaps — routing hygiene"},
+  {name:"File search over WebDAV (SEARCH + REPORT)",                 hours:40, kind:"task", color:"task", src:"Client API gaps — WebDAV file search"},
+  {name:"Milestone 1 — File search live",                            hours:0,  kind:"milestone"},
+  {name:"Generated user avatars",                                    hours:8,  kind:"task", color:"task", src:"Client API gaps — user avatars"},
+  {name:"OCS app endpoints — dashboard & unified search",            hours:24, kind:"task", color:"task", src:"Client API gaps — OCS apps surface"},
+  {name:"Favorites — mark and list",                                 hours:24, kind:"task", color:"task", src:"Client API gaps — favorites"},
+  {name:"Docs update & on-device re-verification",                   hours:8,  kind:"task", color:"task", src:"Client API gaps — docs & V5"},
+  {name:"Milestone 2 — iOS client fully quiet",                      hours:0,  kind:"milestone"},
+
+  {phase:"Plugin foundation"},
+  {name:"Plugin host API & registry",                                hours:32, kind:"task", color:"task", src:"Plugin architecture — compile-time registry"},
+  {name:"Milestone 3 — Plugin foundation ready",                     hours:0,  kind:"milestone"},
+
+  {phase:"Calendars (CalDAV)"},
+  {name:"Calendar URL routing & authentication",                     hours:8,  kind:"task", color:"task", src:"CalDAV — routing & auth reuse"},
+  {name:"Calendar DAV dispatch over virtual trees",                  hours:60, kind:"task", color:"task", src:"CalDAV — DAV dispatch + ETag/If"},
+  {name:"Calendar principals endpoint",                              hours:24, kind:"task", color:"task", src:"CalDAV — principals"},
+  {name:"Calendar create, rename & delete",                          hours:24, kind:"task", color:"task", src:"CalDAV — calendar CRUD"},
+  {name:"Event storage — create, edit, delete",                      hours:24, kind:"task", color:"task", src:"CalDAV — calendar-object CRUD"},
+  {name:"Calendar access control (unreadable = 404)",                hours:60, kind:"task", color:"task", src:"CalDAV — ACL engine"},
+  {name:"Calendar time-range queries",                               hours:24, kind:"task", color:"task", src:"CalDAV — calendar-query"},
+  {name:"Batch event fetch",                                         hours:8,  kind:"task", color:"task", src:"CalDAV — calendar-multiget"},
+  {name:"Calendar change tracking & sync",                           hours:24, kind:"task", color:"task", src:"CalDAV — sync-collection"},
+  {name:"Milestone 4 — Calendars sync (iOS & Thunderbird)",          hours:0,  kind:"milestone"},
+
+  {phase:"Contacts (CardDAV)"},
+  {name:"Address book create & manage",                              hours:24, kind:"task", color:"task", src:"CardDAV — address book"},
+  {name:"Contact storage — create, edit, delete",                    hours:24, kind:"task", color:"task", src:"CardDAV — card CRUD"},
+  {name:"Contact search & batch fetch",                              hours:8,  kind:"task", color:"task", src:"CardDAV — query + multiget"},
+  {name:"Milestone 5 — Contacts sync working",                       hours:0,  kind:"milestone"},
+
+  {phase:"Document editing"},
+  {name:"Real WebDAV file locks",                                    hours:24, kind:"task", color:"task", src:"Editing ladder — locking"},
+  {name:"Milestone 6 — Real file locking live",                      hours:0,  kind:"milestone"},
+  {name:"Modern text editor in the web UI",                          hours:8,  kind:"task", color:"task", src:"Editing ladder — CodeMirror editor"},
+  {name:"File previews (text, PDF, Office)",                         hours:16, kind:"task", color:"task", src:"Editing ladder — previews"},
+  {name:"Collaborative editing with live cursors",                   hours:44, kind:"task", color:"task", src:"Editing ladder — yrs WebSocket collab"},
+  {name:"Milestone 7 — Collaborative web editing",                   hours:0,  kind:"milestone"},
+  {group:"office", name:"Office editing — Collabora",                hours:60, kind:"choice", color:"green", tag:"Recommended", src:"Editing ladder — Collabora WOPI"},
+  {group:"office", name:"Office editing — OnlyOffice",               hours:60, kind:"choice", color:"yellow", tag:"Alternative", src:"Editing ladder — OnlyOffice JWT"},
+  {name:"Official-client editor integration",                        hours:8,  kind:"task", color:"task", src:"Editing ladder — directEditing / openlocaleditor"},
+  {name:"Milestone 8 — Official clients open documents in the editor", hours:0, kind:"milestone"},
+
+  {phase:"Sharing & scheduling"},
+  {name:"Calendar & address book sharing",                           hours:24, kind:"task", color:"task", src:"CalDAV/CardDAV — sharing core"},
+  {name:"Share by link & by group",                                  hours:72, kind:"task", color:"task", src:"CalDAV/CardDAV — POST-share, public links, group proxies"},
+  {name:"Scheduling message model (iTIP)",                           hours:60, kind:"task", color:"task", src:"CalDAV — iTIP message model"},
+  {name:"Invite inbox & outbox",                                     hours:60, kind:"task", color:"task", src:"CalDAV — inbox/outbox"},
+  {name:"Email invitations & accept / decline",                      hours:60, kind:"task", color:"task", src:"CalDAV — mail invitations"},
+  {name:"Free-busy lookup",                                          hours:24, kind:"task", color:"task", src:"CalDAV — free-busy"},
+  {name:"Milestone 9 — Full scheduling parity",                      hours:0,  kind:"milestone"},
+
+  {phase:"WASM plugins"},
+  {name:"WASM engine spike — async bridge proof",                    hours:16, kind:"task", color:"task", src:"Plugin architecture — WIT ↔ actix spike"},
+  {group:"wasm", name:"Plugin runtime — Wasmtime Component Model",    hours:60, kind:"choice", color:"green", tag:"Recommended", src:"Plugin architecture — wasmtime + WIT"},
+  {group:"wasm", name:"Plugin runtime — Wasmer",                     hours:60, kind:"choice", color:"yellow", tag:"Alternative", src:"Plugin architecture — wasmer"},
+  {group:"wasm", name:"Plugin runtime — Extism",                     hours:60, kind:"choice", color:"yellow", tag:"Alternative", src:"Plugin architecture — extism"},
+  {group:"wasm", name:"Plugin runtime — native .so (cdylib)",        hours:60, kind:"choice", color:"red", tag:"Not recommended", src:"Plugin architecture — cdylib (rejected)"},
+  {name:"Plugin storage, signing & enable/disable",                  hours:24, kind:"task", color:"task", src:"Plugin architecture — plugin install & app_registry"},
+  {name:"Milestone 10 — Third-party WASM plugins installable",       hours:0,  kind:"milestone"},
+
+  {phase:"Optional & future (yellow/red = choice — do only if wanted)"},
+  {name:"JavaScript guests for WASM plugins",                        hours:36, kind:"choice", color:"yellow", tag:"Optional", src:"Plugin architecture — StarlingMonkey / jco"},
+  {name:"Sidecar service plugins (last resort)",                     hours:60, kind:"choice", color:"red", tag:"Not recommended", src:"Plugin architecture — sidecars"},
+  {name:"CalDAV extras — subscriptions, reminders, import/export, rooms", hours:100, kind:"choice", color:"yellow", tag:"Optional", src:"CalDAV — deferred extras"},
+  {name:"Uploaded avatars (stage 2)",                                hours:8,  kind:"choice", color:"yellow", tag:"Optional", src:"Client API gaps — uploaded avatars"},
+  {name:"Full-text search index (FTS5)",                             hours:24, kind:"choice", color:"yellow", tag:"Optional", src:"Client API gaps — FTS5 future option"},
+  {name:"Photos DAV tree",                                           hours:24, kind:"choice", color:"yellow", tag:"Optional", src:"Client API gaps — parked non-goal"},
+];
+
+// ---------- calendar helpers ----------
+const HOURS_PER_DAY = 4;
+function parseISO(s){ const [y,m,d]=s.split("-").map(Number); return new Date(y, m-1, d); }
+function fmt(d){ return d.toLocaleDateString("en-GB", {weekday:"short", day:"numeric", month:"short", year:"numeric"}); }
+function localISO(d){ return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0"); }
+function isWorkday(d){ const wd=d.getDay(); return wd!==0 && wd!==6 && !HOLIDAYS.has(localISO(d)); }
+function addWorkdays(d, n){ let c=new Date(d); while(n>0){ c.setDate(c.getDate()+1); if(isWorkday(c)) n--; } return c; }
+function workdayList(start, count){
+  const out=[]; let c=new Date(start);
+  while(out.length<count){ if(isWorkday(c)) out.push(new Date(c)); c.setDate(c.getDate()+1); }
+  return out;
+}
+
+// assign start/end workday indices
+let cursor = 0, totalHours = 0, totalDays = 0, milestones = 0;
+const groupStart = {};
+for (const t of TASKS){
+  if (t.phase) { t.kind="phase"; continue; }
+  const days = Math.ceil(t.hours / HOURS_PER_DAY);
+  if (t.kind === "milestone"){ t.start = cursor - 1; t.end = t.start; milestones++; continue; }
+  if (t.kind === "choice" && t.group){
+    // alternatives in one group share dates; only the first advances the cursor
+    if (groupStart[t.group] === undefined){
+      groupStart[t.group] = cursor; t.start = cursor; cursor += days;
+      totalHours += t.hours; totalDays += days;
+    } else {
+      t.start = groupStart[t.group];
+    }
+    t.end = t.start + days - 1;
+    continue;
+  }
+  t.start = cursor; t.end = cursor + days - 1; cursor += days;
+  totalHours += t.hours; totalDays += days;
+}
+const daysList = workdayList(parseISO(START), cursor);
+const DAYPX = 5; // px per workday — wide enough that short (2-day) bars stay visible
+
+// ---------- render ----------
+const chart = document.getElementById("chart");
+chart.style.minWidth = (340 + daysList.length * DAYPX) + "px"; // labels + exact timeline width
+// header
+let hdr = '<div class="corner">Task</div><div class="months" style="--daypx:'+DAYPX+'px">';
+for (let i=0;i<daysList.length;){
+  let j=i; while(j<daysList.length && daysList[j].getFullYear()===daysList[i].getFullYear() && daysList[j].getMonth()===daysList[i].getMonth()) j++;
+  hdr += '<div style="width:'+((j-i)*DAYPX)+'px">'+daysList[i].toLocaleDateString("en-GB",{month:"long", year:"numeric"})+'</div>';
+  i=j;
+}
+hdr += '</div>';
+chart.innerHTML += hdr;
+
+for (const t of TASKS){
+  if (t.kind === "phase"){
+    chart.innerHTML += '<div class="phase">'+t.phase+'</div>';
+    continue;
+  }
+  const isMile = t.kind === "milestone";
+  const lab = '<div class="lab'+(isMile?' mile':'')+'"><span class="n">'+t.name+'</span>' +
+    (isMile ? '<span class="d">Verification gate</span>' :
+     '<span class="d">'+t.hours+' h · '+(t.end-t.start+1)+' workdays' + (t.tag?' · '+t.tag:'') + '</span>') + '</div>';
+  let lane;
+  if (isMile){
+    const x = (t.end+1)*DAYPX - 9;
+    lane = '<div class="lane" style="--daypx:'+DAYPX+'px"><div class="diamond" style="left:'+x+'px" '+
+      'title="'+t.name+' — '+fmt(daysList[Math.min(t.end, daysList.length-1)])+'"></div></div>';
+  } else {
+    const x = t.start*DAYPX, w = (t.end-t.start+1)*DAYPX;
+    const cls = 'bar '+t.color + (t.kind==="choice" && t.color!=="green" ? ' alt' : '');
+    const label = w > 110 ? '<span class="tag">'+t.tag+'</span>'+t.name : '';
+    const title = t.name+' — '+fmt(daysList[t.start])+' to '+fmt(daysList[t.end])+
+      ' · '+t.hours+' h ('+(t.end-t.start+1)+' workdays at 4 h/day)' + (t.src?'\nSource: '+t.src:'');
+    lane = '<div class="lane" style="--daypx:'+DAYPX+'px"><div class="'+cls+'" style="left:'+x+'px;width:'+w+'px" title="'+title.replace(/"/g,'&quot;')+'">'+label+'</div></div>';
+  }
+  chart.innerHTML += '<div class="row">'+lab+lane+'</div>';
+}
+document.getElementById("stStart").textContent = fmt(daysList[0]);
+document.getElementById("stFinish").textContent = fmt(daysList[daysList.length-1]);
+document.getElementById("stDays").textContent = totalDays;
+document.getElementById("stHours").textContent = totalHours;
+document.getElementById("stMilestones").textContent = milestones;
+</script>
+</body>
+</html>

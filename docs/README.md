@@ -23,7 +23,8 @@ docs/
 │   ├── FEATURE_TRIAGE.md        (M/D/V items + acceptance criteria)
 │   ├── OPTIMIZATION_CANDIDATES.md (tiered candidates + checkboxes)
 │   ├── CLIENT_API_GAPS.md       (CS items: SEARCH/REPORT, avatars, OCS apps)
-│   └── PLUGIN_ARCHITECTURE.md   (PA items: plugin options, parity roadmap)
+│   ├── PLUGIN_ARCHITECTURE.md   (PA items: plugin options, parity roadmap)
+│   └── implementation-gantt.html (dated Gantt: 4 h/workday, choice colors)
 ├── history/             ← append-only; never rewrite older entries
 │   ├── PROJECT_STATUS.md        (full work log, §2.x entries)
 │   ├── IRL_TESTS.md             (dated test-session log)
