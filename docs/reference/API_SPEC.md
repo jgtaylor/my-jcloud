@@ -2,7 +2,7 @@
 
 > **Status:** REFERENCE · edit in place, keep in sync with code.
 > **Authoritative for:** every HTTP endpoint and its JSON/XML contract.
-> **Last verified:** 2026-12-24 · commit `2b9f9e5` (main).
+> **Last verified:** 2026-12-24 · commit `782cce9` (main).
 
 This document is the authoritative inventory of every HTTP surface `my-jcloud`
 exposes, with request/response details for the endpoints that carry structured
@@ -304,6 +304,13 @@ A download (root file, child file, or folder zip) increments the share's
 - `/index.php/avatar/{user}/{size}` and legacy `/avatar/{user}/{size}` —
   generated initials-on-color PNG avatars (CS3), public, size clamped
   16–1024, strong ETag + 304, unknown user 404.
+- `/ocs/v2.php/apps/dashboard/api/v1/widgets` and `.../widget-items` —
+  protocol-valid empty data (CS4); unknown `/ocs/{v1,v2}.php/apps/...`
+  routes answer the OCS 404 envelope.
+- `/ocs/v2.php/search/providers` and
+  `/ocs/v2.php/search/providers/files/search?term=&limit=&cursor=` —
+  unified search over `files_metadata` (CS4), `NKSearchResult`-shaped
+  JSON entries.
 - `/remote.php/dav/uploads/{username}/{upload_id}/**` — chunked-upload
   protocol (OCA `X-OC-File-Id`, `OC-Total-Length` quota pre-check).
 - `/remote.php/dav/trashbin/{username}/**` — trashbin listing/restore/delete.

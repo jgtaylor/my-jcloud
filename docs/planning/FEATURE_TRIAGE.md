@@ -316,11 +316,11 @@ the desktop client never probes.
 - **D28. User avatars** (CS3) — **DONE** (`2b9f9e5`): generated
   initials-on-color PNGs at `GET /index.php/avatar/{user}/{size}` (+ legacy
   shape), public + ETag-cached, zero new deps. **Blocked by:** —
-- **D29. OCS "apps" surface** (CS4) — compile-time app modules under
-  `/ocs/v2.php/apps/<app>/...` (dashboard widget stub + unified-search
-  providers); unknown apps answer a proper OCS 404 envelope. Builds on
-  the done OCS envelope work (M4, D6). **Blocked by:** D27/CS1 (search
-  providers use its query engine); envelope part blocked by CS5.
+- **D29. OCS "apps" surface** (CS4) — **DONE** (`782cce9`): compile-time
+  app modules under `/ocs/v2.php/apps/<app>/...` (dashboard widget stub +
+  unified-search providers); unknown apps answer a proper OCS 404
+  envelope. Builds on the done OCS envelope work (M4, D6). **Blocked
+  by:** — (was: D27/CS1, CS5 — both done).
 
 ---
 

@@ -198,9 +198,14 @@ until they probe for an app we deliberately don't ship.
   This makes iOS unified search work end to end.
 - Unknown `/ocs/v2.php/apps/<app>/...` → a proper **OCS 404 envelope**
   (status failed/statuscode 404), not the files-tree fallback (see CS5).
-- **Acceptance:** iOS dashboard tab renders (empty) without errors;
-  unified search returns jcloud files; curl fixtures for all four OCS
-  shapes.
+- **DONE** (`782cce9`; test fix `3a0ea37`): `src/api/apps/` — dashboard
+  `widgets`/`widget-items` answer protocol-valid empty data; unified
+  search (`/ocs/v2.php/search/providers[/files/search]`) lists the
+  `files` provider and returns `NKSearchResult`-shaped entries from the
+  CS1 engine with `limit`/`cursor` pagination; unknown apps and
+  providers answer the OCS 404 envelope. All controllers keep the
+  `OCS-APIRequest` gate. `tests/webdav.rs` covers all four shapes.
+  Real dashboard widgets remain a later option.
 
 ### CS5. Routing hygiene — quiet the 404 noise — priority 2 (cheap, do early)
 
