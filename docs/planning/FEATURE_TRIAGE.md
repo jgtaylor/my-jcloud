@@ -308,10 +308,11 @@ acceptance criteria). Trigger: production log `jcloud-3-2.log` (2026-12-24)
 — iOS client (Nextcloud-iOS 35.3.1 / NextcloudKit) 404ing on endpoints
 the desktop client never probes.
 
-- **D27. WebDAV `SEARCH` + `REPORT` file search** (CS1) — RFC 5323
-  `d:searchrequest/d:basicsearch` plus `oc:search-files` /
-  `oc:filter-files` REPORT shapes, served from the `files_metadata`
-  index; new `quick-xml` dep (reverses D15's removal). **Blocked by:** —
+- **D27. WebDAV `SEARCH` + `REPORT` file search** (CS1) — **DONE**
+  (`05cbd7f`): RFC 5323 `d:searchrequest/d:basicsearch` plus
+  `oc:search-files` REPORT served from the `files_metadata` index; new
+  `quick-xml` dep (reverses D15's removal). `oc:filter-files` parses and
+  answers empty until CS2. **Blocked by:** —
 - **D28. User avatars** (CS3) — `GET /index.php/avatar/{user}/{size}`
   generated initials-on-color PNGs, public + cacheable, zero new deps.
   **Blocked by:** —

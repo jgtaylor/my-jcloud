@@ -2,7 +2,7 @@
 
 > **Status:** REFERENCE · edit in place, keep in sync with code.
 > **Authoritative for:** every HTTP endpoint and its JSON/XML contract.
-> **Last verified:** 2026-12-24 · commit `d1dd158` (main).
+> **Last verified:** 2026-12-24 · commit `05cbd7f` (main).
 
 This document is the authoritative inventory of every HTTP surface `my-jcloud`
 exposes, with request/response details for the endpoints that carry structured
@@ -285,7 +285,15 @@ A download (root file, child file, or folder zip) increments the share's
   Basic challenge, so clients prompt); `GET /` keeps 307-redirecting to
   `/files` for the web UI. KIO mounts `webdav://host/` by PROPFINDing `/`
   exactly, with no Nextcloud path discovery of its own.
-- Storage catch-all: PROPFIND/PUT/DELETE/MKCOL/MOVE/COPY/OPTIONS/HEAD/GET on
+- **SEARCH** (`d:searchrequest/d:basicsearch`, RFC 5323) and **REPORT**
+  (`oc:search-files`, `oc:filter-files`) are answered from the
+  `files_metadata` index by `src/webdav/reports.rs` (CS1): `d:like` on
+  displayname, `d:eq` on `oc:fileid`, scope `d:href` + `d:depth`,
+  `d:limit`/`d:nresults` (cap 500); `oc:search-files` takes
+  `oc:pattern`/`oc:limit`/`oc:offset`. Responses are 207 `d:multistatus`
+  rendered from index rows. `oc:filter-files` favorites return an empty
+  multistatus until CS2; malformed/empty bodies answer 400.
+- **Storage catch-all:** PROPFIND/PUT/DELETE/MKCOL/MOVE/COPY/OPTIONS/HEAD/GET on
   any unmatched path resolve into the authenticated user's files tree, so a
   client mounted at `webdav://host/` can act on children against that base
   (a stock Nextcloud folds them into the DAV root the same way). Other

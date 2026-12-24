@@ -106,9 +106,16 @@ The recurring 404 in the log (`REPORT /remote.php/dav/files/jgtaylor` →
   `files_metadata`. At the verified 100k-file scale this is fine; the
   `nresults` cap bounds the response. FTS5/trigram is a documented
   future option, not part of this item.
-- **Acceptance:** iOS in-app search returns matching files; `curl`
-  fixtures for all three request shapes land in `tests/webdav.rs`;
-  unknown/empty bodies answer a clean 400/empty 207, never a 500.
+- **DONE** (`05cbd7f`): `src/webdav/reports.rs` (quick-xml) serves
+  `SEARCH` (RFC 5323: `d:like` on displayname, `d:eq` on `oc:fileid`,
+  scope/depth, limit cap 500) and `REPORT` `oc:search-files`
+  (pattern/limit/offset) from `files_metadata` only; 207 responses render
+  from index rows. `oc:filter-files` parses and answers an empty
+  multistatus until CS2. Five `tests/webdav.rs` fixtures cover all shapes,
+  scope/depth, bad bodies (400) and unauthenticated (401). Deviations
+  from the plan: responses render from index rows rather than reusing
+  `propstat` (which stats the filesystem); `oc:filter-files` favorites
+  return empty until CS2 rather than erroring.
 
 ### CS2. Favorites: `oc:filter-files` + the favorite flag — priority 1b (needs CS1)
 
