@@ -3033,3 +3033,121 @@ async fn ocs_apps_dashboard_search_providers_and_unknown_app() {
     server._handle.abort();
     std::fs::remove_dir_all(&data_dir).ok();
 }
+
+/// CS2: PROPPATCH toggles oc:favorite; PROPFIND reports it; REPORT
+/// oc:filter-files lists only favorites.
+#[actix_web::test]
+async fn favorites_proppatch_and_filter_files() {
+    let data_dir = temp_data_dir("cs2-favorites");
+    let server = spawn_server(data_dir.clone()).await;
+    let (username, password, _) = seed_user(&server, "walter").await;
+    seed_search_tree(&server, &username, &password).await;
+    let auth = basic(&username, &password);
+    let auth_slice: [(String, String); 1] = [(auth.0.clone(), auth.1.clone())];
+    let target = format!("/remote.php/dav/files/{username}/Documents/notes.md");
+
+    // Mark favorite.
+    let body = br#"<?xml version="1.0" encoding="utf-8" ?>
+<d:propertyupdate xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns">
+  <d:set><d:prop><oc:favorite>1</oc:favorite></d:prop></d:set>
+</d:propertyupdate>"#
+        .to_vec();
+    let (status, resp) = http(server.addr, "PROPPATCH", &target, &auth_slice, &body).await;
+    assert_eq!(status, 207, "PROPPATCH favorite -> 207");
+    assert!(
+        String::from_utf8_lossy(&resp).contains("HTTP/1.1 200 OK"),
+        "set accepted: {}",
+        String::from_utf8_lossy(&resp)
+    );
+
+    // PROPFIND shows the flag.
+    let (status, resp) = http(
+        server.addr,
+        "PROPFIND",
+        &target,
+        &[(auth.0.as_str(), auth.1.as_str())],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 207);
+    assert!(
+        String::from_utf8_lossy(&resp).contains("<oc:favorite>1</oc:favorite>"),
+        "favorite in propstat: {}",
+        String::from_utf8_lossy(&resp)
+    );
+
+    // Favorites REPORT lists it, and only it.
+    let body = br#"<?xml version="1.0" encoding="utf-8" ?>
+<oc:filter-files xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns">
+  <d:prop><d:displayname/></d:prop>
+  <oc:filter-rules><oc:favorite>1</oc:favorite></oc:filter-rules>
+</oc:filter-files>"#
+        .to_vec();
+    let (status, resp) = http(
+        server.addr,
+        "REPORT",
+        &format!("/remote.php/dav/files/{username}"),
+        &auth_slice,
+        &body,
+    )
+    .await;
+    assert_eq!(status, 207);
+    let xml = String::from_utf8_lossy(&resp);
+    assert!(xml.contains("Documents/notes.md"), "favorite listed: {xml}");
+    assert!(!xml.contains("other.txt"), "non-favorite excluded: {xml}");
+
+    // Read-only property -> 403 in its propstat; unknown path -> 404.
+    let body = br#"<?xml version="1.0" encoding="utf-8" ?>
+<d:propertyupdate xmlns:d="DAV:">
+  <d:set><d:prop><d:displayname>renamed</d:displayname></d:prop></d:set>
+</d:propertyupdate>"#
+        .to_vec();
+    let (status, resp) = http(server.addr, "PROPPATCH", &target, &auth_slice, &body).await;
+    assert_eq!(status, 207);
+    assert!(
+        String::from_utf8_lossy(&resp).contains("HTTP/1.1 403 Forbidden"),
+        "read-only prop -> 403: {}",
+        String::from_utf8_lossy(&resp)
+    );
+    let (status, _) = http(
+        server.addr,
+        "PROPPATCH",
+        &format!("/remote.php/dav/files/{username}/ghost.txt"),
+        &auth_slice,
+        &body,
+    )
+    .await;
+    assert_eq!(status, 404, "PROPPATCH unknown path -> 404");
+
+    // Unmark: favorites REPORT goes empty again.
+    let body = br#"<?xml version="1.0" encoding="utf-8" ?>
+<d:propertyupdate xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns">
+  <d:set><d:prop><oc:favorite>0</oc:favorite></d:prop></d:set>
+</d:propertyupdate>"#
+        .to_vec();
+    let (status, _) = http(server.addr, "PROPPATCH", &target, &auth_slice, &body).await;
+    assert_eq!(status, 207);
+    let body = br#"<?xml version="1.0" encoding="utf-8" ?>
+<oc:filter-files xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns">
+  <d:prop><d:displayname/></d:prop>
+  <oc:filter-rules><oc:favorite>1</oc:favorite></oc:filter-rules>
+</oc:filter-files>"#
+        .to_vec();
+    let (status, resp) = http(
+        server.addr,
+        "REPORT",
+        &format!("/remote.php/dav/files/{username}"),
+        &auth_slice,
+        &body,
+    )
+    .await;
+    assert_eq!(status, 207);
+    assert!(
+        !String::from_utf8_lossy(&resp).contains("<d:response>"),
+        "unmarked -> empty: {}",
+        String::from_utf8_lossy(&resp)
+    );
+
+    server._handle.abort();
+    std::fs::remove_dir_all(&data_dir).ok();
+}

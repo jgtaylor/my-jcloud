@@ -36,6 +36,8 @@ pub(crate) struct SearchHit {
     pub size_bytes: i64,
     /// Whether this is a directory.
     pub is_dir: bool,
+    /// Whether the owner marked this favorite (`oc:favorite`).
+    pub favorite: i64,
     /// Last-modified stamp, `"%Y-%m-%dT%H:%M:%SZ"`.
     pub updated_at: String,
 }
@@ -52,6 +54,8 @@ pub(crate) struct FileQuery {
     pub term: Option<String>,
     /// Exact `oc:fileid` match.
     pub file_id: Option<i64>,
+    /// `oc:filter-files` favorite rule: only `favorite = 1` rows.
+    pub favorite_only: bool,
     /// Maximum rows to return.
     pub limit: i64,
     /// Rows to skip (for `oc:offset` paging).
@@ -68,9 +72,12 @@ pub(crate) async fn query_files(
     let limit = q.limit.clamp(1, MAX_LIMIT);
     let mut qb = sqlx::QueryBuilder::new(
         "SELECT file_id, rel_path, etag, mime_type, size_bytes, \
-         is_dir, updated_at FROM files_metadata WHERE user_id = ",
+         is_dir, favorite, updated_at FROM files_metadata WHERE user_id = ",
     );
     qb.push_bind(user_id);
+    if q.favorite_only {
+        qb.push(" AND favorite = 1");
+    }
     if let Some(file_id) = q.file_id {
         qb.push(" AND file_id = ").push_bind(file_id);
     } else {
@@ -293,12 +300,24 @@ pub(crate) async fn handle(
             )
             .await?
         }
-        // `oc:filter-files`: favorites land with CS2 (the `favorite`
-        // column does not exist yet); system tags do not exist at all.
-        // Both correctly match nothing today.
+        // `oc:filter-files`: favorite rules read the CS2 `favorite`
+        // column; system tags do not exist and match nothing.
         "filter-files" => {
-            let _ = (&parsed.favorite, parsed.systemtag);
-            Vec::new()
+            if parsed.favorite.as_deref() == Some("1") {
+                query_files(
+                    pool,
+                    &user.id,
+                    &FileQuery {
+                        favorite_only: true,
+                        limit: parsed.limit.unwrap_or(DEFAULT_LIMIT),
+                        ..Default::default()
+                    },
+                )
+                .await?
+            } else {
+                let _ = parsed.systemtag;
+                Vec::new()
+            }
         }
         _ => Vec::new(),
     };
@@ -336,6 +355,7 @@ fn render_multistatus(username: &str, hits: &[SearchHit]) -> HttpResponse {
              <oc:size>{size}</oc:size>\n         \
              <oc:id>{file_id:08}</oc:id>\n         \
              <oc:fileid>{file_id}</oc:fileid>\n         \
+             <oc:favorite>{favorite}</oc:favorite>\n         \
              <oc:owner-id>{owner}</oc:owner-id>\n         \
              </d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>\n",
             name = xml_escape(name),
@@ -343,6 +363,7 @@ fn render_multistatus(username: &str, hits: &[SearchHit]) -> HttpResponse {
             mime = xml_escape(&hit.mime_type),
             etag = xml_escape(&hit.etag),
             file_id = hit.file_id,
+            favorite = hit.favorite,
             owner = xml_escape(username),
         ));
     }

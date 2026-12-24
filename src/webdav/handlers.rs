@@ -130,7 +130,16 @@ pub async fn path_fallback(
     // PROPFIND hrefs; an unknown GET that matches no file keeps its 404.
     let is_dav = matches!(
         req.method().as_str(),
-        "PROPFIND" | "PUT" | "DELETE" | "MKCOL" | "MOVE" | "COPY" | "OPTIONS" | "HEAD" | "GET"
+        "PROPFIND"
+            | "PUT"
+            | "DELETE"
+            | "MKCOL"
+            | "MOVE"
+            | "COPY"
+            | "OPTIONS"
+            | "HEAD"
+            | "GET"
+            | "PROPPATCH"
     );
     if !is_dav {
         return HttpResponse::NotFound().finish();
@@ -312,6 +321,10 @@ async fn run(
             let body = read_body(payload).await?;
             crate::webdav::reports::handle(pool, &user, username, &body).await
         }
+        "PROPPATCH" => {
+            let body = read_body(payload).await?;
+            crate::webdav::proppatch::handle(pool, &user, username, &rel, &body).await
+        }
         _ => Err(AppError::NotFound(format!(
             "method {method} not supported on this server"
         ))),
@@ -332,7 +345,7 @@ fn options() -> HttpResponse {
         .insert_header(("DAV", "1, 2"))
         .insert_header((
             "Allow",
-            "OPTIONS, GET, HEAD, PUT, DELETE, MKCOL, MOVE, COPY, PROPFIND, SEARCH, REPORT",
+            "OPTIONS, GET, HEAD, PUT, DELETE, MKCOL, MOVE, COPY, PROPFIND, SEARCH, REPORT, PROPPATCH",
         ))
         .insert_header(("Accept-Ranges", "bytes"))
         .finish()
@@ -574,7 +587,7 @@ async fn propstat(
     username: &str,
     prefix: &str,
     abs: &Path,
-    row: Option<(i64, String)>,
+    row: Option<(i64, String, i64)>,
     skip_index: bool,
 ) -> Result<String, AppError> {
     let rel = abs
@@ -608,11 +621,14 @@ async fn propstat(
     // to a disk hash (files: one stat; directories: subtree walk, rare) —
     // unless the caller opted out of index lookups (staging tree).
     let etag = match &row {
-        Some((_, etag)) => etag.clone(),
+        Some((_, etag, _)) => etag.clone(),
         None if is_dir && !skip_index => storage::children_digest(pool, &user.id, &rel).await?,
         None => storage::etag_of(abs).await?,
     };
-    let file_id: Option<i64> = row.map(|(id, _)| id);
+    let (file_id, favorite) = match &row {
+        Some((id, _, favorite)) => (Some(*id), *favorite),
+        None => (None, 0),
+    };
     let oc_fileid = match file_id {
         Some(id) => format!("<oc:fileid>{id}</oc:fileid>"),
         None => String::new(),
@@ -642,6 +658,7 @@ async fn propstat(
          <oc:size>{size}</oc:size>\
          {oc_id}\
          {oc_fileid}\
+         <oc:favorite>{favorite}</oc:favorite>\
          <oc:owner-id>{owner}</oc:owner-id>\
          </d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>\n",
         owner = xml_escape(&user.username)
@@ -677,8 +694,8 @@ async fn propfind(
         .to_string_lossy()
         .to_string();
     let target_row = if tree == DavTree::Files && !target_rel.is_empty() {
-        sqlx::query_as::<_, (i64, String)>(
-            "SELECT file_id, etag FROM files_metadata WHERE user_id = ? AND rel_path = ?",
+        sqlx::query_as::<_, (i64, String, i64)>(
+            "SELECT file_id, etag, favorite FROM files_metadata WHERE user_id = ? AND rel_path = ?",
         )
         .bind(&user.id)
         .bind(&target_rel)
@@ -713,10 +730,10 @@ async fn propfind(
             // Batch one indexed query for the whole listing: the old
             // per-child lookup made every directory PROPFIND cost one query
             // per entry (and the UI polls these constantly).
-            let child_rows: std::collections::HashMap<String, (i64, String)> =
+            let child_rows: std::collections::HashMap<String, (i64, String, i64)> =
                 if tree == DavTree::Files {
-                    sqlx::query_as::<_, (String, i64, String)>(
-                        "SELECT rel_path, file_id, etag FROM files_metadata \
+                    sqlx::query_as::<_, (String, i64, String, i64)>(
+                        "SELECT rel_path, file_id, etag, favorite FROM files_metadata \
                          WHERE user_id = ? AND parent_path = ?",
                     )
                     .bind(&user.id)
@@ -724,7 +741,7 @@ async fn propfind(
                     .fetch_all(pool)
                     .await?
                     .into_iter()
-                    .map(|(rel, id, etag)| (rel, (id, etag)))
+                    .map(|(rel, id, etag, favorite)| (rel, (id, etag, favorite)))
                     .collect()
                 } else {
                     std::collections::HashMap::new()
