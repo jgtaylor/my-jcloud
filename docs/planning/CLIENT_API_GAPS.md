@@ -10,6 +10,12 @@ NextcloudKit) 404ing on avatar, REPORT search, and dashboard-widget
 endpoints. Desktop client (mirall 35.0.7) is unaffected — its traffic in
 the log is PROPFIND polling plus GET sync, all 200/207.
 
+Cross-references: `FEATURE_TRIAGE.md` — CS2 ↔ **D18**, CS1/CS3/CS4 ↔
+**D27–D29** (added there 2026-12-24), CS6 ↔ **V5** (verification plan).
+Each item below carries a one-line `Triage:` notation (item, source,
+blockers). CS5 stays CLIENT_API_GAPS-only — a defect fix, not a feature
+(decided 2026-12-24, no FEATURE_TRIAGE D item).
+
 Primary sources consulted: `nextcloud/NextcloudKit` (main, downloaded
 2026-12-24 — the networking library behind the official iOS app),
 `nextcloud/server` (Avatar, dashboard OCS controller), ownCloud/Nextcloud
@@ -65,6 +71,12 @@ Quieting our 404s has operational value, not just cosmetic value.
 ## 3. Items
 
 ### CS1. WebDAV `SEARCH` + `REPORT` file search — priority 1
+
+> **Triage:** D27 (FEATURE_TRIAGE.md, added 2026-12-24) — revisits that
+> doc's Out of Scope "PROPFIND REPORT/search" note: not needed for sync,
+> needed for iOS in-app search. **Source:** NextcloudKit `searchLiteral` /
+> `NKDataFileXML.swift`; ownCloud `oc:search-files` manual. **Blocked by:**
+> — (`quick-xml` reintroduced deliberately, reversing D15's removal).
 The recurring 404 in the log (`REPORT /remote.php/dav/files/jgtaylor` →
 404) and the iOS in-app search both need this.
 
@@ -99,6 +111,12 @@ The recurring 404 in the log (`REPORT /remote.php/dav/files/jgtaylor` →
   unknown/empty bodies answer a clean 400/empty 207, never a 500.
 
 ### CS2. Favorites: `oc:filter-files` + the favorite flag — priority 1b (needs CS1)
+
+> **Triage:** D18 (FEATURE_TRIAGE.md) — D18 covers the `oc:favorite` +
+> PROPPATCH half; this item adds the `oc:filter-files` REPORT half and the
+> `favorite` column. **Source:** FEATURE_TRIAGE.md D18; NextcloudKit
+> favorites REPORT. **Blocked by:** CS1 (REPORT parsing), D18 (PROPPATCH
+> write path).
 - Migration `0005_favorites.sql`: `favorite INTEGER NOT NULL DEFAULT 0`
   on `files_metadata` (+ index on `(user_id, favorite)` if the index
   proves useful; decide during implementation).
@@ -114,6 +132,10 @@ The recurring 404 in the log (`REPORT /remote.php/dav/files/jgtaylor` →
   file favorite and see it in the favorites listing after a refresh.
 
 ### CS3. User avatars — priority 2 (cheap, visible polish)
+
+> **Triage:** D28 (FEATURE_TRIAGE.md, added 2026-12-24). **Source:**
+> NextcloudKit `NextcloudKit+API.swift:649`; `nextcloud/server`
+> `lib/private/Avatar/Avatar.php`. **Blocked by:** —
 - Routes: `GET /index.php/avatar/{user}/{size}` and the legacy
   `/avatar/{user}/{size}` shape; public (no auth — Nextcloud avatars are
   fetchable anonymously); size clamped (e.g. 16–1024) to bound memory.
@@ -135,6 +157,13 @@ The recurring 404 in the log (`REPORT /remote.php/dav/files/jgtaylor` →
   determinism.
 
 ### CS4. OCS "apps" surface — priority 3
+
+> **Triage:** D29 (FEATURE_TRIAGE.md, added 2026-12-24) — builds on the
+> done OCS envelope work (M4, D6). **Source:** NextcloudKit
+> `NextcloudKit+Dashboard.swift` / `NextcloudKit+Search.swift`;
+> `apps/dashboard` OCS controller. **Blocked by:** CS1 (search providers
+> use its query engine); the unknown-app OCS 404 envelope is blocked by
+> CS5.
 Answer to "how can jcloud support this kind of API/interface": a
 compile-time **apps registry** — small modules under a new
 `src/api/apps/` (dashboard.rs, search_providers.rs), each registering its
@@ -162,6 +191,10 @@ until they probe for an app we deliberately don't ship.
   shapes.
 
 ### CS5. Routing hygiene — quiet the 404 noise — priority 2 (cheap, do early)
+
+> **Triage:** CLIENT_API_GAPS-only — a routing/defect fix, not a
+> feature (decided 2026-12-24: no FEATURE_TRIAGE D item).
+> **Blocked by:** —
 Today `path_fallback` resolves *any* GET into the user's files tree, so
 `ocs/...` and `index.php/...` URLs produce misleading
 `tree="files"` dispatch lines and files-tree 404s (visible in the log:
@@ -178,6 +211,9 @@ Today `path_fallback` resolves *any* GET into the user's files tree, so
   test in `tests/webdav.rs`).
 
 ### CS6. Docs + production re-verification — ongoing
+
+> **Triage:** V5 (FEATURE_TRIAGE.md verification plan, added 2026-12-24).
+> **Blocked by:** CS1–CS4 (deploy + on-device observation).
 - Update `docs/reference/API_SPEC.md` **in the same commit** as each
   endpoint (repo rule), plus `TESTING_CHECKLISTS.md`; append work-log
   entries to `docs/history/PROJECT_STATUS.md`; refresh `STATUS.md` per

@@ -4,6 +4,8 @@
 > **Authoritative for:** what Nextcloud core features exist vs. are missing, with acceptance criteria.
 
 Date: 2026-12-13 · Tree: `94da672` (phases 1–6 complete) · Status: audit only, no code changes yet.
+Added 2026-12-24: D27–D29 + V5, cross-referenced from
+`docs/planning/CLIENT_API_GAPS.md` (CS1–CS6).
 
 This document triages the gap between **my-jcloud as implemented** and the
 **real Nextcloud wire protocol** as exercised by the official clients. It
@@ -258,7 +260,8 @@ degrades a core feature; the rest fix documented-but-unwired behavior.
 - **D17. File Drop (upload-only public links)** — the shares table has no
   upload flag; a Web-UI workflow feature.
 - **D18. Favorites (`oc:favorite` + PROPPATCH)** — UI-only; no PROPPATCH
-  in dispatch today.
+  in dispatch today. REPORT/filter-files half + `favorite` column: see CS2
+  in `docs/planning/CLIENT_API_GAPS.md` (blocked by CS1/D27).
 - **D19. External storage mounts** (SMB/SFTP/WebDAV) — no mounts table;
   client syncs whatever the server exposes, so purely additive.
 - **D20. Activity feed** — extend the underused `lifecycle_audit_log`
@@ -298,6 +301,26 @@ degrades a core feature; the rest fix documented-but-unwired behavior.
   `no-manual-page` (initial-upload artefacts). Containerfile
   (`ca46b12`-era) remains the second delivery artefact.
 
+### Client API gaps (iOS/mobile surface, added 2026-12-24)
+
+Source for all three: `docs/planning/CLIENT_API_GAPS.md` (CS items, with
+acceptance criteria). Trigger: production log `jcloud-3-2.log` (2026-12-24)
+— iOS client (Nextcloud-iOS 35.3.1 / NextcloudKit) 404ing on endpoints
+the desktop client never probes.
+
+- **D27. WebDAV `SEARCH` + `REPORT` file search** (CS1) — RFC 5323
+  `d:searchrequest/d:basicsearch` plus `oc:search-files` /
+  `oc:filter-files` REPORT shapes, served from the `files_metadata`
+  index; new `quick-xml` dep (reverses D15's removal). **Blocked by:** —
+- **D28. User avatars** (CS3) — `GET /index.php/avatar/{user}/{size}`
+  generated initials-on-color PNGs, public + cacheable, zero new deps.
+  **Blocked by:** —
+- **D29. OCS "apps" surface** (CS4) — compile-time app modules under
+  `/ocs/v2.php/apps/<app>/...` (dashboard widget stub + unified-search
+  providers); unknown apps answer a proper OCS 404 envelope. Builds on
+  the done OCS envelope work (M4, D6). **Blocked by:** D27/CS1 (search
+  providers use its query engine); envelope part blocked by CS5.
+
 ---
 
 ## Out of Scope
@@ -320,7 +343,8 @@ degrades a core feature; the rest fix documented-but-unwired behavior.
 - **Notes / contacts / calendar** — excluded per brief.
 - **Directory-zip GET, `oc:downloadURL`/`dDC`, share attributes,
   `nc:is-encrypted` E2EE properties, PROPFIND REPORT/search** — not
-  exercised by sync.
+  exercised by sync. (REPORT/search superseded for iOS only by D27/CS1 —
+  sync still doesn't need it.)
 - **App-password format parity** (ours: 5×5 dash-joined uppercase vs.
   NC's 72-char mixed case) — clients treat it as opaque; the dash-joined
   form is legacy-OC style and fine.
@@ -358,6 +382,11 @@ degrades a core feature; the rest fix documented-but-unwired behavior.
    it as an IRL session; until then the login page's "Behind Caddy +
    Authelia" copy describes the target state, not the running stack
    (decision 2026-12-23: template stays as-is — working as designed).
+5. **V5 — Re-run the iOS client against production after CS1–CS4.**
+   Confirm the avatar, search, and dashboard endpoints no longer 404 and
+   the features work (see CS6 in `docs/planning/CLIENT_API_GAPS.md`).
+   **Open, gated on deploy + user sign-off on device** — the gate is the
+   observation, not the deploy. **Blocked by:** CS1–CS4.
 
 ## Source references
 
