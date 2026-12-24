@@ -107,6 +107,8 @@ async fn spawn_server_with(data_dir: PathBuf, version: Option<&str>) -> TestServ
             .app_data(web::Data::new(cfg.clone()))
             .service(my_jcloud::api::status::healthz)
             .service(my_jcloud::api::status::status_php)
+            .service(my_jcloud::api::avatar::avatar_index_php)
+            .service(my_jcloud::api::avatar::avatar_legacy)
             .service(
                 web::resource("/remote.php/dav/files/{username}")
                     .route(web::route().to(webdav::handlers::files_root)),
@@ -2473,7 +2475,7 @@ async fn path_fallback_api_prefixes_404_structured() {
 
     // Unknown index.php / apps / core URLs -> plain 404.
     for path in [
-        "/index.php/avatar/walter/64",
+        "/index.php/nonexistent/page",
         "/apps/someapp/page",
         "/core/js/oc.js",
     ] {
@@ -2769,6 +2771,103 @@ async fn search_bad_body_and_unauthenticated() {
     )
     .await;
     assert_eq!(status, 401, "no credentials -> 401");
+
+    server._handle.abort();
+    std::fs::remove_dir_all(&data_dir).ok();
+}
+
+/// CS3: generated avatars are public, PNG, ETag-cached, and clamp size.
+#[actix_web::test]
+async fn avatar_public_png_etag_and_clamp() {
+    let data_dir = temp_data_dir("cs3-avatar");
+    let server = spawn_server(data_dir.clone()).await;
+    let (username, _, _) = seed_user(&server, "walter").await;
+
+    // Anonymous fetch: no credentials needed.
+    let (status, headers, body) = http_with_headers(
+        server.addr,
+        "GET",
+        &format!("/index.php/avatar/{username}/64"),
+        &[] as &[(&str, &str)],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200, "avatar -> 200");
+    assert!(
+        headers.contains("image/png"),
+        "content type image/png: {headers}"
+    );
+    assert!(
+        headers.to_lowercase().contains("etag:"),
+        "ETag present: {headers}"
+    );
+    assert!(
+        headers
+            .to_lowercase()
+            .contains("cache-control: private, max-age=86400"),
+        "cache header: {headers}"
+    );
+    assert!(body.len() > 100, "PNG payload present");
+
+    // Extract the ETag and revalidate.
+    let etag = headers
+        .lines()
+        .find_map(|line| {
+            line.strip_prefix("etag:")
+                .or_else(|| line.strip_prefix("ETag:"))
+                .map(str::trim)
+        })
+        .expect("ETag header");
+    let (status, _, _) = http_with_headers(
+        server.addr,
+        "GET",
+        &format!("/index.php/avatar/{username}/64"),
+        &[("If-None-Match", etag)],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 304, "If-None-Match -> 304");
+
+    // Legacy shape works too.
+    let (status, _, body) = http_with_headers(
+        server.addr,
+        "GET",
+        &format!("/avatar/{username}/32"),
+        &[] as &[(&str, &str)],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200, "legacy avatar -> 200");
+    assert_eq!(&body[..8], b"\x89PNG\r\n\x1a\n");
+
+    // Unknown user -> 404; unparsable size -> 400; huge size clamps.
+    let (status, _, _) = http_with_headers(
+        server.addr,
+        "GET",
+        "/index.php/avatar/ghost/64",
+        &[] as &[(&str, &str)],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 404, "unknown user -> 404");
+    let (status, _, _) = http_with_headers(
+        server.addr,
+        "GET",
+        &format!("/index.php/avatar/{username}/abc"),
+        &[] as &[(&str, &str)],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 400, "non-numeric size -> 400");
+    let (status, _, _) = http_with_headers(
+        server.addr,
+        "GET",
+        &format!("/index.php/avatar/{username}/99999"),
+        &[] as &[(&str, &str)],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200, "oversize clamps to 1024");
 
     server._handle.abort();
     std::fs::remove_dir_all(&data_dir).ok();

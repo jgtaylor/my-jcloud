@@ -107,6 +107,8 @@ async fn run() -> anyhow::Result<()> {
             )
             .service(api::status::healthz)
             .service(api::status::status_php)
+            .service(api::avatar::avatar_index_php)
+            .service(api::avatar::avatar_legacy)
             .service(auth::login_flow::login_v2_start)
             .service(auth::login_flow::login_v2_browser)
             .service(auth::login_flow::login_v2_browser_path)
