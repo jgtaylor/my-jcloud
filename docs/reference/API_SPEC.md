@@ -2,7 +2,7 @@
 
 > **Status:** REFERENCE · edit in place, keep in sync with code.
 > **Authoritative for:** every HTTP endpoint and its JSON/XML contract.
-> **Last verified:** 2026-12-25 · commit `cb1fb27` (main).
+> **Last verified:** 2026-12-25 · commit `0c570a4` (main).
 
 This document is the authoritative inventory of every HTTP surface `my-jcloud`
 exposes, with request/response details for the endpoints that carry structured
@@ -253,6 +253,13 @@ files, directories, non-media types, and audio without cover art — the UI
 hides the image and falls back to the download URL. The cached copy is
 validated before the source file is read, so a repeat request never re-reads
 the original.
+
+### 2.15 `GET /index.php/core/preview?fileId=<id>&x=<px>&y=<px>` — Nextcloud core preview
+
+The same cached JPEG, addressed by `oc:fileid` instead of a path (the iOS
+Photos grid). `x`/`y` default to 1024; the larger dimension is used as the
+target width. `400` without `fileId`, `404` for unknown ids or non-previewable
+types (no video frame extraction).
 
 ---
 
