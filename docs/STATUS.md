@@ -4,8 +4,8 @@
 > work log lives in `docs/history/PROJECT_STATUS.md` (append-only).
 > **Authoritative for:** where the project stands right now.
 > **Last verified:** 2026-12-25 · committed on `main` (`103b42f`) · clean
-> tree · 4 commits ahead of `origin/main` (`3d16889`; `23b6241`, `80478dd`,
-> `103b42f` + this docs sync unpushed)
+> tree · in sync with `origin/main` (`e418ad0`; this docs sync pushed
+> alongside)
 
 ## Commit-hash convention (new, 2026-12-23)
 
@@ -74,9 +74,8 @@ Detail and rationale: `docs/history/PROJECT_STATUS.md` §§3–4.
   approval page), `d1dd158` (OCS Accept-header negotiation, NextcloudKit
   profile fields, `/cloud/users/{user_id}`). Evidence:
   `docs/history/IRL_TESTS.md` §"V2 verification".
-- [ ] **Push:** `git push origin main` (4 commits ahead: `23b6241`,
-  `80478dd`, `103b42f`, + the iOS-parity docs sync; `origin/main` is
-  at `3d16889`; user decision).
+- [x] **Push:** `git push origin main` — done 2026-12-25
+  (`3d16889..e418ad0`: `23b6241`, `80478dd`, `103b42f`, `e418ad0`).
 - [x] **Security review fixes** — 7 critical/high from the frozen SEC-ARCH
   review (`docs/reviews/Muse-Glimmer-SEC-ARCH-REVIEW.md`) all fixed and
   regression-tested; committed `c255f5a` (fixes) + `2bc8228` (triage/docs).
@@ -125,8 +124,8 @@ Detail and rationale: `docs/history/PROJECT_STATUS.md` §§3–4.
   `docs/history/PROJECT_STATUS.md` §3.
 - **Clippy:** `--all-targets -D warnings` clean (re-run 2026-12-23 after
   every LDP commit). `cargo fmt --check` clean for the whole tree.
-- **Working tree:** clean at `103b42f` + this record. 4 commits ahead of
-  `origin/main` (user decision on push).
+- **Working tree:** clean at `103b42f` + this record. In sync with
+  `origin/main` (pushed 2026-12-25).
 - **Production `0.1.0-9` (2026-12-25):** installed on `cloud1` behind the
   Apache2 proxy; migrations 0005–0007 applied (`success=1`); server-side
   curl verification of the iOS-parity surface — `files_sharing`
