@@ -4,7 +4,7 @@
 > work log lives in `docs/history/PROJECT_STATUS.md` (append-only).
 > **Authoritative for:** where the project stands right now.
 > **Last verified:** 2026-12-25 · committed on `main` (`c198388`) · clean
-> tree · `origin/main` at `51aab65` · unpushed: 2 (`c198388`, this docs sync)
+> tree · in sync with `origin/main` (`ab646cf`) · pushed 2026-12-25
 
 ## Commit-hash convention (new, 2026-12-23)
 
@@ -126,8 +126,8 @@ Detail and rationale: `docs/history/PROJECT_STATUS.md` §§3–4.
 - **Clippy:** `--workspace --all-targets` clean — 0 warnings (re-run
   2026-12-25 after the restructure). `cargo fmt --check` clean for the
   whole tree; `cargo doc -p jcloud-media` zero warnings.
-- **Working tree:** clean at `c198388` + this record. `origin/main` at
-  `51aab65`; the push is a user decision.
+- **Working tree:** clean at `ab646cf`. In sync with
+  `origin/main` (pushed 2026-12-25).
 - **Production `0.1.0-9` (2026-12-25):** installed on `cloud1` behind the
   Apache2 proxy; migrations 0005–0007 applied (`success=1`); server-side
   curl verification of the iOS-parity surface — `files_sharing`
