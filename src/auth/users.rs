@@ -4,8 +4,7 @@ use chrono::Utc;
 use sqlx::SqlitePool;
 use uuid::Uuid;
 
-use crate::config::AppConfig;
-use crate::error::AppError;
+use crate::{config::AppConfig, error::AppError};
 
 /// Row shape for the `users` table (see `docs/reference/DATABASE_SCHEMA.md`).
 #[derive(Debug, Clone, sqlx::FromRow)]

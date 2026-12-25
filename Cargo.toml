@@ -124,3 +124,9 @@ zstd = "0.14"
 tar = "0.4"
 quick-xml = "0.43.0"
 
+[dev-dependencies]
+# RAII temp directories for the integration and unit tests (replaces the
+# hand-rolled `std::env::temp_dir().join(...)` fixtures, which leaked on
+# panics); `TempDir` cleans up on drop.
+tempfile = "3"
+

@@ -9,18 +9,20 @@
 //! connection, the user's file tree is re-indexed into SQLite on disconnect
 //! so WebDAV/UI views stay consistent; idle/probe connections pay nothing.
 
-use std::collections::HashMap;
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::time::Duration;
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 
 use crate::config::AppConfig;
-use russh::keys::HashAlg;
-use russh::server::Msg;
-use russh::server::{Auth, ChannelOpenHandle, Server as _, Session, VerifiedPublicKey};
-use russh::{Channel, ChannelId};
-use tokio::net::TcpListener;
-use tokio::sync::Mutex;
+use russh::{
+    Channel, ChannelId,
+    keys::HashAlg,
+    server::{Auth, ChannelOpenHandle, Msg, Server as _, Session, VerifiedPublicKey},
+};
+use tokio::{net::TcpListener, sync::Mutex};
 
 /// Shared state handed to every per-connection handler.
 #[derive(Clone)]

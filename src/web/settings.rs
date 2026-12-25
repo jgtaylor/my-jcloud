@@ -3,29 +3,19 @@
 use actix_web::{HttpRequest, HttpResponse, ResponseError, web};
 use askama::Template;
 
-use crate::auth::extractor::authenticate_ui;
-use crate::auth::users;
-use crate::auth::{passwords, sessions};
-use crate::config::AppConfig;
-use crate::error::AppError;
-use crate::web::{
-    quota_available_display, quota_over, quota_percent, render, size_display, ui_auth_error,
+use crate::{
+    auth::{extractor::authenticate_ui, passwords, sessions, users},
+    config::AppConfig,
+    error::AppError,
+    web::{PageContext, render, ui_auth_error},
 };
 
 #[derive(Template)]
 #[template(path = "settings.html")]
 struct SettingsTemplate {
-    user_name: String,
-    user_display: String,
+    /// Shared chrome (identity + nav + quota widget) rendered by `base.html`.
+    page: PageContext,
     user_email: String,
-    is_admin: bool,
-    active_nav: String,
-    used_display: String,
-    quota_display: String,
-    quota_percent: i64,
-    /// Usage exceeds a finite quota — the sidebar bar renders red.
-    over_quota: bool,
-    quota_available_display: String,
     ssh_host: String,
     app_passwords: Vec<AppPasswordRow>,
     ssh_keys: Vec<SshKeyRow>,
@@ -137,16 +127,8 @@ async fn load_and_render_with(
         .to_string();
     match (app_passwords, ssh_keys) {
         (Ok(passwords), Ok(keys)) => render(SettingsTemplate {
-            user_name: user.username.clone(),
-            user_display: user.display_name.clone(),
+            page: PageContext::from_user(&user, "settings"),
             user_email: user.email.clone(),
-            is_admin: user.role == "admin",
-            active_nav: "settings".to_string(),
-            used_display: size_display(user.used_bytes),
-            quota_display: size_display(user.quota_bytes),
-            quota_percent: quota_percent(user.used_bytes, user.quota_bytes),
-            over_quota: quota_over(user.used_bytes, user.quota_bytes),
-            quota_available_display: quota_available_display(user.used_bytes, user.quota_bytes),
             ssh_host,
             app_passwords: passwords,
             ssh_keys: keys,

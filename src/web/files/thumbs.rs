@@ -1,0 +1,460 @@
+//! Server-side thumbnails (D26) and the Nextcloud core preview endpoint.
+//!
+//! Images are decoded and downscaled; audio files with embedded cover art
+//! run through the same path. Results are cached as JPEG under
+//! `<data_dir>/thumbs/` keyed by (rel-path hash, mtime, size, width), so
+//! edits invalidate the entry naturally. Videos get one representative
+//! frame via the system `ffmpeg` (see [`video_frame_jpeg`]).
+use std::path::Path;
+
+use actix_web::{HttpRequest, HttpResponse, ResponseError, web};
+use jcloud_media::{cover_art, gather, media_kind, parse_duration_secs};
+
+use crate::{config::AppConfig, error::AppError, web::web_context, webdav::storage};
+
+use super::{mtime_epoch, resolve_dir};
+
+const THUMB_MIN: u32 = 32;
+const THUMB_MAX: u32 = 2048;
+const THUMB_DEFAULT: i64 = 240;
+
+/// Query params for `GET /files/thumb` — the target file and requested
+/// thumbnail width.
+#[derive(serde::Deserialize)]
+pub struct ThumbQuery {
+    #[serde(default)]
+    file: String,
+    /// Requested width in pixels; clamped to 32..=2048 (default 240).
+    #[serde(default)]
+    w: Option<i64>,
+}
+
+/// Deterministic FNV-1a hash of the relative path — a cache-key fragment that
+/// stays stable across restarts (unlike a per-process-seeded hash).
+fn thumb_key(rel: &str, mtime: i64, size: i64, w: u32) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in rel.as_bytes() {
+        hash ^= *b as u64;
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{hash:016x}-{mtime}-{size}-{w}")
+}
+
+/// Per-user cache partition: the cache key is built from the file path, but
+/// two accounts with identical rsync'd paths (same mtime + size) must not
+/// serve each other's thumbnails. Partition the cache directory by a hash of
+/// the user id instead.
+fn thumb_partition(user_id: &str) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in user_id.as_bytes() {
+        hash ^= *b as u64;
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{hash:016x}")
+}
+
+/// Single-flight guards: at most one in-flight decode per cache key, so a
+/// burst of parallel thumb requests (the grid view fires one per visible
+/// row) decodes each image once instead of N times.
+static THUMB_FLIGHTS: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<tokio::sync::Mutex<()>>>>,
+> = std::sync::OnceLock::new();
+
+fn thumb_flight(key: &str) -> std::sync::Arc<tokio::sync::Mutex<()>> {
+    let map = THUMB_FLIGHTS.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
+    guard
+        .entry(key.to_string())
+        .or_insert_with(|| std::sync::Arc::new(tokio::sync::Mutex::new(())))
+        .clone()
+}
+
+/// What the thumb endpoint serves: the JPEG bytes plus their cache key as
+/// the ETag (the key changes whenever rel/mtime/size/width change, so it is
+/// a valid content validator).
+struct ThumbServed {
+    etag: String,
+    bytes: Vec<u8>,
+}
+
+/// `GET /files/thumb?file=<rel>&w=<px>` — cached JPEG thumbnail for the
+/// details box and the media page. 404s for missing files, directories,
+/// non-media types, and audio without cover art; the caller hides the image.
+///
+/// The cached copy is checked BEFORE the source file is read (the old order
+/// read the whole source on every request even when the thumbnail was
+/// cached — a 1 GB image re-read per grid poll). Repeat requests validate
+/// through `If-None-Match` and get 304s.
+pub async fn thumb(
+    req: HttpRequest,
+    pool: web::Data<sqlx::SqlitePool>,
+    config: web::Data<AppConfig>,
+    file: web::Query<ThumbQuery>,
+) -> HttpResponse {
+    // triage E12: clamp in the wide (i64) domain — casting first would wrap
+    // negative or huge widths into the valid range instead of clamping.
+    let width = file
+        .w
+        .unwrap_or(THUMB_DEFAULT)
+        .clamp(THUMB_MIN as i64, THUMB_MAX as i64) as u32;
+    serve_thumb(
+        req,
+        pool,
+        config,
+        file.file.trim_matches('/').to_string(),
+        width,
+    )
+    .await
+}
+
+/// One representative video frame as JPEG via the system `ffmpeg`
+/// (debian/control Recommends; absent ffmpeg → the caller's error
+/// mapping degrades the grid to a placeholder, as before). Seeks to ~10%
+/// of the container duration (jcloud-media metadata) so the frame skips
+/// the fade-in; 1s when the duration is unknown or unparseable.
+fn video_frame_jpeg(abs: &Path, width: u32) -> Result<Vec<u8>, AppError> {
+    let seek = gather(abs)
+        .iter()
+        .find(|e| e.label == "Duration")
+        .and_then(|e| parse_duration_secs(&e.value))
+        .map(|d| (d * 0.1).clamp(0.5, 30.0))
+        .unwrap_or(1.0);
+    let out = std::process::Command::new("ffmpeg")
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-ss",
+            &format!("{seek:.2}"),
+            "-i",
+        ])
+        .arg(abs)
+        .args([
+            "-frames:v",
+            "1",
+            "-vf",
+            &format!("scale={width}:-2"),
+            "-q:v",
+            "5",
+            "-f",
+            "image2pipe",
+            "-vcodec",
+            "mjpeg",
+            "-",
+        ])
+        .output()
+        .map_err(|e| AppError::Internal(format!("ffmpeg spawn failed: {e}")))?;
+    if out.stdout.is_empty() {
+        return Err(AppError::NotFound("no video frame extracted".to_string()));
+    }
+    Ok(out.stdout)
+}
+
+/// Rasterize an SVG source at `width` px (aspect preserved) and
+/// JPEG-encode it, so SVG entries get grid thumbnails like real
+/// Nextcloud. resvg is pure Rust; render failures map through the
+/// caller's error mapping (400/404) exactly like undecodable images.
+fn svg_to_jpeg(source: &[u8], width: u32) -> Result<Vec<u8>, AppError> {
+    let opt = resvg::usvg::Options::default();
+    let tree = resvg::usvg::Tree::from_data(source, &opt, &resvg::usvg::Resolvers::default())
+        .map_err(|e| AppError::BadRequest(format!("could not decode: {e}")))?;
+    let size = tree.size();
+    let tree_w = size.width().max(1.0);
+    let tree_h = size.height().max(1.0);
+    let scale = width as f32 / tree_w;
+    let out_h = (tree_h * scale).round().clamp(1.0, 8192.0) as u32;
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(width, out_h)
+        .ok_or_else(|| AppError::BadRequest("svg render surface too large".to_string()))?;
+    resvg::render(
+        &tree,
+        resvg::tiny_skia::Transform::from_scale(scale, scale),
+        &mut pixmap.as_mut(),
+    );
+    let rgba = image::RgbaImage::from_raw(width, out_h, pixmap.data().to_vec())
+        .ok_or_else(|| AppError::Internal("svg raster buffer mismatch".to_string()))?;
+    // The JPEG encoder takes RGB8, not RGBA8.
+    let img = image::DynamicImage::from(rgba).to_rgb8();
+    let mut jpeg: Vec<u8> = Vec::new();
+    img.write_to(
+        &mut std::io::Cursor::new(&mut jpeg),
+        image::ImageFormat::Jpeg,
+    )
+    .map_err(|e| AppError::Internal(format!("jpeg encode failed: {e}")))?;
+    Ok(jpeg)
+}
+
+/// Serve a JPEG thumbnail for `rel` at `width`, from the shared cache.
+/// Images render directly; audio renders embedded cover art; video
+/// renders one frame via the system ffmpeg; SVG rasterizes via resvg.
+async fn serve_thumb(
+    req: HttpRequest,
+    pool: web::Data<sqlx::SqlitePool>,
+    config: web::Data<AppConfig>,
+    rel: String,
+    width: u32,
+) -> HttpResponse {
+    let result: Result<ThumbServed, AppError> = async {
+        let (user, root) = web_context(&req, pool.get_ref(), &config).await?;
+        if rel.is_empty() {
+            return Err(AppError::BadRequest("'file' is required".to_string()));
+        }
+        let abs = resolve_dir(&root, &rel)?;
+        let meta = std::fs::metadata(&abs).map_err(|e| storage::fs_error(e, &abs))?;
+        if meta.is_dir() {
+            return Err(AppError::NotFound("thumb expects a file".to_string()));
+        }
+        let name = abs
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_string();
+        let mime = storage::mime_for(&abs);
+
+        let mtime = mtime_epoch(&meta);
+        let size = meta.len() as i64;
+        let key = thumb_key(&rel, mtime, size, width);
+        let etag = format!("\"{key}\"");
+        let cache_dir = config
+            .server
+            .data_dir
+            .join("thumbs")
+            .join(thumb_partition(&user.id));
+        let cache_path = cache_dir.join(format!("{key}.jpg"));
+
+        // Cache hit — before the source is touched at all.
+        if let Ok(cached) = std::fs::read(&cache_path) {
+            return Ok(ThumbServed {
+                etag,
+                bytes: cached,
+            });
+        }
+
+        // Single-flight: one decode per key at a time; latecomers re-check
+        // the cache after acquiring the flight and usually find the fresh
+        // copy instead of decoding again.
+        let flight = thumb_flight(&key);
+        let _guard = flight.lock().await;
+        if let Ok(cached) = std::fs::read(&cache_path) {
+            return Ok(ThumbServed {
+                etag,
+                bytes: cached,
+            });
+        }
+
+        // Source bytes: the file itself for images, the first embedded
+        // picture for audio that carries cover art. Validated here so a
+        // non-media type costs no I/O; the read itself moves into the
+        // blocking task below (a large image is heavy I/O on the worker).
+        let kind = media_kind(&name, &mime);
+        match kind {
+            Some("image") | Some("audio") | Some("video") => {}
+            _ => {
+                return Err(AppError::NotFound(
+                    "no thumbnail for this file type".to_string(),
+                ));
+            }
+        }
+        let want_cover = kind == Some("audio");
+        let is_video = kind == Some("video");
+
+        // Read source, check dimensions, decode, downscale (never upscale),
+        // JPEG-encode — all on a blocking thread: decoding a multi-megapixel
+        // photo is milliseconds of CPU and a large image read is heavy I/O.
+        let jpeg: Vec<u8> = tokio::task::spawn_blocking(move || -> Result<Vec<u8>, AppError> {
+            // Video: one representative frame via the system ffmpeg
+            // (Recommends in debian/control). Absent ffmpeg or an
+            // undecodable frame maps to the caller's 404/400 — the grid
+            // degrades to a placeholder exactly as before.
+            if is_video {
+                return video_frame_jpeg(&abs, width);
+            }
+            let source: Vec<u8> = if want_cover {
+                cover_art(&abs)
+                    .map(|(_, bytes)| bytes)
+                    .ok_or_else(|| AppError::NotFound("no cover art".to_string()))?
+            } else {
+                std::fs::read(&abs).map_err(AppError::Io)?
+            };
+            // SVG: the `image` crate has no SVG decoder; rasterize with
+            // resvg so SVG entries get grid thumbnails too.
+            if mime == "image/svg+xml" {
+                return svg_to_jpeg(&source, width);
+            }
+            let reader = image::ImageReader::new(std::io::Cursor::new(&source))
+                .with_guessed_format()
+                .map_err(|err| AppError::BadRequest(format!("could not decode: {err}")))?;
+            // Header-only dimensions: reject absurd sizes up front instead
+            // of allocating a multi-gigabyte RGBA buffer inside decode().
+            let (src_w, src_h) = reader
+                .into_dimensions()
+                .map_err(|err| AppError::BadRequest(format!("could not decode: {err}")))?;
+            if src_w as u64 * src_h as u64 > 400_000_000 {
+                return Err(AppError::BadRequest(format!(
+                    "image too large to thumbnail ({src_w}x{src_h})"
+                )));
+            }
+            let reader = image::ImageReader::new(std::io::Cursor::new(&source))
+                .with_guessed_format()
+                .map_err(|err| AppError::BadRequest(format!("could not decode: {err}")))?;
+            let img = reader
+                .decode()
+                .map_err(|err| AppError::BadRequest(format!("could not decode: {err}")))?;
+            let img = if img.width() > width {
+                let height =
+                    ((img.height() as f64) * (width as f64) / (img.width() as f64)).max(1.0) as u32;
+                img.resize(width, height, image::imageops::FilterType::Lanczos3)
+            } else {
+                img
+            };
+            let mut jpeg: Vec<u8> = Vec::new();
+            img.write_to(
+                &mut std::io::Cursor::new(&mut jpeg),
+                image::ImageFormat::Jpeg,
+            )
+            .map_err(|err| AppError::Internal(format!("jpeg encode failed: {err}")))?;
+            Ok(jpeg)
+        })
+        .await
+        .map_err(|e| AppError::Internal(format!("thumb task join error: {e}")))??;
+
+        // Best-effort atomic cache publish: unique temp name + rename over
+        // the final path (the key alone can collide across concurrent
+        // single-flight misses in different processes).
+        if std::fs::create_dir_all(&cache_dir).is_ok() {
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            let tmp = cache_dir.join(format!(".{key}.{nanos}.jpg.tmp"));
+            if std::fs::write(&tmp, &jpeg).is_ok() {
+                let _ = std::fs::rename(&tmp, &cache_path);
+            }
+        }
+        Ok(ThumbServed { etag, bytes: jpeg })
+    }
+    .await;
+
+    match result {
+        Ok(served) => {
+            // Conditional revalidation: the grid polls these URLs on every
+            // folder switch; a matching ETag answers 304 with no body.
+            if let Some(inm) = req
+                .headers()
+                .get("If-None-Match")
+                .and_then(|v| v.to_str().ok())
+                && crate::webdav::handlers::etag_list_matches(inm, &served.etag)
+            {
+                let mut response = HttpResponse::NotModified();
+                response
+                    .insert_header(("ETag", served.etag.clone()))
+                    .insert_header(("Cache-Control", "private, max-age=86400"));
+                return response.finish();
+            }
+            HttpResponse::Ok()
+                .content_type("image/jpeg")
+                .insert_header(("ETag", served.etag))
+                .insert_header(("Cache-Control", "private, max-age=86400"))
+                .body(served.bytes)
+        }
+        Err(err) => err.error_response(),
+    }
+}
+
+/// Query for `GET /index.php/core/preview` (Nextcloud core preview).
+#[derive(serde::Deserialize, Debug, Default)]
+pub struct PreviewQuery {
+    /// `oc:fileid` of the file to preview.
+    #[serde(rename = "fileId")]
+    file_id: Option<i64>,
+    /// Requested width (default 1024).
+    #[serde(default)]
+    x: Option<i64>,
+    /// Requested height (default 1024).
+    #[serde(default)]
+    y: Option<i64>,
+}
+
+/// `GET /index.php/core/preview?fileId=…&x=…&y=…` — JPEG preview for
+/// the iOS Photos grid. Resolves the file id against the index, then
+/// serves through the shared thumbnail cache. Images, audio (cover art),
+/// SVG (rasterized via resvg) and video (one frame via the system
+/// ffmpeg) can be previewed; anything else answers 404, matching
+/// Nextcloud when no preview provider exists for the type.
+pub async fn preview(
+    req: HttpRequest,
+    pool: web::Data<sqlx::SqlitePool>,
+    config: web::Data<AppConfig>,
+    query: web::Query<PreviewQuery>,
+) -> HttpResponse {
+    let Some(file_id) = query.file_id else {
+        return AppError::BadRequest("'fileId' is required".to_string()).error_response();
+    };
+    let width = query
+        .x
+        .unwrap_or(1024)
+        .max(query.y.unwrap_or(1024))
+        .clamp(THUMB_MIN as i64, THUMB_MAX as i64) as u32;
+    let (user, _root) = match web_context(&req, pool.get_ref(), &config).await {
+        Ok(ctx) => ctx,
+        Err(err) => return err.error_response(),
+    };
+    let rel: Option<String> = sqlx::query_scalar(
+        "SELECT rel_path FROM files_metadata WHERE file_id = ? AND user_id = ? AND is_dir = 0",
+    )
+    .bind(file_id)
+    .bind(&user.id)
+    .fetch_optional(pool.get_ref())
+    .await
+    .map_err(AppError::from)
+    .unwrap_or(None);
+    match rel {
+        Some(rel) => serve_thumb(req, pool, config, rel, width).await,
+        None => AppError::NotFound("no preview for this file".to_string()).error_response(),
+    }
+}
+
+/// Sweep the thumbnail cache at startup: drop entries (and stale temp files)
+/// older than 30 days. The cache is unbounded otherwise — every distinct
+/// (path, mtime, size, width) ever requested stays on disk forever.
+///
+/// Handles both layouts: per-user partition directories under `thumbs/`
+/// (current) and the legacy flat `<key>.jpg` files written directly into
+/// `thumbs/` before partitions existed.
+pub fn sweep_thumb_cache(data_dir: &std::path::Path) {
+    let root = data_dir.join("thumbs");
+    let Ok(entries) = std::fs::read_dir(&root) else {
+        return;
+    };
+    let cutoff = std::time::Duration::from_secs(30 * 86400);
+    let is_stale = |e: &std::fs::DirEntry| {
+        e.metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| {
+                std::time::SystemTime::now()
+                    .duration_since(t)
+                    .ok()
+                    .map(|d| d > cutoff)
+            })
+            .unwrap_or(false)
+    };
+    for entry in entries.filter_map(|e| e.ok()) {
+        if entry.file_type().map(|t| t.is_file()).unwrap_or(false) {
+            // Legacy flat cache entry: drop it when it aged out.
+            if is_stale(&entry) {
+                let _ = std::fs::remove_file(entry.path());
+            }
+            continue;
+        }
+        let Ok(files) = std::fs::read_dir(entry.path()) else {
+            continue;
+        };
+        for f in files.filter_map(|e| e.ok()) {
+            if is_stale(&f) {
+                let _ = std::fs::remove_file(f.path());
+            }
+        }
+        // Remove the partition when it emptied out.
+        let _ = std::fs::remove_dir(entry.path());
+    }
+}

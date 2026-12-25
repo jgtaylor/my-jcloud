@@ -81,3 +81,49 @@ pub(crate) fn fmt_duration(seconds: f64) -> String {
         format!("{m}:{s:02}")
     }
 }
+
+/// Parse a duration string of the shape `fmt_duration` emits (`H:MM:SS`,
+/// or `M:SS` under an hour; a bare number is accepted too) into seconds.
+/// `None` on anything unparseable — best-effort, like the rest of the crate.
+pub fn parse_duration_secs(value: &str) -> Option<f64> {
+    let nums: Vec<f64> = value
+        .split(':')
+        .filter_map(|p| p.trim().parse().ok())
+        .collect();
+    match nums.len() {
+        3 => Some(nums[0] * 3600.0 + nums[1] * 60.0 + nums[2]),
+        2 => Some(nums[0] * 60.0 + nums[1]),
+        1 => Some(nums[0]),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_duration_secs_inverts_fmt_duration() {
+        // Every shape `fmt_duration` can emit must parse back to the same
+        // (rounded) seconds — the format and its inverse live together so
+        // they cannot drift apart silently.
+        for secs in [0.0, 9.0, 59.0, 60.0, 61.0, 3599.0, 3600.0, 3723.0, 86_399.0] {
+            let formatted = fmt_duration(secs);
+            let parsed = parse_duration_secs(&formatted);
+            assert!(
+                (parsed.unwrap_or(f64::NAN) - secs).abs() < 0.01,
+                "{secs} -> {formatted:?} -> {parsed:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn parse_duration_secs_shapes_and_garbage() {
+        assert_eq!(parse_duration_secs("0:10"), Some(10.0));
+        assert_eq!(parse_duration_secs("1:02:03"), Some(3723.0));
+        assert_eq!(parse_duration_secs("42"), Some(42.0));
+        assert_eq!(parse_duration_secs(""), None);
+        assert_eq!(parse_duration_secs("abc"), None);
+        assert_eq!(parse_duration_secs("1:2:3:4"), None);
+    }
+}

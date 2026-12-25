@@ -16,7 +16,16 @@
 - Before writing new endpoints, check `docs/reference/API_SPEC.md` for required Nextcloud XML/JSON schemas.
 - Run `cargo check` and `cargo test` after implementing each module.
 - Keep modules cleanly separated under `src/`: `api/`, `webdav/`, `admin/`, `auth/`, `db/`, `ssh_rsync/`, `config/`.
-- **Workspace exception:** `crates/jcloud-media/` is a workspace member library that owns all media file-format knowledge (EXIF/ID3/MP4/EBML/RIFF/FLAC parsing, media-kind classification). Format logic belongs there — not in `src/` — and is consumed only through its four public items (`MetaEntry`, `media_kind`, `gather`, `cover_art`). See `docs/reference/MEDIA_CRATE.md`. The single-binary delivery rule still holds: workspace members link statically into `target/release/my-jcloud`.
+- **Workspace exception:** `crates/jcloud-media/` is a workspace member library that owns all media file-format knowledge (EXIF/ID3/MP4/EBML/RIFF/FLAC parsing, media-kind classification). Format logic belongs there — not in `src/` — and is consumed only through its five public items (`MetaEntry`, `media_kind`, `gather`, `cover_art`, `parse_duration_secs`). See `docs/reference/MEDIA_CRATE.md`. The single-binary delivery rule still holds: workspace members link statically into `target/release/my-jcloud`.
+
+## Commit-hash convention (new, 2026-12-23)
+
+Every completion claim in `docs/STATUS.md` and `docs/planning/*` must cite the commit that delivered it (e.g. "fixed — `c255f5a`"); every open claim must cite the hash the tree was at when the claim was last verified. Two drift classes then become cheap to detect and repair:
+
+- A **"done" claim with no hash** (or a hash whose tree lacks the work) is unverifiable — check `git show <hash> --stat` / `git log <hash>..HEAD`.  - An **"open" claim whose cited hash is behind HEAD** is stale by construction — `git log <hash>..HEAD --oneline -- <relevant paths>` gives exactly what changed since the claim, and the snapshot gets re-synced in the same pass.
+
+This extends the existing "Last verified: date + commit" rule for reference docs to *every* status claim. The 2026-12-23 audit suite found the docs calling committed work "uncommitted" in five places precisely because bare prose drifts faster than hashes; from now on the hash is the claim.
+
 
 ## Current Stable Tech Stack
 - **Language:** Rust (Edition 2024)
@@ -25,14 +34,14 @@
   - **Frontend:** Server-side rendered templates (`askama`) + `HTMX` + `Alpine.js` + `Tailwind CSS` (templates embedded into the binary by `askama`; `sqlx::migrate!` embeds migrations — no `rust-embed` dependency)
     - **Templating:** `askama` `0.16.1` [1.5.1]
     - **Frontend (No-Bundler):** `HTMX` `2.x` (with `hx-alpine-compat`), `Alpine.js` `3.17.6`, `Tailwind CSS` `4.3.5` (standalone CLI or CDN) [2.5.1, 2.5.2, 2.5.3, 3.5.2]
-- **Database:** SQLite via `sqlx` (compile-time checked queries, WAL mode enabled)
-  - **Database:** SQLite via `sqlx` `0.9.1` (compile-time checked queries, WAL mode enabled) [1.3.2]
+- **Database:** SQLite via `sqlx` `0.9.1` (compile-time checked queries, WAL mode enabled) [1.3.2]
 - **WebDAV:** Custom Actix handlers (no `dav-server` dependency) adapted for Nextcloud XML namespaces (`oc:`, `nc:`) [1.4.1]
-- **Configuration:** `figment` or `config` crate supporting `config.toml` + `MYJCLOUD_*` environment variable overrides
+- **Configuration:** `figment` crate supporting `config.toml` + `MYJCLOUD_*` environment variable overrides
 - **SSH / Rsync Server:** `russh` `0.65.4` (embedded SSH server on port 2222) [2.2.1]
 - **Auth & Config:** `argon2` `0.6.0` (Argon2id hashing), `figment` `0.10.19` (`config.toml` + `MYJCLOUD_*` env overrides) [2.3.1, 3.4.1]
   - **Reverse Proxy & SSO:** Caddy `2.x` + Authelia `4.39.28` [3.6.1, 3.6.2]
 - **Container Runtime:** Rootless Podman (Multi-stage `Containerfile` using `rust:1.99-slim-trixie` -> `debian:trixie-slim`)
+- **Debian Versioned Package:** Debian package build using the skill debian-packaging (available in `~/agents/skills/debian-packaging`)
 
 ## Important Crate Notes for OpenCode
 - **SQLx `0.9.x` API:** Note that `sqlx 0.9` uses `sqlx::raw_sql("<SQL>").execute(...)` for raw execution and requires `SqlSafeStr` for `query*()` functions [1.3.4].

@@ -20,6 +20,8 @@ mod id3;
 mod mp4;
 mod util;
 
+pub use util::parse_duration_secs;
+
 use std::path::Path;
 
 /// One metadata item: display label + value, order preserved as returned.
@@ -118,7 +120,7 @@ const PARSERS: &[(&str, MetaParser)] = &[
 
 /// Media kind of a file for the browser viewer: `"image"`, `"video"`, or
 /// `"audio"`; `None` for everything else. Trusts the mime type first, then
-/// falls back to [`RECOGNIZED_EXTS`] for containers/codecs the mime lookup
+/// falls back to `RECOGNIZED_EXTS` for containers/codecs the mime lookup
 /// may miss. HTML5 playback coverage is intentionally broad: every format a
 /// major browser can play natively.
 pub fn media_kind(name: &str, mime: &str) -> Option<&'static str> {

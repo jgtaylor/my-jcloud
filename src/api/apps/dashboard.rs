@@ -6,10 +6,9 @@
 use actix_web::{HttpRequest, HttpResponse, web};
 use serde_json::json;
 
-use crate::api::ocs::ocs_response;
-use crate::auth::extractor::authenticate_dav;
-use crate::config::AppConfig;
-use crate::error::AppError;
+use crate::{
+    api::ocs::ocs_response, auth::extractor::authenticate_dav, config::AppConfig, error::AppError,
+};
 
 /// `GET /ocs/v2.php/apps/dashboard/api/v1/widgets` → `{}`.
 #[actix_web::get("/ocs/v2.php/apps/dashboard/api/v1/widgets")]

@@ -1,19 +1,21 @@
 //! WebDAV handlers: PROPFIND/GET/PUT/DELETE/MOVE/COPY over the DAV tree,
 //! plus the chunked-upload flow.
-use std::fs::FileTimes;
-use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::{
+    fs::FileTimes,
+    path::{Path, PathBuf},
+    time::SystemTime,
+};
 
 use actix_web::{HttpRequest, HttpResponse, ResponseError, http::header::HeaderMap, web};
 use futures_util::StreamExt;
 
-use crate::api::ocs;
-use crate::auth::extractor::authenticate_dav;
-use crate::auth::users::UserRow;
-use crate::config::AppConfig;
-use crate::error::AppError;
-use crate::webdav::storage;
-use crate::webdav::storage::fs_error;
+use crate::{
+    api::ocs,
+    auth::{extractor::authenticate_dav, users::UserRow},
+    config::AppConfig,
+    error::AppError,
+    webdav::{storage, storage::fs_error},
+};
 
 /// Which user tree a WebDAV path resolves against.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -257,6 +259,9 @@ pub async fn photos_not_found() -> HttpResponse {
     AppError::NotFound("no such album".to_string()).error_response()
 }
 
+/// Resumable-upload endpoint under
+/// `/remote.php/dav/uploads/<user>/<upload-id>/…` — dispatches like a
+/// normal DAV request against the staging tree rooted at `<upload-id>`.
 pub async fn uploads_path(
     req: HttpRequest,
     payload: actix_web::web::Payload,
@@ -679,7 +684,10 @@ async fn propstat(
     let href = if rel.is_empty() {
         format!("{prefix}/")
     } else {
-        let encoded: Vec<String> = rel.split('/').map(storage::percent_encode_segment).collect();
+        let encoded: Vec<String> = rel
+            .split('/')
+            .map(storage::percent_encode_segment)
+            .collect();
         format!("{prefix}/{}", xml_escape(&encoded.join("/")))
     };
 

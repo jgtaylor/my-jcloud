@@ -1,12 +1,13 @@
 //! Per-device Nextcloud app passwords: generation, Argon2id hashing,
 //! verification and lookup for the Login Flow v2 credential.
 use chrono::{Duration, Utc};
-use rand::distr::{Alphanumeric, SampleString};
-use rand::rng;
+use rand::{
+    distr::{Alphanumeric, SampleString},
+    rng,
+};
 use sqlx::SqlitePool;
 
-use crate::auth::users::now_utc;
-use crate::error::AppError;
+use crate::{auth::users::now_utc, error::AppError};
 
 /// Generate a Nextcloud-style app password: 5 groups of 5 alphanumeric
 /// characters (e.g. `AB3DE-4FGHJ-KLMNQ-7RS8T-9UVWX`).

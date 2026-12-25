@@ -2,8 +2,7 @@
 //! PNG eXIf, WebP RIFF-EXIF, raw TIFF, HEIF fallback). Dimensions come
 //! from the `image` crate's header-only reader.
 
-use crate::MetaEntry;
-use crate::util::*;
+use crate::{MetaEntry, util::*};
 
 fn exif_type_size(t: u16) -> usize {
     match t {

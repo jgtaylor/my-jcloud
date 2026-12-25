@@ -11,8 +11,7 @@ use base64::Engine;
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 
-use crate::config::AppConfig;
-use crate::error::AppError;
+use crate::{config::AppConfig, error::AppError};
 
 /// Name of the session cookie.
 pub const COOKIE_NAME: &str = "jcloud_session";
@@ -62,8 +61,7 @@ pub fn ensure_secret(config: &mut AppConfig) -> Result<(), AppError> {
 /// Write the session secret to `path` with mode 0600 so only the server's
 /// owner can read it; the secret authenticates every session cookie.
 pub(crate) fn write_secret_file(path: &std::path::Path, secret: &str) -> Result<(), AppError> {
-    use std::io::Write;
-    use std::os::unix::fs::PermissionsExt;
+    use std::{io::Write, os::unix::fs::PermissionsExt};
     let mut file = std::fs::File::create(path)?;
     file.write_all(secret.as_bytes())?;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
@@ -394,21 +392,18 @@ mod tests {
 
     #[test]
     fn ensure_secret_persists() {
-        let dir =
-            std::env::temp_dir().join(format!("my-jcloud-secret-test-{}", std::process::id()));
-        std::fs::create_dir_all(dir.join("db")).expect("db dir");
+        let dir = tempfile::tempdir().expect("temp dir");
+        std::fs::create_dir_all(dir.path().join("db")).expect("db dir");
         let mut config = AppConfig::default();
-        config.server.data_dir = dir.clone();
+        config.server.data_dir = dir.path().to_path_buf();
         ensure_secret(&mut config).expect("generate");
         let first = config.auth.session_secret.clone();
         assert_eq!(first.len(), 64);
 
         // Second run reads the persisted secret.
         let mut config2 = AppConfig::default();
-        config2.server.data_dir = dir.clone();
+        config2.server.data_dir = dir.path().to_path_buf();
         ensure_secret(&mut config2).expect("reload");
         assert_eq!(config2.auth.session_secret, first);
-
-        std::fs::remove_dir_all(&dir).ok();
     }
 }

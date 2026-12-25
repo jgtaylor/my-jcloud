@@ -1,14 +1,16 @@
 use std::net::SocketAddr;
-use std::path::PathBuf;
 
 use actix_web::{App, HttpServer};
 use my_jcloud::{api, config, db};
+use tempfile::{Builder, TempDir};
 
 /// Minimal dependency-free HTTP GET over a raw TCP socket.
 /// Returns (status_code, body).
 async fn http_get(addr: SocketAddr, path: &str) -> (u16, String) {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio::net::TcpStream;
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpStream,
+    };
 
     let mut stream = TcpStream::connect(addr).await.expect("connect");
     let request = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
@@ -42,10 +44,11 @@ async fn http_get(addr: SocketAddr, path: &str) -> (u16, String) {
     (status_line, body)
 }
 
-fn temp_data_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("my-jcloud-test-{}-{}", name, std::process::id()));
-    std::fs::create_dir_all(&dir).expect("create temp data dir");
-    dir
+fn temp_data_dir(name: &str) -> TempDir {
+    Builder::new()
+        .prefix(&format!("my-jcloud-test-{name}-"))
+        .tempdir()
+        .expect("create temp data dir")
 }
 
 /// Integration test: boot a real server against a tempdir SQLite instance
@@ -53,7 +56,7 @@ fn temp_data_dir(name: &str) -> PathBuf {
 #[actix_web::test]
 async fn discovery_endpoints_over_tempdir_database() {
     let data_dir = temp_data_dir("discovery");
-    let pool = db::init_pool(&data_dir).await.expect("init pool");
+    let pool = db::init_pool(data_dir.path()).await.expect("init pool");
 
     // Verify the pool actually works.
     db::check_connectivity(&pool)
@@ -69,7 +72,7 @@ async fn discovery_endpoints_over_tempdir_database() {
 
     // Start a real HTTP server on an ephemeral port.
     let mut cfg = config::AppConfig::default();
-    cfg.server.data_dir = data_dir.clone();
+    cfg.server.data_dir = data_dir.path().to_path_buf();
     let server = HttpServer::new(move || {
         App::new()
             .app_data(actix_web::web::Data::new(pool.clone()))
@@ -111,7 +114,6 @@ async fn discovery_endpoints_over_tempdir_database() {
     );
 
     handle.abort();
-    std::fs::remove_dir_all(&data_dir).ok();
 }
 
 /// Unit tests for the configuration loader: defaults and MYJCLOUD_* overrides.

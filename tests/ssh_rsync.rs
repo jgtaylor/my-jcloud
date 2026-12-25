@@ -1,11 +1,13 @@
 use std::path::PathBuf;
 
 use my_jcloud::config::AppConfig;
+use tempfile::{Builder, TempDir};
 
-fn temp_data_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("my-jcloud-ssh-{name}-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).expect("create temp data dir");
-    dir
+fn temp_data_dir(name: &str) -> TempDir {
+    Builder::new()
+        .prefix(&format!("my-jcloud-ssh-{name}-"))
+        .tempdir()
+        .expect("create temp data dir")
 }
 
 /// Generate an ed25519 keypair with `ssh-keygen` (the OPENSSH identity
@@ -38,7 +40,7 @@ fn canonical_fingerprint(public_key: &str) -> String {
 
 struct TestSsh {
     addr: std::net::SocketAddr,
-    data_dir: PathBuf,
+    data_dir: TempDir,
     key_path: PathBuf,
 }
 
@@ -48,16 +50,18 @@ struct TestSsh {
 async fn spawn_ssh(name: &str, legacy_fingerprint: bool) -> TestSsh {
     let data_dir = temp_data_dir(name);
     let mut config = AppConfig::default();
-    config.server.data_dir = data_dir.clone();
-    config.ssh_rsync.host_key_path = data_dir.join("ssh_host_ed25519_key");
-    let pool = my_jcloud::db::init_pool(&data_dir).await.expect("pool");
+    config.server.data_dir = data_dir.path().to_path_buf();
+    config.ssh_rsync.host_key_path = data_dir.path().join("ssh_host_ed25519_key");
+    let pool = my_jcloud::db::init_pool(data_dir.path())
+        .await
+        .expect("pool");
 
     let user =
         my_jcloud::auth::users::create_user(&pool, &config, "alice", "alice@example.com", "user")
             .await
             .expect("create user");
 
-    let key_path = data_dir.join("client_key");
+    let key_path = data_dir.path().join("client_key");
     let public = generate_client_key(&key_path);
     let fingerprint = if legacy_fingerprint {
         "SHA256:legacyplaceholderplaceholderplaceholder00".to_string()
@@ -132,7 +136,7 @@ async fn ssh_rsync(args: Vec<String>, test: &TestSsh) -> std::process::Output {
         rsh_for(test),
     ];
     full.extend(args);
-    run_client(full, test.data_dir.join("work")).await
+    run_client(full, test.data_dir.path().join("work")).await
 }
 
 /// Full push + pull round trip over the embedded SSH server, then verify
@@ -141,7 +145,7 @@ async fn ssh_rsync(args: Vec<String>, test: &TestSsh) -> std::process::Output {
 async fn ssh_rsync_push_pull_and_reindex() {
     let test = spawn_ssh("push", false).await;
     let host = format!("alice@{}", test.addr.ip());
-    let work = test.data_dir.join("work");
+    let work = test.data_dir.path().join("work");
     let src = work.join("payload");
     std::fs::create_dir_all(&src).expect("mkdir src");
     std::fs::write(src.join("hello.txt"), b"rsync over ssh works").expect("write src");
@@ -157,7 +161,7 @@ async fn ssh_rsync_push_pull_and_reindex() {
         String::from_utf8_lossy(&out.stderr)
     );
 
-    let root = test.data_dir.join("users/alice/files");
+    let root = test.data_dir.path().join("users/alice/files");
     assert!(
         root.join("payload/hello.txt").is_file(),
         "pushed file on disk"
@@ -165,7 +169,7 @@ async fn ssh_rsync_push_pull_and_reindex() {
     assert!(root.join("payload/sub/deep.txt").is_file(), "nested pushed");
 
     // The disconnect re-index must land in SQLite. Poll up to 5 seconds.
-    let pool = my_jcloud::db::init_pool(&test.data_dir)
+    let pool = my_jcloud::db::init_pool(test.data_dir.path())
         .await
         .expect("pool");
     let mut rows = Vec::new();
@@ -205,8 +209,6 @@ async fn ssh_rsync_push_pull_and_reindex() {
         std::fs::read(pulled.join("hello.txt")).expect("pulled file"),
         b"rsync over ssh works"
     );
-
-    std::fs::remove_dir_all(&test.data_dir).ok();
 }
 
 /// A legacy placeholder fingerprint is healed on first authentication, and
@@ -214,7 +216,7 @@ async fn ssh_rsync_push_pull_and_reindex() {
 #[actix_web::test]
 async fn ssh_rsync_legacy_fingerprint_self_heals() {
     let test = spawn_ssh("legacy", true).await;
-    let work = test.data_dir.join("work");
+    let work = test.data_dir.path().join("work");
     std::fs::create_dir_all(&work).expect("mkdir work");
     std::fs::write(work.join("legacy.txt"), b"old fingerprint").expect("write src");
 
@@ -232,12 +234,15 @@ async fn ssh_rsync_legacy_fingerprint_self_heals() {
         String::from_utf8_lossy(&out.stderr)
     );
     assert!(
-        test.data_dir.join("users/alice/files/legacy.txt").is_file(),
+        test.data_dir
+            .path()
+            .join("users/alice/files/legacy.txt")
+            .is_file(),
         "file synced"
     );
 
     // The stored fingerprint must have been repaired to the canonical value.
-    let pool = my_jcloud::db::init_pool(&test.data_dir)
+    let pool = my_jcloud::db::init_pool(test.data_dir.path())
         .await
         .expect("pool");
     let stored: String = sqlx::query_scalar("SELECT fingerprint FROM ssh_keys LIMIT 1")
@@ -249,8 +254,6 @@ async fn ssh_rsync_legacy_fingerprint_self_heals() {
         "fingerprint healed: {stored}"
     );
     assert!(!stored.contains("legacyplaceholder"), "healed: {stored}");
-
-    std::fs::remove_dir_all(&test.data_dir).ok();
 }
 
 /// Absolute destination paths must be rewritten into the user's files root
@@ -261,7 +264,7 @@ async fn ssh_rsync_legacy_fingerprint_self_heals() {
 async fn ssh_rsync_absolute_paths_land_in_files_root() {
     let test = spawn_ssh("absolute", false).await;
     let host = format!("alice@{}", test.addr.ip());
-    let work = test.data_dir.join("work");
+    let work = test.data_dir.path().join("work");
     let src = work.join("payload-abs");
     std::fs::create_dir_all(src.join("inner")).expect("mkdir src");
     std::fs::write(src.join("file.txt"), b"absolute dest").expect("write src");
@@ -278,7 +281,7 @@ async fn ssh_rsync_absolute_paths_land_in_files_root() {
         "rsync to /dest-abs/ failed: {}",
         String::from_utf8_lossy(&out.stderr)
     );
-    let root = test.data_dir.join("users/alice/files");
+    let root = test.data_dir.path().join("users/alice/files");
     assert!(
         root.join("dest-abs/payload-abs/file.txt").is_file(),
         "/dest-abs landed in files root"
@@ -335,8 +338,6 @@ async fn ssh_rsync_absolute_paths_land_in_files_root() {
         std::fs::read(pulled.join("payload-abs/file.txt")).expect("pulled file"),
         b"absolute dest"
     );
-
-    std::fs::remove_dir_all(&test.data_dir).ok();
 }
 
 /// Unknown keys are rejected, and non-rsync commands are refused.
@@ -346,7 +347,7 @@ async fn ssh_rsync_rejects_unknown_key_and_shell() {
 
     // Unknown key: authentication must fail.
     let stranger = temp_data_dir("stranger");
-    let stranger_key = stranger.join("id_ed25519");
+    let stranger_key = stranger.path().join("id_ed25519");
     generate_client_key(&stranger_key);
 
     let stranger_rsh = format!(
@@ -362,7 +363,7 @@ async fn ssh_rsync_rejects_unknown_key_and_shell() {
             stranger_rsh,
             format!("alice@{}:payload", test.addr.ip()),
         ],
-        stranger.clone(),
+        stranger.path().to_path_buf(),
     )
     .await;
     assert!(!out.status.success(), "stranger key must be rejected");
@@ -398,6 +399,5 @@ async fn ssh_rsync_rejects_unknown_key_and_shell() {
     .await;
     assert!(!out.status.success(), "non-rsync command must be refused");
 
-    std::fs::remove_dir_all(&test.data_dir).ok();
     std::fs::remove_dir_all(&stranger).ok();
 }

@@ -1,13 +1,14 @@
-use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::{net::SocketAddr, path::PathBuf};
 
 use actix_web::{App, HttpServer, web};
 use my_jcloud::{auth, config, db, webdav};
+use tempfile::{Builder, TempDir};
 
-fn temp_data_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("my-jcloud-test-{}-{}", name, std::process::id()));
-    std::fs::create_dir_all(&dir).expect("create temp data dir");
-    dir
+fn temp_data_dir(name: &str) -> TempDir {
+    Builder::new()
+        .prefix(&format!("my-jcloud-test-{name}-"))
+        .tempdir()
+        .expect("create temp data dir")
 }
 
 /// Minimal dependency-free HTTP client over a raw TCP socket.
@@ -31,8 +32,10 @@ async fn http_with_headers<K: AsRef<str>, V: AsRef<str>>(
     headers: &[(K, V)],
     body: &[u8],
 ) -> (u16, String, Vec<u8>) {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio::net::TcpStream;
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpStream,
+    };
 
     let mut stream = TcpStream::connect(addr).await.expect("connect");
     let mut request =
@@ -280,7 +283,7 @@ async fn seed_user(server: &TestServer, username: &str) -> (String, String, Stri
 #[actix_web::test]
 async fn webdav_roundtrip() {
     let data_dir = temp_data_dir("webdav-roundtrip");
-    let server = spawn_server(data_dir.clone()).await;
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
     let (username, password, user_id) = seed_user(&server, "walter").await;
     let auth = basic(&username, &password);
     let auth_slice: [(String, String); 1] = [(auth.0.clone(), auth.1.clone())];
@@ -508,7 +511,6 @@ async fn webdav_roundtrip() {
     assert_ne!(file_id, moved_id, "share re-pointed at the new row");
 
     server._handle.abort();
-    std::fs::remove_dir_all(&data_dir).ok();
 }
 
 /// NG chunked upload (chunked v2), as the desktop client performs it for
@@ -518,7 +520,7 @@ async fn webdav_roundtrip() {
 #[actix_web::test]
 async fn chunked_upload_assembly() {
     let data_dir = temp_data_dir("chunked");
-    let server = spawn_server(data_dir.clone()).await;
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
     let (username, password, user_id) = seed_user(&server, "chunky").await;
     let auth = basic(&username, &password);
     let auth_slice: [(String, String); 1] = [(auth.0.clone(), auth.1.clone())];
@@ -662,7 +664,6 @@ async fn chunked_upload_assembly() {
     assert_eq!(used, expected.len() as i64, "quota reflects assembled file");
 
     server._handle.abort();
-    std::fs::remove_dir_all(&data_dir).ok();
 }
 
 /// Quota enforcement: mid-write PUT over the limit is rejected with 507,
@@ -671,7 +672,7 @@ async fn chunked_upload_assembly() {
 #[actix_web::test]
 async fn quota_enforced() {
     let data_dir = temp_data_dir("quota");
-    let server = spawn_server(data_dir.clone()).await;
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
     let (username, password, user_id) = seed_user(&server, "small").await;
     let auth = basic(&username, &password);
     let auth_slice: [(String, String); 1] = [(auth.0.clone(), auth.1.clone())];
@@ -741,14 +742,13 @@ async fn quota_enforced() {
     assert_eq!(status, 201, "within-quota upload accepted");
 
     server._handle.abort();
-    std::fs::remove_dir_all(&data_dir).ok();
 }
 
 /// Auth required for WebDAV; OCS capabilities + user endpoints.
 #[actix_web::test]
 async fn auth_and_ocs() {
     let data_dir = temp_data_dir("ocs");
-    let server = spawn_server(data_dir.clone()).await;
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
     let (username, password, _user_id) = seed_user(&server, "ocsuser").await;
     let auth = basic(&username, &password);
 
@@ -917,7 +917,6 @@ async fn auth_and_ocs() {
     assert!(json["ocs"]["data"]["display-name"].is_string());
 
     server._handle.abort();
-    std::fs::remove_dir_all(&data_dir).ok();
 }
 
 /// OCS format negotiation the way the official mobile clients drive it:
@@ -932,7 +931,7 @@ async fn auth_and_ocs() {
 #[actix_web::test]
 async fn ocs_accept_header_negotiation_and_user_metadata() {
     let data_dir = temp_data_dir("ocs-negotiation");
-    let server = spawn_server(data_dir.clone()).await;
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
     let (username, password, _user_id) = seed_user(&server, "iosuser").await;
     let auth = basic(&username, &password);
 
@@ -1110,7 +1109,6 @@ async fn ocs_accept_header_negotiation_and_user_metadata() {
     );
 
     server._handle.abort();
-    std::fs::remove_dir_all(&data_dir).ok();
 }
 
 /// D6 OCS hardening: the `OCS-APIRequest: true` request header is enforced
@@ -1120,7 +1118,7 @@ async fn ocs_accept_header_negotiation_and_user_metadata() {
 #[actix_web::test]
 async fn ocs_hardening() {
     let data_dir = temp_data_dir("ocs-hardening");
-    let server = spawn_server_with(data_dir.clone(), Some("9.8.7.6")).await;
+    let server = spawn_server_with(data_dir.path().to_path_buf(), Some("9.8.7.6")).await;
     let (username, password, _user_id) = seed_user(&server, "hardening").await;
     let auth = basic(&username, &password);
 
@@ -1237,14 +1235,13 @@ async fn ocs_hardening() {
     assert_eq!(status, 412, "ocs user without OCS-APIRequest -> 412");
 
     server._handle.abort();
-    std::fs::remove_dir_all(&data_dir).ok();
 }
 /// X-OC-Mtime handling on PUT and MOVE, plus the synthesized `oc:id` for the
 /// user files root (no files_metadata row).
 #[actix_web::test]
 async fn mtime_and_root_propfind() {
     let data_dir = temp_data_dir("mtime");
-    let server = spawn_server(data_dir.clone()).await;
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
     let (username, password, _user_id) = seed_user(&server, "mtimeman").await;
     let auth = basic(&username, &password);
     let auth_slice: Vec<(String, String)> = vec![(auth.0.clone(), auth.1.clone())];
@@ -1354,7 +1351,6 @@ async fn mtime_and_root_propfind() {
     assert!(headers.contains("Jul 2017"), "moved file mtime: {headers}");
 
     server._handle.abort();
-    std::fs::remove_dir_all(&data_dir).ok();
 }
 
 /// Server-side COPY must carry the source's timestamps onto the copy so
@@ -1363,7 +1359,7 @@ async fn mtime_and_root_propfind() {
 #[actix_web::test]
 async fn copy_preserves_mtime() {
     let data_dir = temp_data_dir("copy-mtime");
-    let server = spawn_server(data_dir.clone()).await;
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
     let (username, password, _user_id) = seed_user(&server, "copyman").await;
     let auth = basic(&username, &password);
     let auth_slice: Vec<(String, String)> = vec![(auth.0.clone(), auth.1.clone())];
@@ -1453,7 +1449,6 @@ async fn copy_preserves_mtime() {
     );
 
     server._handle.abort();
-    std::fs::remove_dir_all(&data_dir).ok();
 }
 
 /// D7 range requests: single-range GETs answer 206 with correct
@@ -1463,7 +1458,7 @@ async fn copy_preserves_mtime() {
 #[actix_web::test]
 async fn range_requests() {
     let data_dir = temp_data_dir("ranges");
-    let server = spawn_server(data_dir.clone()).await;
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
     let (username, password, _user_id) = seed_user(&server, "ranger").await;
     let auth = basic(&username, &password);
     let auth_slice: Vec<(String, String)> = vec![(auth.0.clone(), auth.1.clone())];
@@ -1572,7 +1567,6 @@ async fn range_requests() {
     );
 
     server._handle.abort();
-    std::fs::remove_dir_all(&data_dir).ok();
 }
 
 async fn row_etag(pool: &sqlx::SqlitePool, user_id: &str, rel: &str) -> String {
@@ -1613,7 +1607,7 @@ fn header_value(headers: &str, name: &str) -> Option<String> {
 #[actix_web::test]
 async fn conditional_requests() {
     let data_dir = temp_data_dir("cond");
-    let server = spawn_server(data_dir.clone()).await;
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
     let (username, password, _user_id) = seed_user(&server, "conduser").await;
     let auth = basic(&username, &password);
     let auth_slice: Vec<(String, String)> = vec![(auth.0.clone(), auth.1.clone())];
@@ -1755,7 +1749,6 @@ async fn conditional_requests() {
     assert_eq!(status, 201, "MOVE matching If-Match");
 
     server._handle.abort();
-    std::fs::remove_dir_all(&data_dir).ok();
 }
 
 /// Incremental index maintenance: directory ETags propagate on every write
@@ -1765,7 +1758,7 @@ async fn conditional_requests() {
 #[actix_web::test]
 async fn incremental_etags_and_quota_deltas() {
     let data_dir = temp_data_dir("incr-index");
-    let server = spawn_server(data_dir.clone()).await;
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
     let (username, password, user_id) = seed_user(&server, "walter").await;
     let auth = basic(&username, &password);
     let auth_slice: [(String, String); 1] = [(auth.0.clone(), auth.1.clone())];
@@ -1924,7 +1917,6 @@ async fn incremental_etags_and_quota_deltas() {
     assert_eq!(trash_left, 0, "trashbin emptied");
 
     server._handle.abort();
-    std::fs::remove_dir_all(&data_dir).ok();
 }
 
 /// D1 trashbin: DELETE soft-deletes into the trashbin (quota preserved,
@@ -1934,7 +1926,7 @@ async fn incremental_etags_and_quota_deltas() {
 #[actix_web::test]
 async fn trashbin_soft_delete_and_restore() {
     let data_dir = temp_data_dir("trashbin");
-    let server = spawn_server(data_dir.clone()).await;
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
     let (username, password, user_id) = seed_user(&server, "trashman").await;
     let auth = basic(&username, &password);
     let auth_slice: Vec<(String, String)> = vec![(auth.0.clone(), auth.1.clone())];
@@ -2236,7 +2228,6 @@ async fn trashbin_soft_delete_and_restore() {
     assert!(doc_left >= 1, "unexpired entries survive the purge");
 
     server._handle.abort();
-    std::fs::remove_dir_all(&data_dir).ok();
 }
 
 /// The Nextcloud desktop client's connection check HEADs the user root and,
@@ -2247,7 +2238,7 @@ async fn trashbin_soft_delete_and_restore() {
 #[actix_web::test]
 async fn head_on_collection_200_and_mkcol_exists_405() {
     let data_dir = temp_data_dir("head-collection");
-    let server = spawn_server(data_dir.clone()).await;
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
     let (username, password, _user_id) = seed_user(&server, "headroot").await;
     let auth = basic(&username, &password);
     let auth_slice: [(String, String); 1] = [(auth.0.clone(), auth.1.clone())];
@@ -2316,7 +2307,6 @@ async fn head_on_collection_200_and_mkcol_exists_405() {
     assert_eq!(status, 404, "GET on collection");
 
     server._handle.abort();
-    std::fs::remove_dir_all(&data_dir).ok();
 }
 
 /// DAV-root discovery: `/` and the `/remote.php/dav[/files[/]]` anchors answer
@@ -2327,7 +2317,7 @@ async fn head_on_collection_200_and_mkcol_exists_405() {
 #[actix_web::test]
 async fn dav_root_discovery() {
     let data_dir = temp_data_dir("davroot");
-    let server = spawn_server(data_dir.clone()).await;
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
     let (username, password, _user_id) = seed_user(&server, "davroot").await;
     let auth = basic(&username, &password);
     let auth_slice: Vec<(String, String)> = vec![(auth.0.clone(), auth.1.clone())];
@@ -2495,7 +2485,6 @@ async fn dav_root_discovery() {
     assert!(body.is_empty(), "unknown POST keeps the empty 404 body");
 
     server._handle.abort();
-    std::fs::remove_dir_all(&data_dir).ok();
 }
 
 /// CS5: API prefixes never resolve into the files tree. Unknown `ocs/`
@@ -2505,7 +2494,7 @@ async fn dav_root_discovery() {
 #[actix_web::test]
 async fn path_fallback_api_prefixes_404_structured() {
     let data_dir = temp_data_dir("cs5-api-prefixes");
-    let server = spawn_server(data_dir.clone()).await;
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
     let (username, password, _) = seed_user(&server, "walter").await;
     let auth = basic(&username, &password);
     let auth_slice: [(String, String); 1] = [(auth.0.clone(), auth.1.clone())];
@@ -2557,7 +2546,6 @@ async fn path_fallback_api_prefixes_404_structured() {
     assert_eq!(body, b"from the mount");
 
     server._handle.abort();
-    std::fs::remove_dir_all(&data_dir).ok();
 }
 
 fn search_request_body(href: &str, depth: &str, literal: &str) -> Vec<u8> {
@@ -2611,7 +2599,7 @@ async fn seed_search_tree(server: &TestServer, username: &str, password: &str) {
 #[actix_web::test]
 async fn search_finds_files_by_name_with_scope_and_depth() {
     let data_dir = temp_data_dir("cs1-search-name");
-    let server = spawn_server(data_dir.clone()).await;
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
     let (username, password, _) = seed_user(&server, "walter").await;
     seed_search_tree(&server, &username, &password).await;
     let auth = basic(&username, &password);
@@ -2650,14 +2638,13 @@ async fn search_finds_files_by_name_with_scope_and_depth() {
     );
 
     server._handle.abort();
-    std::fs::remove_dir_all(&data_dir).ok();
 }
 
 /// CS1: SEARCH by exact oc:fileid.
 #[actix_web::test]
 async fn search_by_file_id() {
     let data_dir = temp_data_dir("cs1-search-fileid");
-    let server = spawn_server(data_dir.clone()).await;
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
     let (username, password, user_id) = seed_user(&server, "walter").await;
     seed_search_tree(&server, &username, &password).await;
     let auth = basic(&username, &password);
@@ -2697,14 +2684,13 @@ async fn search_by_file_id() {
     assert!(!xml.contains("other.txt"), "only the id hit: {xml}");
 
     server._handle.abort();
-    std::fs::remove_dir_all(&data_dir).ok();
 }
 
 /// CS1: REPORT oc:search-files with pattern + limit.
 #[actix_web::test]
 async fn report_search_files_pattern_and_limit() {
     let data_dir = temp_data_dir("cs1-report-search-files");
-    let server = spawn_server(data_dir.clone()).await;
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
     let (username, password, _) = seed_user(&server, "walter").await;
     seed_search_tree(&server, &username, &password).await;
     let auth = basic(&username, &password);
@@ -2752,7 +2738,6 @@ async fn report_search_files_pattern_and_limit() {
     );
 
     server._handle.abort();
-    std::fs::remove_dir_all(&data_dir).ok();
 }
 
 /// CS1: REPORT oc:filter-files (favorites) parses and answers an empty
@@ -2760,7 +2745,7 @@ async fn report_search_files_pattern_and_limit() {
 #[actix_web::test]
 async fn report_filter_files_favorites_empty_before_cs2() {
     let data_dir = temp_data_dir("cs1-report-filter-files");
-    let server = spawn_server(data_dir.clone()).await;
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
     let (username, password, _) = seed_user(&server, "walter").await;
     seed_search_tree(&server, &username, &password).await;
     let auth = basic(&username, &password);
@@ -2788,14 +2773,13 @@ async fn report_filter_files_favorites_empty_before_cs2() {
     );
 
     server._handle.abort();
-    std::fs::remove_dir_all(&data_dir).ok();
 }
 
 /// CS1: malformed / empty bodies answer 400; unauthenticated SEARCH 401.
 #[actix_web::test]
 async fn search_bad_body_and_unauthenticated() {
     let data_dir = temp_data_dir("cs1-search-bad");
-    let server = spawn_server(data_dir.clone()).await;
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
     let (username, password, _) = seed_user(&server, "walter").await;
     let auth = basic(&username, &password);
     let auth_slice: [(String, String); 1] = [(auth.0.clone(), auth.1.clone())];
@@ -2831,14 +2815,13 @@ async fn search_bad_body_and_unauthenticated() {
     assert_eq!(status, 401, "no credentials -> 401");
 
     server._handle.abort();
-    std::fs::remove_dir_all(&data_dir).ok();
 }
 
 /// CS3: generated avatars are public, PNG, ETag-cached, and clamp size.
 #[actix_web::test]
 async fn avatar_public_png_etag_and_clamp() {
     let data_dir = temp_data_dir("cs3-avatar");
-    let server = spawn_server(data_dir.clone()).await;
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
     let (username, _, _) = seed_user(&server, "walter").await;
 
     // Anonymous fetch: no credentials needed.
@@ -2928,7 +2911,6 @@ async fn avatar_public_png_etag_and_clamp() {
     assert_eq!(status, 200, "oversize clamps to 1024");
 
     server._handle.abort();
-    std::fs::remove_dir_all(&data_dir).ok();
 }
 
 /// CS4: dashboard stub answers protocol-valid empty data; search
@@ -2937,7 +2919,7 @@ async fn avatar_public_png_etag_and_clamp() {
 #[actix_web::test]
 async fn ocs_apps_dashboard_search_providers_and_unknown_app() {
     let data_dir = temp_data_dir("cs4-ocs-apps");
-    let server = spawn_server(data_dir.clone()).await;
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
     let (username, password, _) = seed_user(&server, "walter").await;
     seed_search_tree(&server, &username, &password).await;
     let auth = basic(&username, &password);
@@ -3075,7 +3057,6 @@ async fn ocs_apps_dashboard_search_providers_and_unknown_app() {
     );
 
     server._handle.abort();
-    std::fs::remove_dir_all(&data_dir).ok();
 }
 
 /// CS2: PROPPATCH toggles oc:favorite; PROPFIND reports it; REPORT
@@ -3083,7 +3064,7 @@ async fn ocs_apps_dashboard_search_providers_and_unknown_app() {
 #[actix_web::test]
 async fn favorites_proppatch_and_filter_files() {
     let data_dir = temp_data_dir("cs2-favorites");
-    let server = spawn_server(data_dir.clone()).await;
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
     let (username, password, _) = seed_user(&server, "walter").await;
     seed_search_tree(&server, &username, &password).await;
     let auth = basic(&username, &password);
@@ -3193,7 +3174,6 @@ async fn favorites_proppatch_and_filter_files() {
     );
 
     server._handle.abort();
-    std::fs::remove_dir_all(&data_dir).ok();
 }
 
 /// Byte-exact NextcloudKit `getRequestBodySearchFileName` body: full
@@ -3202,7 +3182,7 @@ async fn favorites_proppatch_and_filter_files() {
 #[actix_web::test]
 async fn search_nextcloudkit_exact_body() {
     let data_dir = temp_data_dir("cs1-search-nckit");
-    let server = spawn_server(data_dir.clone()).await;
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
     let (username, password, _) = seed_user(&server, "walter").await;
     seed_search_tree(&server, &username, &password).await;
     let auth = basic(&username, &password);
@@ -3222,7 +3202,6 @@ async fn search_nextcloudkit_exact_body() {
     );
 
     server._handle.abort();
-    std::fs::remove_dir_all(&data_dir).ok();
 }
 
 /// `getRequestBodySearchMedia` shape: nested `d:and`/`d:or` with
@@ -3231,7 +3210,7 @@ async fn search_nextcloudkit_exact_body() {
 #[actix_web::test]
 async fn search_media_by_content_type_and_date_range() {
     let data_dir = temp_data_dir("cs1-search-media");
-    let server = spawn_server(data_dir.clone()).await;
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
     let (username, password, _) = seed_user(&server, "walter").await;
     let auth = basic(&username, &password);
     let auth_slice: [(String, String); 1] = [(auth.0.clone(), auth.1.clone())];
@@ -3265,7 +3244,6 @@ async fn search_media_by_content_type_and_date_range() {
     assert!(!xml.contains("notes.md"), "text excluded: {xml}");
 
     server._handle.abort();
-    std::fs::remove_dir_all(&data_dir).ok();
 }
 
 /// `GET /index.php/core/preview` (Nextcloud core preview) resolves a
@@ -3273,7 +3251,7 @@ async fn search_media_by_content_type_and_date_range() {
 #[actix_web::test]
 async fn core_preview_serves_jpeg_by_file_id() {
     let data_dir = temp_data_dir("core-preview");
-    let server = spawn_server(data_dir.clone()).await;
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
     let (username, password, _) = seed_user(&server, "walter").await;
     let auth = basic(&username, &password);
     let auth_slice: [(String, String); 1] = [(auth.0.clone(), auth.1.clone())];
@@ -3336,7 +3314,6 @@ async fn core_preview_serves_jpeg_by_file_id() {
     assert_eq!(status, 400, "missing fileId -> 400");
 
     server._handle.abort();
-    std::fs::remove_dir_all(&data_dir).ok();
 }
 
 /// Capabilities JSON must carry `ocs.data.version` alongside
@@ -3344,7 +3321,7 @@ async fn core_preview_serves_jpeg_by_file_id() {
 #[actix_web::test]
 async fn capabilities_json_has_version_object() {
     let data_dir = temp_data_dir("capabilities");
-    let server = spawn_server(data_dir.clone()).await;
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
     let (status, body) = http(
         server.addr,
         "GET",
@@ -3365,7 +3342,6 @@ async fn capabilities_json_has_version_object() {
         "v: {v}"
     );
     server._handle.abort();
-    std::fs::remove_dir_all(&data_dir).ok();
 }
 
 /// PUT with a float `X-OC-Mtime` (NextcloudKit sends
@@ -3373,7 +3349,7 @@ async fn capabilities_json_has_version_object() {
 #[actix_web::test]
 async fn put_accepts_float_oc_mtime() {
     let data_dir = temp_data_dir("float-mtime");
-    let server = spawn_server(data_dir.clone()).await;
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
     let (username, password, _) = seed_user(&server, "floaty").await;
     let auth = basic(&username, &password);
     let headers: [(String, String); 2] = [
@@ -3390,7 +3366,6 @@ async fn put_accepts_float_oc_mtime() {
     .await;
     assert_eq!(status, 201, "float X-OC-Mtime accepted");
     server._handle.abort();
-    std::fs::remove_dir_all(&data_dir).ok();
 }
 
 /// The iOS client lists `trashbin/<user>/trash/`; it must answer 207
@@ -3398,7 +3373,7 @@ async fn put_accepts_float_oc_mtime() {
 #[actix_web::test]
 async fn trashbin_trash_collection_lists_entries() {
     let data_dir = temp_data_dir("trash-collection");
-    let server = spawn_server(data_dir.clone()).await;
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
     let (username, password, _) = seed_user(&server, "trasher").await;
     let auth = basic(&username, &password);
     let auth_slice: [(String, String); 1] = [(auth.0.clone(), auth.1.clone())];
@@ -3437,14 +3412,13 @@ async fn trashbin_trash_collection_lists_entries() {
     );
     assert!(xml.contains("doomed.txt"), "{xml}");
     server._handle.abort();
-    std::fs::remove_dir_all(&data_dir).ok();
 }
 
 /// Photos album collections answer an empty 207 instead of a 404.
 #[actix_web::test]
 async fn photos_albums_collection_is_empty_207() {
     let data_dir = temp_data_dir("photos-albums");
-    let server = spawn_server(data_dir.clone()).await;
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
     let (username, password, _) = seed_user(&server, "shooter").await;
     let auth = basic(&username, &password);
     let auth_slice: [(String, String); 1] = [(auth.0.clone(), auth.1.clone())];
@@ -3459,7 +3433,6 @@ async fn photos_albums_collection_is_empty_207() {
     assert_eq!(status, 207);
     assert!(String::from_utf8_lossy(&body).contains("<d:collection/>"));
     server._handle.abort();
-    std::fs::remove_dir_all(&data_dir).ok();
 }
 
 /// Push registration and the activity feed answer protocol-valid
@@ -3467,7 +3440,7 @@ async fn photos_albums_collection_is_empty_207() {
 #[actix_web::test]
 async fn push_and_activity_stubs_answer_ocs() {
     let data_dir = temp_data_dir("push-activity");
-    let server = spawn_server(data_dir.clone()).await;
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
     let (status, body) = http(
         server.addr,
         "POST",
@@ -3490,7 +3463,6 @@ async fn push_and_activity_stubs_answer_ocs() {
     let v: serde_json::Value = serde_json::from_slice(&body).expect("activity JSON");
     assert_eq!(v["ocs"]["data"], serde_json::json!([]));
     server._handle.abort();
-    std::fs::remove_dir_all(&data_dir).ok();
 }
 
 /// NextcloudKit's media-search template emits
@@ -3501,7 +3473,7 @@ async fn push_and_activity_stubs_answer_ocs() {
 #[actix_web::test]
 async fn search_media_malformed_unclosed_date_prop() {
     let data_dir = temp_data_dir("search-malformed");
-    let server = spawn_server(data_dir.clone()).await;
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
     let (username, password, _) = seed_user(&server, "malformed").await;
     let auth = basic(&username, &password);
     let auth_slice: [(String, String); 1] = [(auth.0.clone(), auth.1.clone())];
@@ -3526,7 +3498,6 @@ async fn search_media_malformed_unclosed_date_prop() {
     assert!(xml.contains("old.jpg"), "old hit: {xml}");
     assert!(!xml.contains("new.jpg"), "gt/lt bound applied: {xml}");
     server._handle.abort();
-    std::fs::remove_dir_all(&data_dir).ok();
 }
 
 /// `X-NC-Paginate` paging: page 1 sets `X-NC-Paginate: true` +
@@ -3534,7 +3505,7 @@ async fn search_media_malformed_unclosed_date_prop() {
 #[actix_web::test]
 async fn search_paginate_headers_page_through() {
     let data_dir = temp_data_dir("search-paginate");
-    let server = spawn_server(data_dir.clone()).await;
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
     let (username, password, _) = seed_user(&server, "pager").await;
     let auth = basic(&username, &password);
     let auth_slice: [(String, String); 1] = [(auth.0.clone(), auth.1.clone())];
@@ -3592,7 +3563,6 @@ async fn search_paginate_headers_page_through() {
         "page 2 has 1 row"
     );
     server._handle.abort();
-    std::fs::remove_dir_all(&data_dir).ok();
 }
 
 /// IRL test 2026-12-25: PROPFIND hrefs must percent-encode reserved
@@ -3602,7 +3572,7 @@ async fn search_paginate_headers_page_through() {
 #[actix_web::test]
 async fn propfind_href_percent_encoding() {
     let data_dir = temp_data_dir("href-encoding");
-    let server = spawn_server(data_dir.clone()).await;
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
     let (username, password, _user_id) = seed_user(&server, "walter").await;
     let auth = basic(&username, &password);
     let auth_slice: [(String, String); 1] = [(auth.0.clone(), auth.1.clone())];
@@ -3669,7 +3639,6 @@ async fn propfind_href_percent_encoding() {
     assert_eq!(status, 200, "GET space href");
 
     server._handle.abort();
-    std::fs::remove_dir_all(&data_dir).ok();
 }
 
 /// IRL test 2026-12-25: the unknown-app OCS catch-all answers probes of
@@ -3678,7 +3647,7 @@ async fn propfind_href_percent_encoding() {
 #[actix_web::test]
 async fn ocs_unknown_app_envelope_for_all_methods() {
     let data_dir = temp_data_dir("ocs-envelope");
-    let server = spawn_server(data_dir.clone()).await;
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
     let (username, password, _user_id) = seed_user(&server, "ocsprobe").await;
     let auth = basic(&username, &password);
 
@@ -3700,7 +3669,6 @@ async fn ocs_unknown_app_envelope_for_all_methods() {
     }
 
     server._handle.abort();
-    std::fs::remove_dir_all(&data_dir).ok();
 }
 
 /// The iOS share sheet probes `/remote.php/dav/avatars/{user}/{size}`
@@ -3708,7 +3676,7 @@ async fn ocs_unknown_app_envelope_for_all_methods() {
 #[actix_web::test]
 async fn avatar_dav_alias() {
     let data_dir = temp_data_dir("avatar-dav");
-    let server = spawn_server(data_dir.clone()).await;
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
     let (username, password, _user_id) = seed_user(&server, "walter").await;
     let auth = basic(&username, &password);
     let auth_slice: [(String, String); 1] = [(auth.0.clone(), auth.1.clone())];
@@ -3737,7 +3705,6 @@ async fn avatar_dav_alias() {
     assert_eq!(&body[..4], b"\x89PNG", "PNG payload");
 
     server._handle.abort();
-    std::fs::remove_dir_all(&data_dir).ok();
 }
 
 /// 0.1.0-10: `core/preview` renders SVG (resvg) and video (system
@@ -3747,7 +3714,7 @@ async fn avatar_dav_alias() {
 #[actix_web::test]
 async fn svg_and_video_previews() {
     let data_dir = temp_data_dir("svg-video-preview");
-    let server = spawn_server(data_dir.clone()).await;
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
     let (username, password, user_id) = seed_user(&server, "walter").await;
     let auth = basic(&username, &password);
     let auth_slice: [(String, String); 1] = [(auth.0.clone(), auth.1.clone())];
@@ -3780,7 +3747,12 @@ async fn svg_and_video_previews() {
         b"",
     )
     .await;
-    assert_eq!(status, 200, "svg preview body: {}", String::from_utf8_lossy(&body));
+    assert_eq!(
+        status,
+        200,
+        "svg preview body: {}",
+        String::from_utf8_lossy(&body)
+    );
     assert_eq!(&body[..2], &[0xFF, 0xD8], "JPEG magic");
 
     // Video → one frame via ffmpeg (skip the half when absent).
@@ -3792,10 +3764,9 @@ async fn svg_and_video_previews() {
     if !has_ffmpeg {
         eprintln!("ffmpeg absent — video preview half untested");
         server._handle.abort();
-        std::fs::remove_dir_all(&data_dir).ok();
         return;
     }
-    let clip = data_dir.join("clip.mp4");
+    let clip = data_dir.path().join("clip.mp4");
     let gen_out = std::process::Command::new("ffmpeg")
         .args([
             "-hide_banner",
@@ -3836,9 +3807,13 @@ async fn svg_and_video_previews() {
         b"",
     )
     .await;
-    assert_eq!(status, 200, "video preview body: {}", String::from_utf8_lossy(&body));
+    assert_eq!(
+        status,
+        200,
+        "video preview body: {}",
+        String::from_utf8_lossy(&body)
+    );
     assert_eq!(&body[..2], &[0xFF, 0xD8], "JPEG magic");
 
     server._handle.abort();
-    std::fs::remove_dir_all(&data_dir).ok();
 }

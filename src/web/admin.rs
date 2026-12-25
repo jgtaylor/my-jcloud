@@ -4,30 +4,20 @@ use std::path::PathBuf;
 
 use actix_web::{HttpRequest, HttpResponse, ResponseError, web};
 use askama::Template;
+use sha2::Digest;
 
-use crate::auth::extractor::authenticate_ui;
-use crate::auth::sessions;
-use crate::auth::users;
-use crate::auth::users::UserRow;
-use crate::config::AppConfig;
-use crate::error::AppError;
-use crate::web::{
-    quota_available_display, quota_over, quota_percent, render, size_display, ui_auth_error,
+use crate::{
+    auth::{extractor::authenticate_ui, sessions, users, users::UserRow},
+    config::AppConfig,
+    error::AppError,
+    web::{PageContext, quota_percent, render, size_display, ui_auth_error},
 };
 
 #[derive(Template)]
 #[template(path = "admin.html")]
 struct AdminTemplate {
-    user_name: String,
-    user_display: String,
-    is_admin: bool,
-    active_nav: String,
-    used_display: String,
-    quota_display: String,
-    quota_percent: i64,
-    /// Usage exceeds a finite quota — the sidebar bar renders red.
-    over_quota: bool,
-    quota_available_display: String,
+    /// Shared chrome (identity + nav + quota widget) rendered by `base.html`.
+    page: PageContext,
     total_users: usize,
     active_users: usize,
     offboarded_users: usize,
@@ -125,18 +115,7 @@ async fn render_dashboard(
             let total_used: i64 = rows.iter().map(|r| r.6.max(0)).sum();
             let total_quota: i64 = rows.iter().map(|r| r.5).sum();
             render(AdminTemplate {
-                user_name: admin.username.clone(),
-                user_display: admin.display_name.clone(),
-                is_admin: true,
-                active_nav: "admin".to_string(),
-                used_display: size_display(admin.used_bytes),
-                quota_display: size_display(admin.quota_bytes),
-                quota_percent: quota_percent(admin.used_bytes, admin.quota_bytes),
-                over_quota: quota_over(admin.used_bytes, admin.quota_bytes),
-                quota_available_display: quota_available_display(
-                    admin.used_bytes,
-                    admin.quota_bytes,
-                ),
+                page: PageContext::from_user(admin, "admin"),
                 total_users,
                 active_users,
                 offboarded_users,
@@ -347,8 +326,6 @@ struct Sha256Writer<W: std::io::Write> {
     inner: W,
     hasher: sha2::Sha256,
 }
-
-use sha2::Digest;
 
 impl<W: std::io::Write> Sha256Writer<W> {
     fn new(inner: W) -> Self {
@@ -618,17 +595,9 @@ struct EditFormView {
 #[derive(Template)]
 #[template(path = "admin_edit.html")]
 struct AdminEditTemplate {
-    // base.html context (the acting admin's own identity/quota)
-    user_name: String,
-    user_display: String,
-    is_admin: bool,
-    active_nav: String,
-    used_display: String,
-    quota_display: String,
-    quota_percent: i64,
-    /// Usage exceeds a finite quota — the sidebar bar renders red.
-    over_quota: bool,
-    quota_available_display: String,
+    /// Shared chrome (the acting admin's own identity/quota), rendered by
+    /// `base.html`.
+    page: PageContext,
     // the edited user
     target: EditFormView,
     target_offboarded: bool,
@@ -654,15 +623,7 @@ fn render_edit_page(
     message: String,
 ) -> HttpResponse {
     render(AdminEditTemplate {
-        user_name: admin.username.clone(),
-        user_display: admin.display_name.clone(),
-        is_admin: true,
-        active_nav: "admin".to_string(),
-        used_display: size_display(admin.used_bytes),
-        quota_display: size_display(admin.quota_bytes),
-        quota_percent: quota_percent(admin.used_bytes, admin.quota_bytes),
-        over_quota: quota_over(admin.used_bytes, admin.quota_bytes),
-        quota_available_display: quota_available_display(admin.used_bytes, admin.quota_bytes),
+        page: PageContext::from_user(admin, "admin"),
         target,
         target_offboarded: offboarded,
         message,

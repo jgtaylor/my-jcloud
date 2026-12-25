@@ -13,10 +13,11 @@ use actix_web::{HttpRequest, HttpResponse, ResponseError, web};
 use askama::Template;
 use serde::Deserialize;
 
-use crate::auth::extractor::authenticate_ui;
-use crate::auth::{passwords, sessions, users};
-use crate::config::AppConfig;
-use crate::error::AppError;
+use crate::{
+    auth::{extractor::authenticate_ui, passwords, sessions, users},
+    config::AppConfig,
+    error::AppError,
+};
 
 #[derive(Template)]
 #[template(path = "login.html")]

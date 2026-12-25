@@ -8,13 +8,10 @@
 //! result set until CS2 adds the `favorite` column; `oc:systemtag` rules
 //! correctly match nothing (no tags exist).
 use actix_web::HttpResponse;
-use quick_xml::events::Event;
-use quick_xml::reader::Reader;
+use quick_xml::{events::Event, reader::Reader};
 use serde::Deserialize;
 
-use crate::auth::users::UserRow;
-use crate::error::AppError;
-use crate::webdav::storage;
+use crate::{auth::users::UserRow, error::AppError, webdav::storage};
 
 /// Default result cap when the request names no `d:limit` / `oc:limit`.
 pub(crate) const DEFAULT_LIMIT: i64 = 500;
@@ -53,6 +50,9 @@ pub(crate) struct FileQuery {
     pub base: Option<String>,
     /// `d:depth 0` — only the base resource itself, not its subtree.
     pub depth_zero: bool,
+    /// Maximum depth for recursion (0 = base only, 1 = children, etc.).
+    /// `None` means infinity.
+    pub max_depth: Option<i32>,
     /// Case-sensitive substring match on `rel_path` (already un-`%`-ed).
     pub term: Option<String>,
     /// Exact `oc:fileid` match.
@@ -83,11 +83,7 @@ pub(crate) async fn query_files(
 ) -> Result<Vec<SearchHit>, AppError> {
     let limit = q.limit.clamp(1, MAX_LIMIT);
     let mut qb = sqlx::QueryBuilder::new(
-        "SELECT file_id, rel_path, etag, mime_type, size_bytes, \
-         is_dir, favorite, updated_at, \
-         CAST(COALESCE(NULLIF(mtime, 0), CAST(strftime('%s', updated_at) AS INTEGER)) \
-              AS INTEGER) AS mtime_epoch \
-         FROM files_metadata WHERE user_id = ",
+        "SELECT file_id, rel_path, etag, mime_type, size_bytes,          is_dir, favorite, updated_at,          CAST(COALESCE(NULLIF(mtime, 0), CAST(strftime('%s', updated_at) AS INTEGER))               AS INTEGER) AS mtime_epoch          FROM files_metadata WHERE user_id = ",
     );
     qb.push_bind(user_id);
     if q.favorite_only {
@@ -99,13 +95,28 @@ pub(crate) async fn query_files(
         if let Some(base) = &q.base
             && !base.is_empty()
         {
-            if q.depth_zero {
+            if q.depth_zero || q.max_depth == Some(0) {
                 qb.push(" AND rel_path = ").push_bind(base.as_str());
             } else {
                 qb.push(" AND (rel_path = ").push_bind(base.as_str());
                 qb.push(" OR rel_path LIKE ")
                     .push_bind(format!("{}/%", escape_like(base)));
                 qb.push(" ESCAPE '\\')");
+
+                if let Some(max_depth) = q.max_depth {
+                    // To implement depth in SQLite without recursive CTEs:
+                    // The depth of a path is the number of '/' characters.
+                    // Relative depth = (slashes in rel_path) - (slashes in base).
+                    qb.push(" AND (")
+                        .push("(length(rel_path) - length(replace(rel_path, '/', ''))) - ")
+                        .push("(length(")
+                        .push_bind(base.as_str())
+                        .push(") - length(replace(")
+                        .push_bind(base.as_str())
+                        .push(",'/', ''))) <= ")
+                        .push_bind(max_depth);
+                    qb.push(")");
+                }
             }
         }
         if let Some(term) = &q.term {
@@ -120,8 +131,8 @@ pub(crate) async fn query_files(
                     qb.push(" OR ");
                 }
                 qb.push("mime_type LIKE ")
-                    .push_bind(format!("{}%", escape_like(prefix)));
-                qb.push(" ESCAPE '\\'");
+                    .push_bind(format!("{}%", escape_like(prefix)))
+                    .push(" ESCAPE '\\'");
             }
             qb.push(")");
         }
@@ -246,10 +257,7 @@ fn parse_request(body: &[u8]) -> Result<ParsedRequest, AppError> {
                 if stack.is_empty() {
                     kind = Some(classify_root(&local)?);
                 }
-                if matches!(
-                    local.as_str(),
-                    "like" | "eq" | "lt" | "lte" | "gt" | "gte"
-                ) {
+                if matches!(local.as_str(), "like" | "eq" | "lt" | "lte" | "gt" | "gte") {
                     current_op = Some(local.clone());
                     current_prop = None;
                 }
@@ -409,7 +417,7 @@ pub(crate) async fn handle(
                     .conditions
                     .iter()
                     .filter(|(op, prop, _)| op == "like" && prop == "getcontenttype")
-                    .map(|(_, _, lit)| lit.trim_end_matches('%').to_string())
+                    .map(|(_, _, lit)| lit.replace('*', "%").trim_end_matches('%').to_string())
                     .collect();
                 // Convert the client's RFC 3339 literal to epoch
                 // seconds: `updated_at` stamps are UTC, so a naive
@@ -434,7 +442,10 @@ pub(crate) async fn handle(
                 let (limit, offset) = if paginate && paginate_count > 0 {
                     (paginate_count + 1, paginate_offset)
                 } else {
-                    (parsed.limit.unwrap_or(DEFAULT_LIMIT), 0)
+                    (
+                        parsed.limit.unwrap_or(DEFAULT_LIMIT),
+                        parsed.offset.unwrap_or(0),
+                    )
                 };
                 query_files(
                     pool,
@@ -442,6 +453,7 @@ pub(crate) async fn handle(
                     &FileQuery {
                         base: if base.is_empty() { None } else { Some(base) },
                         depth_zero: parsed.depth.as_deref() == Some("0"),
+                        max_depth: parsed.depth.and_then(|d| d.parse::<i32>().ok()),
                         term,
                         mime_prefixes,
                         updated_after,
@@ -513,9 +525,7 @@ fn render_multistatus(
     live_photos: &std::collections::HashMap<i64, String>,
 ) -> (actix_web::HttpResponseBuilder, String) {
     let mut xml = String::from(
-        "<?xml version=\"1.0\" encoding=\"utf-8\" ?>\n         \
-         <d:multistatus xmlns:d=\"DAV:\" xmlns:oc=\"http://owncloud.org/ns\" \
-         xmlns:nc=\"http://nextcloud.org/ns\">\n",
+        "<?xml version=\"1.0\" encoding=\"utf-8\" ?>\n<d:multistatus xmlns:d=\"DAV:\" xmlns:oc=\"http://owncloud.org/ns\" xmlns:nc=\"http://nextcloud.org/ns\">\n",
     );
     for hit in hits {
         let href = format!(
@@ -551,33 +561,37 @@ fn render_multistatus(
                 0
             };
             let mut props = format!(
-                "\n             <nc:has-preview>{has_preview}</nc:has-preview>\n             \
-                 <nc:upload_time>{}</nc:upload_time>",
+                "
+             <nc:has-preview>{has_preview}</nc:has-preview>
+                              <nc:upload_time>{}</nc:upload_time>",
                 hit.mtime_epoch
             );
             if let Some(sidecar) = live_photos.get(&hit.file_id) {
                 props.push_str(&format!(
-                    "\n             <nc:metadata-files-live-photo>{}</nc:metadata-files-live-photo>",
+                    "
+             <nc:metadata-files-live-photo>{}</nc:metadata-files-live-photo>",
                     xml_escape(sidecar)
                 ));
             }
             props
         };
         xml.push_str(&format!(
-            "<d:response><d:href>{href}</d:href><d:propstat><d:prop>\n             \
-             {resourcetype}\n         \
-             <d:displayname>{name}</d:displayname>\n         \
-             <d:getlastmodified>{last_modified}</d:getlastmodified>\n         \
-             <d:getcontentlength>{size}</d:getcontentlength>\n         \
-             <d:getcontenttype>{mime}</d:getcontenttype>\n         \
-             <d:getetag>{etag}</d:getetag>\n         \
-             <oc:permissions>{perms}</oc:permissions>\n         \
-             <oc:size>{size}</oc:size>\n         \
-             <oc:id>files/{owner}/{oc_id}</oc:id>\n         \
-             <oc:fileid>{file_id}</oc:fileid>\n         \
-             <oc:favorite>{favorite}</oc:favorite>\n         \
-             <oc:owner-id>{owner}</oc:owner-id>\n             {media_props}\n         \
-             </d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>\n",
+            "<d:response><d:href>{href}</d:href><d:propstat><d:prop>
+                          {resourcetype}
+                      <d:displayname>{name}</d:displayname>
+                      <d:getlastmodified>{last_modified}</d:getlastmodified>
+                      <d:getcontentlength>{size}</d:getcontentlength>
+                      <d:getcontenttype>{mime}</d:getcontenttype>
+                      <d:getetag>{etag}</d:getetag>
+                      <oc:permissions>{perms}</oc:permissions>
+                      <oc:size>{size}</oc:size>
+                      <oc:id>files/{owner}/{oc_id}</oc:id>
+                      <oc:fileid>{file_id}</oc:fileid>
+                      <oc:favorite>{favorite}</oc:favorite>
+                      <oc:owner-id>{owner}</oc:owner-id>
+             {media_props}
+                      </d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+",
             name = xml_escape(name),
             size = hit.size_bytes,
             mime = xml_escape(&hit.mime_type),
@@ -635,8 +649,7 @@ async fn live_photo_sidecars(
     if candidates.is_empty() {
         return out;
     }
-    let mut qb =
-        sqlx::QueryBuilder::new("SELECT rel_path FROM files_metadata WHERE user_id = ");
+    let mut qb = sqlx::QueryBuilder::new("SELECT rel_path FROM files_metadata WHERE user_id = ");
     qb.push_bind(user_id);
     qb.push(" AND is_dir = 0 AND LOWER(rel_path) IN (");
     for (i, (_, cand)) in candidates.iter().enumerate() {

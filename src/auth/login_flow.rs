@@ -1,15 +1,18 @@
 //! Nextcloud Login Flow v2: the client handshake (start/poll) and the
 //! browser-side claim step that mints a per-device app password.
 use actix_web::{HttpRequest, HttpResponse, http::StatusCode, web};
-use rand::distr::{Alphanumeric, SampleString};
-use rand::rng;
+use rand::{
+    distr::{Alphanumeric, SampleString},
+    rng,
+};
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::auth::app_passwords;
-use crate::auth::users;
-use crate::config::AppConfig;
-use crate::error::AppError;
+use crate::{
+    auth::{app_passwords, users},
+    config::AppConfig,
+    error::AppError,
+};
 
 /// Login Flow v2 session TTL. The official Nextcloud server keeps the
 /// handshake alive for 20 minutes ("The token will be valid for 20

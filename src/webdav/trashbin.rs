@@ -20,11 +20,15 @@ use std::path::PathBuf;
 use actix_web::{HttpRequest, HttpResponse, ResponseError, http::header::HeaderMap, web};
 use chrono::Utc;
 
-use crate::auth::extractor::authenticate_dav;
-use crate::auth::users::{UserRow, now_utc};
-use crate::config::AppConfig;
-use crate::error::AppError;
-use crate::webdav::storage;
+use crate::{
+    auth::{
+        extractor::authenticate_dav,
+        users::{UserRow, now_utc},
+    },
+    config::AppConfig,
+    error::AppError,
+    webdav::storage,
+};
 
 /// One `trashbin` row (as listed by PROPFIND).
 struct TrashRow {

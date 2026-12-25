@@ -296,7 +296,8 @@ mod tests {
     /// client's server URL).
     #[test]
     fn external_url_trailing_slash_is_trimmed_on_load() {
-        let path = std::env::temp_dir().join("my-jcloud-external-url-test.toml");
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("my-jcloud-external-url-test.toml");
         std::fs::write(
             &path,
             "[server]\nexternal_url = \"https://cloud.example.com/\"\n",
@@ -304,7 +305,6 @@ mod tests {
         .unwrap();
 
         let cfg = AppConfig::load(Some(&path)).expect("config loads");
-        std::fs::remove_file(&path).ok();
 
         assert_eq!(cfg.server.external_url, "https://cloud.example.com");
     }

@@ -13,10 +13,9 @@
 use actix_web::{HttpRequest, HttpResponse, web};
 use serde_json::json;
 
-use crate::api::ocs::ocs_response;
-use crate::auth::extractor::authenticate_dav;
-use crate::config::AppConfig;
-use crate::error::AppError;
+use crate::{
+    api::ocs::ocs_response, auth::extractor::authenticate_dav, config::AppConfig, error::AppError,
+};
 
 /// A public-link share row joined with its file's metadata.
 #[derive(sqlx::FromRow)]
@@ -30,28 +29,18 @@ struct ShareRow {
     rel_path: String,
     mime_type: String,
     is_dir: i64,
-    size_bytes: i64,
 }
 
 /// Query parameters of `GET .../shares`. Clients send filters
 /// (`shared_with_me`, `reshares`, `subfiles`, `include_tags`, …) this
-/// server does not distinguish; they are accepted and ignored.
+/// server does not distinguish; serde accepts and ignores them.
 #[derive(serde::Deserialize, Default)]
-pub struct ListSharesQuery {
-    #[serde(default)]
-    path: Option<String>,
-    #[serde(default)]
-    shared_with_me: Option<String>,
-    #[serde(default)]
-    reshares: Option<String>,
-    #[serde(default)]
-    subfiles: Option<String>,
-    #[serde(default)]
-    q: Option<String>,
-}
+pub struct ListSharesQuery {}
 
 /// Form fields of `POST .../shares` and `PUT .../shares/{id}`. NextcloudKit
 /// form-encodes these; only the public-link types (3 and 4) are supported.
+/// Fields this server ignores (`shareWith`, `permissions`, `note`, …) are
+/// accepted and dropped by serde.
 #[derive(serde::Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct ShareForm {
@@ -60,15 +49,9 @@ pub struct ShareForm {
     #[serde(default)]
     share_type: Option<String>,
     #[serde(default)]
-    share_with: Option<String>,
-    #[serde(default)]
     password: Option<String>,
     #[serde(default)]
     expire_date: Option<String>,
-    #[serde(default)]
-    permissions: Option<String>,
-    #[serde(default)]
-    note: Option<String>,
 }
 
 /// `GET /ocs/v2.php/apps/files_sharing/api/v1/shares`
@@ -80,13 +63,12 @@ pub async fn list_shares(
     req: HttpRequest,
     pool: web::Data<sqlx::SqlitePool>,
     config: web::Data<AppConfig>,
-    query: web::Query<ListSharesQuery>,
+    _query: web::Query<ListSharesQuery>,
 ) -> Result<HttpResponse, AppError> {
     let user = authenticate_dav(req.headers(), pool.get_ref(), &config).await?;
-    let _ = &query; // filters accepted and ignored for now
     let rows: Vec<ShareRow> = sqlx::query_as(
         "SELECT s.seq, s.token, s.file_id, s.password_hash, s.expires_at, s.created_at, \
-         m.rel_path, m.mime_type, m.is_dir, m.size_bytes \
+         m.rel_path, m.mime_type, m.is_dir \
          FROM public_shares s JOIN files_metadata m \
            ON m.file_id = s.file_id AND m.user_id = s.user_id \
          WHERE s.user_id = ? ORDER BY s.seq",
@@ -136,7 +118,7 @@ pub async fn create_share(
     // The share must point at an indexed file (or folder) of this user.
     let row: Option<ShareRow> = sqlx::query_as(
         "SELECT s.seq, s.token, s.file_id, s.password_hash, s.expires_at, s.created_at, \
-         m.rel_path, m.mime_type, m.is_dir, m.size_bytes \
+         m.rel_path, m.mime_type, m.is_dir \
          FROM public_shares s JOIN files_metadata m \
            ON m.file_id = s.file_id AND m.user_id = s.user_id \
          WHERE s.user_id = ? AND m.rel_path = ?",
@@ -150,18 +132,15 @@ pub async fn create_share(
     if let Some(existing) = row {
         return Ok(share_response(&req, &existing, &user, &config));
     }
-    let (file_id,): (i64,) = sqlx::query_as(
-        "SELECT file_id FROM files_metadata WHERE user_id = ? AND rel_path = ?",
-    )
-    .bind(&user.id)
-    .bind(&rel)
-    .fetch_optional(pool.get_ref())
-    .await?
-    .ok_or_else(|| AppError::NotFound(format!("'{rel}' is not indexed yet")))?;
+    let (file_id,): (i64,) =
+        sqlx::query_as("SELECT file_id FROM files_metadata WHERE user_id = ? AND rel_path = ?")
+            .bind(&user.id)
+            .bind(&rel)
+            .fetch_optional(pool.get_ref())
+            .await?
+            .ok_or_else(|| AppError::NotFound(format!("'{rel}' is not indexed yet")))?;
     let password_hash = match form.password.as_deref().map(str::trim) {
-        Some(p) if !p.is_empty() => {
-            Some(crate::auth::app_passwords::hash_app_password(p)?)
-        }
+        Some(p) if !p.is_empty() => Some(crate::auth::app_passwords::hash_app_password(p)?),
         _ => None,
     };
     let expires_at = form
@@ -193,7 +172,7 @@ pub async fn create_share(
     .await?;
     let row: ShareRow = sqlx::query_as(
         "SELECT s.seq, s.token, s.file_id, s.password_hash, s.expires_at, s.created_at, \
-         m.rel_path, m.mime_type, m.is_dir, m.size_bytes \
+         m.rel_path, m.mime_type, m.is_dir \
          FROM public_shares s JOIN files_metadata m \
            ON m.file_id = s.file_id AND m.user_id = s.user_id \
          WHERE s.user_id = ? AND s.token = ?",
@@ -253,9 +232,7 @@ pub async fn update_share(
         ));
     }
     set_sql.truncate(set_sql.len() - 2);
-    let sql = format!(
-        "UPDATE public_shares SET {set_sql} WHERE user_id = ? AND seq = ?"
-    );
+    let sql = format!("UPDATE public_shares SET {set_sql} WHERE user_id = ? AND seq = ?");
     // Injection audit: `set_sql` is assembled only from the fixed
     // literals "password_hash = ?, " / "expires_at = ?, "; every value
     // goes in as a bind parameter below.
@@ -358,7 +335,7 @@ async fn fetch_share(
 ) -> Result<Option<ShareRow>, AppError> {
     let row = sqlx::query_as(
         "SELECT s.seq, s.token, s.file_id, s.password_hash, s.expires_at, s.created_at, \
-         m.rel_path, m.mime_type, m.is_dir, m.size_bytes \
+         m.rel_path, m.mime_type, m.is_dir \
          FROM public_shares s JOIN files_metadata m \
            ON m.file_id = s.file_id AND m.user_id = s.user_id \
          WHERE s.user_id = ? AND s.seq = ?",
@@ -395,10 +372,9 @@ fn share_json(
         .unwrap_or(0);
     // The client parses `expiration` as "YYYY-MM-dd HH:mm:ss".
     let expiration = row.expires_at.as_deref().and_then(|raw| {
-        let parsed = chrono::DateTime::parse_from_rfc3339(raw)
+        chrono::DateTime::parse_from_rfc3339(raw)
             .ok()
-            .map(|dt| dt.format("%Y-%m-%d %H:%M:%S").to_string());
-        parsed
+            .map(|dt| dt.format("%Y-%m-%d %H:%M:%S").to_string())
     });
     json!({
         "id": row.seq.unwrap_or(0),
@@ -435,7 +411,10 @@ fn share_json(
 /// client's `YYYY-MM-dd` and RFC 3339 shapes; anything else is an error.
 fn parse_expiry(raw: &str) -> Result<String, AppError> {
     if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(raw) {
-        return Ok(dt.with_timezone(&chrono::Utc).format("%Y-%m-%dT%H:%M:%SZ").to_string());
+        return Ok(dt
+            .with_timezone(&chrono::Utc)
+            .format("%Y-%m-%dT%H:%M:%SZ")
+            .to_string());
     }
     if let Ok(date) = chrono::NaiveDate::parse_from_str(raw, "%Y-%m-%d") {
         let dt = date.and_hms_opt(23, 59, 59).expect("valid time");
@@ -445,7 +424,5 @@ fn parse_expiry(raw: &str) -> Result<String, AppError> {
                 .format("%Y-%m-%dT%H:%M:%SZ")
         ));
     }
-    Err(AppError::BadRequest(format!(
-        "invalid expireDate '{raw}'"
-    )))
+    Err(AppError::BadRequest(format!("invalid expireDate '{raw}'")))
 }

@@ -1,6 +1,5 @@
 //! `AppError` — the domain error type and its mapping onto HTTP responses.
-use actix_web::ResponseError;
-use actix_web::http::StatusCode;
+use actix_web::{ResponseError, http::StatusCode};
 
 /// Unified application error type.
 ///

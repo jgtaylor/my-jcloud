@@ -1,9 +1,10 @@
 //! SQLite connection pool bootstrap and embedded-migration application.
-use std::path::Path;
-use std::str::FromStr;
+use std::{path::Path, str::FromStr};
 
-use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
-use sqlx::{Executor, SqlitePool};
+use sqlx::{
+    Executor, SqlitePool,
+    sqlite::{SqliteConnectOptions, SqlitePoolOptions},
+};
 
 use crate::error::AppError;
 

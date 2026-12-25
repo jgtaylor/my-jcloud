@@ -1,12 +1,10 @@
 //! Status and liveness probes: `/status.php` discovery (versionstring for
 //! client feature gates) and `/healthz` readiness.
-use actix_web::web;
-use actix_web::{HttpResponse, Responder};
+use actix_web::{HttpResponse, Responder, web};
 use serde_json::{Value, json};
 use sqlx::SqlitePool;
 
-use crate::config::AppConfig;
-use crate::db;
+use crate::{config::AppConfig, db};
 
 /// `GET /healthz` — liveness/readiness probe.
 ///

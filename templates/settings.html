@@ -46,7 +46,7 @@
     <form hx-target="body" hx-post="/settings/profile" class="grid grid-cols-1 sm:grid-cols-2 gap-gutter-md items-end">
         <div class="flex flex-col gap-gutter-xs">
             <label for="profile-display-name" class="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">Display name</label>
-            <input id="profile-display-name" type="text" name="display_name" value="{{ user_display }}" required maxlength="128"
+            <input id="profile-display-name" type="text" name="display_name" value="{{ page.user_display }}" required maxlength="128"
                    class="w-full px-gutter-md py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest text-body-md font-body text-light-on-surface dark:text-dark-on-surface focus:border-light-primary dark:focus:border-dark-primary focus:ring-1 focus:ring-light-primary dark:focus:ring-dark-primary focus:outline-none">
         </div>
         <div class="flex flex-col gap-gutter-xs">
@@ -237,7 +237,7 @@
     <div class="flex flex-col gap-gutter-xs">
         <span class="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">Rsync Connection Command</span>
         <div class="flex items-center gap-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low px-gutter-lg py-gutter-md">
-            <code id="rsync-cmd-text" class="flex-1 min-w-0 font-mono text-mono-sm text-light-on-surface dark:text-dark-on-surface overflow-x-auto whitespace-nowrap">rsync -avz -e 'ssh -p 2222' ./local-dir/ {{ user_name }}@{{ ssh_host }}:/files/</code>
+            <code id="rsync-cmd-text" class="flex-1 min-w-0 font-mono text-mono-sm text-light-on-surface dark:text-dark-on-surface overflow-x-auto whitespace-nowrap">rsync -avz -e 'ssh -p 2222' ./local-dir/ {{ page.user_name }}@{{ ssh_host }}:/files/</code>
             <button id="copy-rsync-btn" type="button" class="inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-gutter-xs rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest text-light-primary dark:text-dark-primary hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high shrink-0 transition-colors duration-[100ms] ease-state-change">
                 <span id="copy-rsync-icon" class="material-symbols-outlined text-[16px]" aria-hidden="true">content_copy</span>
                 <span id="copy-rsync-label" class="font-label text-label-md whitespace-nowrap">Copy</span>

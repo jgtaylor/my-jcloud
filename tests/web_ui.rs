@@ -1,14 +1,14 @@
-use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::{net::SocketAddr, path::PathBuf};
 
 use actix_web::{App, HttpServer, web};
-use my_jcloud::web as ui;
-use my_jcloud::{auth, config, db};
+use my_jcloud::{auth, config, db, web as ui};
+use tempfile::{Builder, TempDir};
 
-fn temp_data_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("my-jcloud-web-{}-{}", name, std::process::id()));
-    std::fs::create_dir_all(&dir).expect("create temp data dir");
-    dir
+fn temp_data_dir(name: &str) -> TempDir {
+    Builder::new()
+        .prefix(&format!("my-jcloud-web-{name}-"))
+        .tempdir()
+        .expect("create temp data dir")
 }
 
 /// Dependency-free HTTP client over raw TCP.
@@ -54,8 +54,10 @@ async fn http_raw_bytes<K: AsRef<str>, V: AsRef<str>>(
     headers: &[(K, V)],
     body: &[u8],
 ) -> Vec<u8> {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio::net::TcpStream;
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpStream,
+    };
 
     let mut stream = TcpStream::connect(addr).await.expect("connect");
     let mut request =
@@ -276,7 +278,7 @@ fn form_body(pairs: &[(&str, &str)]) -> Vec<u8> {
 #[actix_web::test]
 async fn file_browser_flow() {
     let data_dir = temp_data_dir("browser");
-    let server = spawn_server(data_dir.clone()).await;
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
     let h = headers("browser", "browser@example.com");
 
     // File browser renders for a header-authenticated user.
@@ -297,7 +299,7 @@ async fn file_browser_flow() {
     .await;
     assert_eq!(status, 200, "mkdir");
     assert!(
-        data_dir.join("users/browser/files/Reports").is_dir(),
+        data_dir.path().join("users/browser/files/Reports").is_dir(),
         "folder created on disk"
     );
 
@@ -332,7 +334,9 @@ async fn file_browser_flow() {
     )
     .await;
     assert_eq!(status, 200, "upload");
-    let uploaded = data_dir.join("users/browser/files/Reports/quarter.txt");
+    let uploaded = data_dir
+        .path()
+        .join("users/browser/files/Reports/quarter.txt");
     assert!(uploaded.is_file(), "file written to disk");
     assert_eq!(std::fs::read(&uploaded).unwrap(), b"Q3 numbers look good");
 
@@ -418,7 +422,6 @@ async fn file_browser_flow() {
     );
 
     server._handle.abort();
-    std::fs::remove_dir_all(&data_dir).ok();
 }
 
 /// `application/x-www-form-urlencoded` body with proper percent-encoding
@@ -474,7 +477,7 @@ fn multipart(dir: &str, parts: &[(&str, Option<&str>, Vec<u8>)]) -> (String, Vec
 #[actix_web::test]
 async fn files_tree_and_meta_json() {
     let data_dir = temp_data_dir("tree-json");
-    let server = spawn_server(data_dir.clone()).await;
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
     let h = headers("treemaster", "treemaster@example.com");
     let mut json_h = h.clone();
     json_h.push(("Accept".to_string(), "application/json".to_string()));
@@ -588,7 +591,6 @@ async fn files_tree_and_meta_json() {
     assert_eq!(status, 404, "meta of missing file");
 
     server._handle.abort();
-    std::fs::remove_dir_all(&data_dir).ok();
 }
 
 /// The in-browser editor: the page pre-fills text files, the JSON save
@@ -596,7 +598,7 @@ async fn files_tree_and_meta_json() {
 #[actix_web::test]
 async fn file_editor_roundtrip() {
     let data_dir = temp_data_dir("editor");
-    let server = spawn_server(data_dir.clone()).await;
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
     let h = headers("editorman", "editorman@example.com");
     let mut json_h = h.clone();
     json_h.push(("Accept".to_string(), "application/json".to_string()));
@@ -657,7 +659,7 @@ async fn file_editor_roundtrip() {
     .await;
     assert_eq!(status, 200, "save");
     assert_eq!(
-        std::fs::read_to_string(data_dir.join("users/editorman/files/note.md"))
+        std::fs::read_to_string(data_dir.path().join("users/editorman/files/note.md"))
             .expect("saved file"),
         "# Edited\n\nSecond draft, much longer than before.\n"
     );
@@ -732,7 +734,6 @@ async fn file_editor_roundtrip() {
     assert_eq!(status, 404, "save to missing file");
 
     server._handle.abort();
-    std::fs::remove_dir_all(&data_dir).ok();
 }
 
 /// Editor saves above actix's 32 KiB `FormConfig` default: the errors audit
@@ -744,7 +745,7 @@ async fn file_editor_roundtrip() {
 #[actix_web::test]
 async fn editor_roundtrip_over_32k() {
     let data_dir = temp_data_dir("editor-big");
-    let server = spawn_server(data_dir.clone()).await;
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
     let h = headers("editorbig", "editorbig@example.com");
     let mut json_h = h.clone();
     json_h.push(("Accept".to_string(), "application/json".to_string()));
@@ -782,7 +783,7 @@ async fn editor_roundtrip_over_32k() {
     .await;
     assert_eq!(status, 200, "save over the old 32 KiB cap");
     assert_eq!(
-        std::fs::read_to_string(data_dir.join("users/editorbig/files/big.txt"))
+        std::fs::read_to_string(data_dir.path().join("users/editorbig/files/big.txt"))
             .expect("saved file"),
         replacement
     );
@@ -801,14 +802,13 @@ async fn editor_roundtrip_over_32k() {
     .await;
     assert_eq!(status, 400, "oversize save rejected");
     assert_eq!(
-        std::fs::read_to_string(data_dir.join("users/editorbig/files/big.txt"))
+        std::fs::read_to_string(data_dir.path().join("users/editorbig/files/big.txt"))
             .expect("saved file"),
         replacement,
         "oversize save left the old content intact"
     );
 
     server._handle.abort();
-    std::fs::remove_dir_all(&data_dir).ok();
 }
 
 /// Share creation in JSON mode (as the detail pane uses it) returns the
@@ -816,7 +816,7 @@ async fn editor_roundtrip_over_32k() {
 #[actix_web::test]
 async fn share_json_create_and_revoke() {
     let data_dir = temp_data_dir("share-json");
-    let server = spawn_server(data_dir.clone()).await;
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
     let h = headers("sharer", "sharer@example.com");
     let mut json_h = h.clone();
     json_h.push(("Accept".to_string(), "application/json".to_string()));
@@ -930,7 +930,6 @@ async fn share_json_create_and_revoke() {
     assert_eq!(status, 404, "revoking twice");
 
     server._handle.abort();
-    std::fs::remove_dir_all(&data_dir).ok();
 }
 
 /// Directory share: server-rendered top-level listing, lazy `/children`
@@ -940,7 +939,7 @@ async fn share_json_create_and_revoke() {
 #[actix_web::test]
 async fn share_directory_tree() {
     let data_dir = temp_data_dir("share-dir");
-    let server = spawn_server(data_dir.clone()).await;
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
     let owner_h = headers("dirowner", "dirowner@example.com");
 
     // Reports/ with a nested file tree.
@@ -1288,7 +1287,6 @@ async fn share_directory_tree() {
     assert_eq!(status, 410, "expired zip is gone");
 
     server._handle.abort();
-    std::fs::remove_dir_all(&data_dir).ok();
 }
 
 /// Re-indexing (and renaming) must not destroy public shares: the files
@@ -1297,12 +1295,12 @@ async fn share_directory_tree() {
 #[actix_web::test]
 async fn reindex_preserves_shares() {
     let data_dir = temp_data_dir("reindex-shares");
-    let server = spawn_server(data_dir.clone()).await;
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
     let pool = db::init_pool(&server.data_dir).await.expect("pool");
 
     // Seed an admin (the first user bootstraps as one, but be explicit).
     let mut cfg = config::AppConfig::default();
-    cfg.server.data_dir = data_dir.clone();
+    cfg.server.data_dir = data_dir.path().to_path_buf();
     // The tests simulate the Caddy + Authelia deployment: header auth must
     // be explicitly enabled now that it defaults to off (SEC-ARCH #4).
     cfg.auth.proxy_mode = true;
@@ -1459,7 +1457,6 @@ async fn reindex_preserves_shares() {
     assert_eq!(body, b"deep payload");
 
     server._handle.abort();
-    std::fs::remove_dir_all(&data_dir).ok();
 }
 
 /// A request that dies mid-stream (client cancel, stalled transfer) must not
@@ -1469,10 +1466,10 @@ async fn reindex_preserves_shares() {
 #[actix_web::test]
 async fn aborted_upload_leaves_no_orphans() {
     let data_dir = temp_data_dir("abort-upload");
-    let server = spawn_server(data_dir.clone()).await;
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
     let pool = db::init_pool(&server.data_dir).await.expect("pool");
     let mut cfg = config::AppConfig::default();
-    cfg.server.data_dir = data_dir.clone();
+    cfg.server.data_dir = data_dir.path().to_path_buf();
     // The tests simulate the Caddy + Authelia deployment: header auth must
     // be explicitly enabled now that it defaults to off (SEC-ARCH #4).
     cfg.auth.proxy_mode = true;
@@ -1543,7 +1540,6 @@ async fn aborted_upload_leaves_no_orphans() {
     }
 
     server._handle.abort();
-    std::fs::remove_dir_all(&data_dir).ok();
 }
 
 /// A successful upload of relative-path files leaves no hidden staging
@@ -1553,10 +1549,10 @@ async fn aborted_upload_leaves_no_orphans() {
 #[actix_web::test]
 async fn upload_leaves_no_staging_dirs() {
     let data_dir = temp_data_dir("staging-prune");
-    let server = spawn_server(data_dir.clone()).await;
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
     let pool = db::init_pool(&server.data_dir).await.expect("pool");
     let mut cfg = config::AppConfig::default();
-    cfg.server.data_dir = data_dir.clone();
+    cfg.server.data_dir = data_dir.path().to_path_buf();
     // The tests simulate the Caddy + Authelia deployment: header auth must
     // be explicitly enabled now that it defaults to off (SEC-ARCH #4).
     cfg.auth.proxy_mode = true;
@@ -1611,7 +1607,6 @@ async fn upload_leaves_no_staging_dirs() {
     assert!(hidden.is_empty(), "staging dirs left behind: {hidden:?}");
 
     server._handle.abort();
-    std::fs::remove_dir_all(&data_dir).ok();
 }
 
 /// The upload commit's batched ETag propagation converges to the same
@@ -1621,10 +1616,10 @@ async fn upload_leaves_no_staging_dirs() {
 #[actix_web::test]
 async fn upload_batched_etags_match_reindex() {
     let data_dir = temp_data_dir("etag-converge");
-    let server = spawn_server(data_dir.clone()).await;
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
     let pool = db::init_pool(&server.data_dir).await.expect("pool");
     let mut cfg = config::AppConfig::default();
-    cfg.server.data_dir = data_dir.clone();
+    cfg.server.data_dir = data_dir.path().to_path_buf();
     // The tests simulate the Caddy + Authelia deployment: header auth must
     // be explicitly enabled now that it defaults to off (SEC-ARCH #4).
     cfg.auth.proxy_mode = true;
@@ -1688,7 +1683,6 @@ async fn upload_batched_etags_match_reindex() {
     );
 
     server._handle.abort();
-    std::fs::remove_dir_all(&data_dir).ok();
 }
 
 /// The periodic staging sweep removes orphaned `.part` files (and the empty
@@ -1698,9 +1692,9 @@ async fn upload_batched_etags_match_reindex() {
 #[actix_web::test]
 async fn sweep_stale_parts_deletes_orphans() {
     let data_dir = temp_data_dir("sweep-parts");
-    let pool = db::init_pool(&data_dir).await.expect("pool");
+    let pool = db::init_pool(data_dir.path()).await.expect("pool");
     let mut cfg = config::AppConfig::default();
-    cfg.server.data_dir = data_dir.clone();
+    cfg.server.data_dir = data_dir.path().to_path_buf();
     // The tests simulate the Caddy + Authelia deployment: header auth must
     // be explicitly enabled now that it defaults to off (SEC-ARCH #4).
     cfg.auth.proxy_mode = true;
@@ -1782,8 +1776,6 @@ async fn sweep_stale_parts_deletes_orphans() {
         .await
         .expect("used after");
     assert_eq!(after, 0, "index row dropped and quota recomputed");
-
-    std::fs::remove_dir_all(&data_dir).ok();
 }
 
 /// The admin console's "Public Share Links" panel shows every share across
@@ -1792,12 +1784,12 @@ async fn sweep_stale_parts_deletes_orphans() {
 #[actix_web::test]
 async fn share_listing_panels() {
     let data_dir = temp_data_dir("share-panels");
-    let server = spawn_server(data_dir.clone()).await;
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
     let pool = db::init_pool(&server.data_dir).await.expect("pool");
 
     // Seed an admin and a regular user.
     let mut cfg = config::AppConfig::default();
-    cfg.server.data_dir = data_dir.clone();
+    cfg.server.data_dir = data_dir.path().to_path_buf();
     // The tests simulate the Caddy + Authelia deployment: header auth must
     // be explicitly enabled now that it defaults to off (SEC-ARCH #4).
     cfg.auth.proxy_mode = true;
@@ -1996,7 +1988,6 @@ async fn share_listing_panels() {
     );
 
     server._handle.abort();
-    std::fs::remove_dir_all(&data_dir).ok();
 }
 
 /// The tree UI's drag-and-drop posts several files with per-file `mtime`
@@ -2005,7 +1996,7 @@ async fn share_listing_panels() {
 #[actix_web::test]
 async fn upload_multi_file_interleaved_mtimes() {
     let data_dir = temp_data_dir("upload-multi");
-    let server = spawn_server(data_dir.clone()).await;
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
 
     let old: i64 = 1_500_000_000;
     let new: i64 = 1_600_000_000;
@@ -2030,7 +2021,7 @@ async fn upload_multi_file_interleaved_mtimes() {
     assert_eq!(ok["saved"].as_array().unwrap().len(), 2);
 
     for (name, want) in [("alpha.txt", old), ("beta.txt", new)] {
-        let path = data_dir.join("users/uploadmaster/files").join(name);
+        let path = data_dir.path().join("users/uploadmaster/files").join(name);
         let meta = std::fs::metadata(&path).unwrap();
         let secs = meta
             .modified()
@@ -2042,7 +2033,6 @@ async fn upload_multi_file_interleaved_mtimes() {
     }
 
     server._handle.abort();
-    std::fs::remove_dir_all(&data_dir).ok();
 }
 
 /// Dragging a whole folder tree posts every file with its relative path as
@@ -2052,8 +2042,8 @@ async fn upload_multi_file_interleaved_mtimes() {
 #[actix_web::test]
 async fn upload_directory_tree_preserves_structure() {
     let data_dir = temp_data_dir("upload-tree");
-    let server = spawn_server(data_dir.clone()).await;
-    let files_root = data_dir.join("users/foldermaster/files");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let files_root = data_dir.path().join("users/foldermaster/files");
 
     let readme_mtime: i64 = 1_400_000_000;
     let beach_mtime: i64 = 1_500_000_000;
@@ -2114,7 +2104,7 @@ async fn upload_directory_tree_preserves_structure() {
     );
     // The `../trav.txt` segment was sanitized to `trav.txt` in the root.
     assert!(files_root.join("trav.txt").is_file());
-    assert!(!data_dir.join("users/foldermaster/trav.txt").exists());
+    assert!(!data_dir.path().join("users/foldermaster/trav.txt").exists());
 
     // Per-file mtimes survived the nesting.
     for (rel, want) in [
@@ -2202,7 +2192,6 @@ async fn upload_directory_tree_preserves_structure() {
     );
 
     server._handle.abort();
-    std::fs::remove_dir_all(&data_dir).ok();
 }
 
 /// The web upload form sends the chosen file's `lastModified` alongside the
@@ -2211,7 +2200,7 @@ async fn upload_directory_tree_preserves_structure() {
 #[actix_web::test]
 async fn upload_preserves_mtime() {
     let data_dir = temp_data_dir("upload-mtime");
-    let server = spawn_server(data_dir.clone()).await;
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
 
     let boundary = "----jcloudtestboundary";
     let mut multipart: Vec<u8> = Vec::new();
@@ -2251,7 +2240,7 @@ async fn upload_preserves_mtime() {
     .await;
     assert_eq!(status, 200, "upload");
 
-    let uploaded = data_dir.join("users/upman/files/stamped.txt");
+    let uploaded = data_dir.path().join("users/upman/files/stamped.txt");
     assert!(uploaded.is_file(), "file written to disk");
     let meta = std::fs::metadata(&uploaded).expect("uploaded file");
     let expected =
@@ -2263,14 +2252,13 @@ async fn upload_preserves_mtime() {
     );
 
     server._handle.abort();
-    std::fs::remove_dir_all(&data_dir).ok();
 }
 
 /// Settings: generate app passwords and manage SSH keys.
 #[actix_web::test]
 async fn settings_flow() {
     let data_dir = temp_data_dir("settings");
-    let server = spawn_server(data_dir.clone()).await;
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
     let h = headers("settling", "settling@example.com");
 
     let (status, _) = http(
@@ -2313,7 +2301,6 @@ async fn settings_flow() {
     assert_eq!(count, 1, "ssh key stored");
 
     server._handle.abort();
-    std::fs::remove_dir_all(&data_dir).ok();
 }
 
 /// The Connected Devices card manages app passwords end to end: the page
@@ -2323,7 +2310,7 @@ async fn settings_flow() {
 #[actix_web::test]
 async fn app_password_management() {
     let data_dir = temp_data_dir("appmgmt");
-    let server = spawn_server(data_dir.clone()).await;
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
     let h = headers("deviceman", "deviceman@example.com");
     let other = headers("outsider", "outsider@example.com");
 
@@ -2455,19 +2442,18 @@ async fn app_password_management() {
     assert_eq!(status, 404, "foreign id not revocable");
 
     server._handle.abort();
-    std::fs::remove_dir_all(&data_dir).ok();
 }
 
 /// Admin dashboard: onboarding, reindex, offboarding, and role enforcement.
 #[actix_web::test]
 async fn admin_flow() {
     let data_dir = temp_data_dir("admin");
-    let server = spawn_server(data_dir.clone()).await;
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
     let pool = db::init_pool(&server.data_dir).await.expect("pool");
 
     // Seed an admin user.
     let mut cfg = config::AppConfig::default();
-    cfg.server.data_dir = data_dir.clone();
+    cfg.server.data_dir = data_dir.path().to_path_buf();
     // The tests simulate the Caddy + Authelia deployment: header auth must
     // be explicitly enabled now that it defaults to off (SEC-ARCH #4).
     cfg.auth.proxy_mode = true;
@@ -2531,7 +2517,7 @@ async fn admin_flow() {
         .await
         .expect("status");
     assert_eq!(status_row, "offboarded");
-    let archives = data_dir.join("archives");
+    let archives = data_dir.path().join("archives");
     assert!(
         archives.is_dir() && std::fs::read_dir(archives).unwrap().count() == 1,
         "archive stored"
@@ -2555,7 +2541,6 @@ async fn admin_flow() {
     assert_eq!(status_row, "active");
 
     server._handle.abort();
-    std::fs::remove_dir_all(&data_dir).ok();
 }
 
 /// Admin edit page: RBAC, field validation, last-admin protection, audit
@@ -2564,11 +2549,11 @@ async fn admin_flow() {
 #[actix_web::test]
 async fn admin_edit_flow() {
     let data_dir = temp_data_dir("admin-edit");
-    let server = spawn_server(data_dir.clone()).await;
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
     let pool = db::init_pool(&server.data_dir).await.expect("pool");
 
     let mut cfg = config::AppConfig::default();
-    cfg.server.data_dir = data_dir.clone();
+    cfg.server.data_dir = data_dir.path().to_path_buf();
     // The tests simulate the Caddy + Authelia deployment: header auth must
     // be explicitly enabled now that it defaults to off (SEC-ARCH #4).
     cfg.auth.proxy_mode = true;
@@ -2881,7 +2866,6 @@ async fn admin_edit_flow() {
     assert_eq!(role, "user", "demoted");
 
     server._handle.abort();
-    std::fs::remove_dir_all(&data_dir).ok();
 }
 
 /// Public shares with a password and/or an expiry date: both are persisted
@@ -2889,7 +2873,7 @@ async fn admin_edit_flow() {
 #[actix_web::test]
 async fn share_password_and_expiry() {
     let data_dir = temp_data_dir("share-protect");
-    let server = spawn_server(data_dir.clone()).await;
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
     let h = headers("sharer", "sharer@example.com");
 
     // mkdir + upload a file to share.
@@ -3059,7 +3043,6 @@ async fn share_password_and_expiry() {
     assert_eq!(status, 410, "expired share download -> 410");
 
     server._handle.abort();
-    std::fs::remove_dir_all(&data_dir).ok();
 }
 
 /// D7 on the web UI: `/files/download` honors byte ranges (206 + exact
@@ -3067,11 +3050,11 @@ async fn share_password_and_expiry() {
 #[actix_web::test]
 async fn web_download_ranges() {
     let data_dir = temp_data_dir("web-ranges");
-    let server = spawn_server(data_dir.clone()).await;
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
 
     // Seed the user's files tree directly on disk (the download handler
     // reads from disk; no index row required).
-    let files = data_dir.join("users/rangeman/files");
+    let files = data_dir.path().join("users/rangeman/files");
     std::fs::create_dir_all(&files).expect("files dir");
     std::fs::write(files.join("range.bin"), (b'0'..=b'9').collect::<Vec<u8>>()).expect("write");
 
@@ -3119,7 +3102,6 @@ async fn web_download_ranges() {
     assert_eq!(status, 416, "unsatisfiable range");
 
     server._handle.abort();
-    std::fs::remove_dir_all(&data_dir).ok();
 }
 
 /// Local-login fallback: wrong password rejected, correct password issues a
@@ -3128,12 +3110,12 @@ async fn web_download_ranges() {
 #[actix_web::test]
 async fn local_login_and_session() {
     let data_dir = temp_data_dir("local-login");
-    let server = spawn_server(data_dir.clone()).await;
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
     let pool = db::init_pool(&server.data_dir).await.expect("pool");
 
     // Provision a user and give them a local password directly in the DB.
     let mut cfg = config::AppConfig::default();
-    cfg.server.data_dir = data_dir.clone();
+    cfg.server.data_dir = data_dir.path().to_path_buf();
     // The tests simulate the Caddy + Authelia deployment: header auth must
     // be explicitly enabled now that it defaults to off (SEC-ARCH #4).
     cfg.auth.proxy_mode = true;
@@ -3298,7 +3280,6 @@ async fn local_login_and_session() {
     );
 
     server._handle.abort();
-    std::fs::remove_dir_all(&data_dir).ok();
 }
 
 /// Bootstrap promotion: an existing password-less user that claims the first
@@ -3308,12 +3289,12 @@ async fn local_login_and_session() {
 #[actix_web::test]
 async fn bootstrap_claims_existing_user_as_admin() {
     let data_dir = temp_data_dir("bootstrap-claim");
-    let server = spawn_server(data_dir.clone()).await;
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
     let pool = db::init_pool(&server.data_dir).await.expect("pool");
 
     // An existing user provisioned before any local password was set.
     let mut cfg = config::AppConfig::default();
-    cfg.server.data_dir = data_dir.clone();
+    cfg.server.data_dir = data_dir.path().to_path_buf();
     // The tests simulate the Caddy + Authelia deployment: header auth must
     // be explicitly enabled now that it defaults to off (SEC-ARCH #4).
     cfg.auth.proxy_mode = true;
@@ -3394,7 +3375,6 @@ async fn bootstrap_claims_existing_user_as_admin() {
     assert_eq!(latecomer_role, "user", "latecomer untouched");
 
     server._handle.abort();
-    std::fs::remove_dir_all(&data_dir).ok();
 }
 
 /// Bootstrap mode: while no user has a local password, the first successful
@@ -3403,7 +3383,7 @@ async fn bootstrap_claims_existing_user_as_admin() {
 #[actix_web::test]
 async fn bootstrap_first_user_becomes_admin() {
     let data_dir = temp_data_dir("bootstrap");
-    let server = spawn_server(data_dir.clone()).await;
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
     let pool = db::init_pool(&server.data_dir).await.expect("pool");
 
     // Fresh install: the login page offers account creation.
@@ -3485,7 +3465,7 @@ async fn bootstrap_first_user_becomes_admin() {
 
     // A second, password-less user cannot log in locally anymore.
     let mut cfg = config::AppConfig::default();
-    cfg.server.data_dir = data_dir.clone();
+    cfg.server.data_dir = data_dir.path().to_path_buf();
     // The tests simulate the Caddy + Authelia deployment: header auth must
     // be explicitly enabled now that it defaults to off (SEC-ARCH #4).
     cfg.auth.proxy_mode = true;
@@ -3559,7 +3539,6 @@ async fn bootstrap_first_user_becomes_admin() {
     );
 
     server._handle.abort();
-    std::fs::remove_dir_all(&data_dir).ok();
 }
 
 /// The All Files interface must be able to create, rename, and remove
@@ -3569,8 +3548,8 @@ async fn bootstrap_first_user_becomes_admin() {
 #[actix_web::test]
 async fn files_create_rename_delete_flow() {
     let data_dir = temp_data_dir("rename-flow");
-    let server = spawn_server(data_dir.clone()).await;
-    let files_root = data_dir.join("users/flowmaster/files");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let files_root = data_dir.path().join("users/flowmaster/files");
     let h = headers("flowmaster", "flowmaster@example.com");
     let mut json_h: Vec<(String, String)> = headers("flowmaster", "flowmaster@example.com");
     json_h.push(("Accept".to_string(), "application/json".to_string()));
@@ -3740,7 +3719,6 @@ async fn files_create_rename_delete_flow() {
     );
 
     server._handle.abort();
-    std::fs::remove_dir_all(&data_dir).ok();
 }
 
 /// The web-UI upload path must enforce the quota like the DAV PUT path:
@@ -3751,8 +3729,8 @@ async fn files_create_rename_delete_flow() {
 #[actix_web::test]
 async fn upload_quota_enforcement() {
     let data_dir = temp_data_dir("quota-ui");
-    let server = spawn_server(data_dir.clone()).await;
-    let files_root = data_dir.join("users/quotaman/files");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let files_root = data_dir.path().join("users/quotaman/files");
     let h = headers("quotaman", "quotaman@example.com");
     let mut json_h: Vec<(String, String)> = headers("quotaman", "quotaman@example.com");
     json_h.push(("Accept".to_string(), "application/json".to_string()));
@@ -3760,7 +3738,7 @@ async fn upload_quota_enforcement() {
     // Create the user, then clamp the quota to 1000 bytes.
     let (status, _) = http(server.addr, "GET", "/files", &h, b"").await;
     assert_eq!(status, 200, "user bootstrapped");
-    let pool = db::init_pool(&data_dir).await.expect("pool");
+    let pool = db::init_pool(data_dir.path()).await.expect("pool");
     let user_id: String = sqlx::query_scalar("SELECT id FROM users WHERE username = 'quotaman'")
         .fetch_one(&pool)
         .await
@@ -3930,7 +3908,6 @@ async fn upload_quota_enforcement() {
     assert_eq!(used().await, 950, "editor delta accounted");
 
     server._handle.abort();
-    std::fs::remove_dir_all(&data_dir).ok();
 }
 
 /// Media files open an HTML5 preview instead of the text editor: images
@@ -3941,7 +3918,7 @@ async fn upload_quota_enforcement() {
 #[actix_web::test]
 async fn media_preview_players() {
     let data_dir = temp_data_dir("media");
-    let server = spawn_server(data_dir.clone()).await;
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
     let h = headers("mediaman", "mediaman@example.com");
 
     // Extension-based detection only needs plausible magic bytes.
@@ -4073,7 +4050,6 @@ async fn media_preview_players() {
     );
 
     server._handle.abort();
-    std::fs::remove_dir_all(&data_dir).ok();
 }
 
 /// D26 server-side thumbnails: the endpoint returns a cached JPEG, the cache
@@ -4083,7 +4059,7 @@ async fn media_preview_players() {
 #[actix_web::test]
 async fn server_side_thumbnails_and_page_metadata() {
     let data_dir = temp_data_dir("thumb");
-    let server = spawn_server(data_dir.clone()).await;
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
     let h = headers("thumbber", "thumbber@example.com");
 
     // --- fixtures ---------------------------------------------------------
@@ -4208,7 +4184,7 @@ async fn server_side_thumbnails_and_page_metadata() {
         .map(|i| i + 4)
         .unwrap_or(raw2.len());
     assert_eq!(&raw2[sep2..], jpeg, "cached thumb is byte-identical");
-    let thumbs_dir = data_dir.join("thumbs");
+    let thumbs_dir = data_dir.path().join("thumbs");
     let partitions: Vec<_> = std::fs::read_dir(&thumbs_dir)
         .expect("thumbs cache dir")
         .filter_map(|e| e.ok())
@@ -4264,7 +4240,7 @@ async fn server_side_thumbnails_and_page_metadata() {
     );
 
     // The gather result is cached in a JSON sidecar under thumbs/gather/.
-    let gather_dir = data_dir.join("thumbs").join("gather");
+    let gather_dir = data_dir.path().join("thumbs").join("gather");
     let gather_entries: Vec<_> = std::fs::read_dir(&gather_dir)
         .expect("gather cache dir")
         .filter_map(|e| e.ok())
@@ -4292,14 +4268,13 @@ async fn server_side_thumbnails_and_page_metadata() {
     );
 
     server._handle.abort();
-    std::fs::remove_dir_all(&data_dir).ok();
 }
 #[actix_web::test]
 async fn trashbin_restore_and_purge() {
     let data_dir = temp_data_dir("trash-manage");
-    let server = spawn_server(data_dir.clone()).await;
-    let files_root = data_dir.join("users/trashmaster/files");
-    let trash_root = data_dir.join("users/trashmaster/trashbin");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let files_root = data_dir.path().join("users/trashmaster/files");
+    let trash_root = data_dir.path().join("users/trashmaster/trashbin");
     let mut json_h: Vec<(String, String)> = headers("trashmaster", "trashmaster@example.com");
     json_h.push(("Accept".to_string(), "application/json".to_string()));
 
@@ -4510,5 +4485,4 @@ async fn trashbin_restore_and_purge() {
     );
 
     server._handle.abort();
-    std::fs::remove_dir_all(&data_dir).ok();
 }

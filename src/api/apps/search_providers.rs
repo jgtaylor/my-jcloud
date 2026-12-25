@@ -6,11 +6,13 @@ use actix_web::{HttpRequest, HttpResponse, web};
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::api::ocs::{ocs_not_found_response, ocs_response};
-use crate::auth::extractor::authenticate_dav;
-use crate::config::AppConfig;
-use crate::error::AppError;
-use crate::webdav::reports::{self, FileQuery};
+use crate::{
+    api::ocs::{ocs_not_found_response, ocs_response},
+    auth::extractor::authenticate_dav,
+    config::AppConfig,
+    error::AppError,
+    webdav::reports::{self, FileQuery},
+};
 
 /// Query params for `.../providers/files/search`.
 #[derive(Debug, Deserialize)]

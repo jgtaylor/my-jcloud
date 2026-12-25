@@ -1,7 +1,6 @@
 //! ID3v2 (text frames, USLT lyrics, APIC cover art) and ID3v1 for MP3.
 
-use crate::MetaEntry;
-use crate::util::*;
+use crate::{MetaEntry, util::*};
 
 const ID3_LABELS: &[(&str, &str)] = &[
     ("TIT2", "Title"),

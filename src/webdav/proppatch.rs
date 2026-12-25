@@ -5,11 +5,9 @@
 //! probing properties never gets a blanket failure. A PROPPATCH against a
 //! path with no index row is a 404.
 use actix_web::HttpResponse;
-use quick_xml::events::Event;
-use quick_xml::reader::Reader;
+use quick_xml::{events::Event, reader::Reader};
 
-use crate::auth::users::UserRow;
-use crate::error::AppError;
+use crate::{auth::users::UserRow, error::AppError};
 
 /// One `<set>`/`<remove>` operation on a property.
 struct Operation {

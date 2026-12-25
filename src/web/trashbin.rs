@@ -10,26 +10,19 @@
 use actix_web::{HttpRequest, HttpResponse, ResponseError, web};
 use askama::Template;
 
-use crate::auth::users::UserRow;
-use crate::config::AppConfig;
-use crate::error::AppError;
-use crate::web::files::{auth_error, wants_json, web_context};
-use crate::web::{quota_available_display, quota_over, quota_percent, render, size_display};
-use crate::webdav::trashbin;
+use crate::{
+    auth::users::UserRow,
+    config::AppConfig,
+    error::AppError,
+    web::{PageContext, auth_error, render, size_display, wants_json, web_context},
+    webdav::trashbin,
+};
 
 #[derive(Template)]
 #[template(path = "trashbin.html")]
 struct TrashbinTemplate {
-    user_name: String,
-    user_display: String,
-    is_admin: bool,
-    active_nav: String,
-    used_display: String,
-    quota_display: String,
-    quota_percent: i64,
-    /// Usage exceeds a finite quota — the sidebar bar renders red.
-    over_quota: bool,
-    quota_available_display: String,
+    /// Shared chrome (identity + nav + quota widget) rendered by `base.html`.
+    page: PageContext,
     /// Retention configured for the trashbin (informational only — the lazy
     /// purge on this page's data load enforces it).
     retention_days: u32,
@@ -37,15 +30,7 @@ struct TrashbinTemplate {
 
 fn render_trashbin(user: &UserRow, config: &AppConfig) -> HttpResponse {
     render(TrashbinTemplate {
-        user_name: user.username.clone(),
-        user_display: user.display_name.clone(),
-        is_admin: user.role == "admin",
-        active_nav: "trash".to_string(),
-        used_display: size_display(user.used_bytes),
-        quota_display: size_display(user.quota_bytes),
-        quota_percent: quota_percent(user.used_bytes, user.quota_bytes),
-        over_quota: quota_over(user.used_bytes, user.quota_bytes),
-        quota_available_display: quota_available_display(user.used_bytes, user.quota_bytes),
+        page: PageContext::from_user(user, "trash"),
         retention_days: config.retention.trashbin_retention_days,
     })
 }

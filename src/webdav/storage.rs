@@ -5,9 +5,7 @@ use std::path::{Component, Path, PathBuf};
 use sha2::{Digest, Sha256};
 use sqlx::SqlitePool;
 
-use crate::auth::users::now_utc;
-use crate::config::AppConfig;
-use crate::error::AppError;
+use crate::{auth::users::now_utc, config::AppConfig, error::AppError};
 
 /// Map a filesystem error onto `AppError`, translating ENOENT into a proper
 /// 404 instead of 503. Clients (KIO, Nextcloud Desktop) PROPFIND resources
@@ -87,8 +85,10 @@ pub fn percent_decode(s: &str) -> String {
 /// candidate path; the canonical form of a root never changes for a running
 /// process, so one canonicalization per root is enough.
 fn canonical_root(root: &Path) -> PathBuf {
-    use std::collections::HashMap;
-    use std::sync::{Mutex, OnceLock};
+    use std::{
+        collections::HashMap,
+        sync::{Mutex, OnceLock},
+    };
     static CACHE: OnceLock<Mutex<HashMap<PathBuf, PathBuf>>> = OnceLock::new();
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     if let Ok(guard) = cache.lock()
@@ -615,6 +615,8 @@ fn mtime_epoch(meta: &std::fs::Metadata) -> i64 {
         .unwrap_or(0)
 }
 
+/// Delete index rows for `rel_path` (or the whole user's index when
+/// `rel_path` is empty). Returns `Ok(())` when nothing matched.
 pub async fn remove_metadata(
     pool: &SqlitePool,
     user_id: &str,
@@ -1103,37 +1105,35 @@ mod range_tests {
 #[cfg(test)]
 mod jail_tests {
     use super::*;
+    use tempfile::{Builder, TempDir};
 
     /// Build a fresh jail tree: `<tmp>/users/alice/files` as the root and
     /// `<tmp>/users/victim/files` as the neighbour to escape into.
-    fn jail(name: &str) -> (PathBuf, PathBuf) {
-        let tmp =
-            std::env::temp_dir().join(format!("my-jcloud-jail-{name}-{}", std::process::id()));
-        let root = tmp.join("users/alice/files");
-        let victim = tmp.join("users/victim/files");
+    fn jail(name: &str) -> (TempDir, PathBuf) {
+        let tmp = Builder::new()
+            .prefix(&format!("my-jcloud-jail-{name}-"))
+            .tempdir()
+            .expect("create jail tmp");
+        let root = tmp.path().join("users/alice/files");
+        let victim = tmp.path().join("users/victim/files");
         std::fs::create_dir_all(&root).expect("create root");
         std::fs::create_dir_all(&victim).expect("create victim");
         std::fs::write(victim.join("secret.txt"), b"victim secret").expect("victim file");
         (tmp, root)
     }
 
-    fn cleanup(tmp: &Path) {
-        let _ = std::fs::remove_dir_all(tmp);
-    }
-
     #[test]
     fn inside_paths_resolve() {
-        let (tmp, root) = jail("inside");
+        let (_tmp, root) = jail("inside");
         assert_eq!(resolve_within(&root, "").unwrap(), root);
         std::fs::create_dir(root.join("sub")).unwrap();
         assert_eq!(resolve_within(&root, "sub").unwrap(), root.join("sub"));
         assert_eq!(resolve_within(&root, "a/b/c").unwrap(), root.join("a/b/c"));
-        cleanup(&tmp);
     }
 
     #[test]
     fn dotdot_is_rejected_lexically() {
-        let (tmp, root) = jail("dotdot");
+        let (_tmp, root) = jail("dotdot");
         // The classic escape: exists or not, `..` components are refused.
         assert!(resolve_within(&root, "../victim/secret.txt").is_err());
         assert!(resolve_within(&root, "../../etc/passwd").is_err());
@@ -1141,23 +1141,21 @@ mod jail_tests {
         // canonical paths; strictness is the point).
         std::fs::create_dir(root.join("sub")).unwrap();
         assert!(resolve_within(&root, "sub/../x").is_err());
-        cleanup(&tmp);
     }
 
     #[test]
     fn create_new_outside_jail_is_rejected() {
         // The old bypass: the target does not exist, canonicalize() fails,
         // and the lexical fallback let `root/../../victim/x` through.
-        let (tmp, root) = jail("create-new");
+        let (_tmp, root) = jail("create-new");
         assert!(resolve_within(&root, "newdir/deeper/newfile").is_ok());
         assert!(resolve_within(&root, "../../victim/secret.txt").is_err());
         assert!(resolve_within(&root, "x/../../../victim/y").is_err());
-        cleanup(&tmp);
     }
 
     #[test]
     fn symlinked_intermediate_outside_is_rejected() {
-        let (tmp, root) = jail("symlink-mid");
+        let (_tmp, root) = jail("symlink-mid");
         // root/escape -> ../victim/files (a real, existing outside dir)
         std::fs::create_dir(root.join("link")).unwrap();
         std::fs::remove_dir(root.join("link")).unwrap();
@@ -1167,42 +1165,38 @@ mod jail_tests {
         // ...and so does anything created through it, even when the final
         // component does not exist yet (the canonicalize-failure case).
         assert!(resolve_within(&root, "escape/newfile").is_err());
-        cleanup(&tmp);
     }
 
     #[test]
     fn existing_target_outside_is_rejected() {
-        let (tmp, root) = jail("symlink-exists");
+        let (_tmp, root) = jail("symlink-exists");
         std::os::unix::fs::symlink("../victim/files/secret.txt", root.join("steal"))
             .expect("symlink");
         assert!(resolve_within(&root, "steal").is_err());
-        cleanup(&tmp);
     }
 
     #[test]
     fn dangling_symlink_target_outside_is_rejected() {
-        let (tmp, root) = jail("symlink-dangle");
+        let (_tmp, root) = jail("symlink-dangle");
         // A dangling link whose target would live outside the jail.
         std::os::unix::fs::symlink("../../victim/files/nope.txt", root.join("dangle"))
             .expect("symlink");
         assert!(resolve_within(&root, "dangle").is_err());
         assert!(resolve_within(&root, "dangle/sub/x").is_err());
-        cleanup(&tmp);
     }
 
     #[test]
     fn dangling_symlink_target_inside_is_accepted() {
-        let (tmp, root) = jail("symlink-dangle-in");
+        let (_tmp, root) = jail("symlink-dangle-in");
         std::os::unix::fs::symlink("real-later", root.join("dangle-in")).expect("symlink");
         // Target does not exist yet but resolves inside the jail: fine.
         assert!(resolve_within(&root, "dangle-in").is_ok());
         assert!(resolve_within(&root, "dangle-in/child").is_ok());
-        cleanup(&tmp);
     }
 
     #[test]
     fn absolute_and_traversal_shapes_never_escape() {
-        let (tmp, root) = jail("shapes");
+        let (_tmp, root) = jail("shapes");
         // Leading slashes are trimmed, then `..` is rejected lexically.
         assert!(resolve_within(&root, "/../../etc/passwd").is_err());
         assert!(resolve_within(&root, "../..").is_err());
@@ -1210,7 +1204,6 @@ mod jail_tests {
         // Empty components between slashes collapse harmlessly inside.
         std::fs::create_dir(root.join("sub")).unwrap();
         assert!(resolve_within(&root, "sub//deep//x").is_ok());
-        cleanup(&tmp);
     }
 
     #[test]

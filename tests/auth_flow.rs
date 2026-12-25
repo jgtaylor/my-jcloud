@@ -1,16 +1,15 @@
-use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::{net::SocketAddr, path::PathBuf};
 
 use actix_web::{App, HttpResponse, HttpServer, Responder, web};
-use my_jcloud::auth::extractor::AuthenticatedUser;
-use my_jcloud::web as ui;
-use my_jcloud::{auth, config, db};
+use my_jcloud::{auth, auth::extractor::AuthenticatedUser, config, db, web as ui};
 use serde_json::json;
+use tempfile::{Builder, TempDir};
 
-fn temp_data_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("my-jcloud-test-{}-{}", name, std::process::id()));
-    std::fs::create_dir_all(&dir).expect("create temp data dir");
-    dir
+fn temp_data_dir(name: &str) -> TempDir {
+    Builder::new()
+        .prefix(&format!("my-jcloud-test-{name}-"))
+        .tempdir()
+        .expect("create temp data dir")
 }
 
 /// Minimal dependency-free HTTP client over a raw TCP socket.
@@ -21,8 +20,10 @@ async fn http_request(
     headers: &[(&str, &str)],
     body: &str,
 ) -> (u16, String) {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio::net::TcpStream;
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpStream,
+    };
 
     let mut stream = TcpStream::connect(addr).await.expect("connect");
     let mut request =
@@ -79,8 +80,8 @@ fn test_config(data_dir: PathBuf) -> config::AppConfig {
 #[actix_web::test]
 async fn login_flow_v2_end_to_end() {
     let data_dir = temp_data_dir("login-flow");
-    let cfg = test_config(data_dir.clone());
-    let pool = db::init_pool(&data_dir).await.expect("init pool");
+    let cfg = test_config(data_dir.path().to_path_buf());
+    let pool = db::init_pool(data_dir.path()).await.expect("init pool");
     let pool_for_checks = pool.clone();
 
     let server = HttpServer::new(move || {
@@ -196,9 +197,9 @@ async fn login_flow_v2_end_to_end() {
     assert_eq!(user.role, "admin");
     assert_eq!(user.email, "alice@example.com");
     assert_eq!(user.quota_bytes, 25i64 * 1024 * 1024 * 1024);
-    assert!(data_dir.join("users/alice/files").is_dir());
-    assert!(data_dir.join("users/alice/uploads").is_dir());
-    assert!(data_dir.join("users/alice/trashbin").is_dir());
+    assert!(data_dir.path().join("users/alice/files").is_dir());
+    assert!(data_dir.path().join("users/alice/uploads").is_dir());
+    assert!(data_dir.path().join("users/alice/trashbin").is_dir());
 
     // The stored app password hash must verify against the plaintext.
     let hashes: Vec<String> =
@@ -214,7 +215,6 @@ async fn login_flow_v2_end_to_end() {
     ));
 
     handle.abort();
-    std::fs::remove_dir_all(&data_dir).ok();
 }
 
 /// iOS-shaped Login Flow v2: the start response hands out a path-style
@@ -226,8 +226,8 @@ async fn login_flow_v2_end_to_end() {
 #[actix_web::test]
 async fn login_flow_v2_ios_query_poll() {
     let data_dir = temp_data_dir("login-v2-ios");
-    let cfg = test_config(data_dir.clone());
-    let pool = db::init_pool(&data_dir).await.expect("init pool");
+    let cfg = test_config(data_dir.path().to_path_buf());
+    let pool = db::init_pool(data_dir.path()).await.expect("init pool");
 
     let server = HttpServer::new(move || {
         App::new()
@@ -317,7 +317,6 @@ async fn login_flow_v2_ios_query_poll() {
     assert!(result["appPassword"].as_str().is_some());
 
     handle.abort();
-    std::fs::remove_dir_all(&data_dir).ok();
 }
 
 /// Header-auth extractor: auto-provisions a regular user and exposes it
@@ -334,8 +333,8 @@ async fn whoami(user: AuthenticatedUser) -> impl Responder {
 #[actix_web::test]
 async fn header_auth_extractor_provisions_user() {
     let data_dir = temp_data_dir("header-auth");
-    let cfg = test_config(data_dir.clone());
-    let pool = db::init_pool(&data_dir).await.expect("init pool");
+    let cfg = test_config(data_dir.path().to_path_buf());
+    let pool = db::init_pool(data_dir.path()).await.expect("init pool");
 
     let app = actix_web::test::init_service(
         App::new()
@@ -385,16 +384,14 @@ async fn header_auth_extractor_provisions_user() {
         .to_request();
     let resp = actix_web::test::call_service(&app, req).await;
     assert_eq!(resp.status(), 403);
-
-    std::fs::remove_dir_all(&data_dir).ok();
 }
 
 /// Basic-auth verification against app_passwords (WebDAV path).
 #[actix_web::test]
 async fn basic_auth_against_app_passwords() {
     let data_dir = temp_data_dir("basic-auth");
-    let cfg = test_config(data_dir.clone());
-    let pool = db::init_pool(&data_dir).await.expect("init pool");
+    let cfg = test_config(data_dir.path().to_path_buf());
+    let pool = db::init_pool(data_dir.path()).await.expect("init pool");
 
     let user = auth::users::create_user(&pool, &cfg, "carol", "carol@example.com", "user")
         .await
@@ -423,8 +420,6 @@ async fn basic_auth_against_app_passwords() {
         .await
         .expect_err("unknown user must fail");
     assert!(matches!(err, my_jcloud::error::AppError::Unauthorized(_)));
-
-    std::fs::remove_dir_all(&data_dir).ok();
 }
 /// Raw TCP client that keeps the full response (headers included).
 async fn http_raw(
@@ -434,8 +429,10 @@ async fn http_raw(
     headers: &[(&str, &str)],
     body: &str,
 ) -> String {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio::net::TcpStream;
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpStream,
+    };
 
     let mut stream = TcpStream::connect(addr).await.expect("connect");
     let mut request =
@@ -485,9 +482,9 @@ fn header_value(raw: &str, name: &str) -> Option<String> {
 #[actix_web::test]
 async fn login_flow_v2_local_login_fallback() {
     let data_dir = temp_data_dir("login-flow-local");
-    let mut cfg = test_config(data_dir.clone());
+    let mut cfg = test_config(data_dir.path().to_path_buf());
     auth::sessions::ensure_secret(&mut cfg).expect("session secret");
-    let pool = db::init_pool(&data_dir).await.expect("init pool");
+    let pool = db::init_pool(data_dir.path()).await.expect("init pool");
     let pool_for_checks = pool.clone();
 
     let server = HttpServer::new(move || {
@@ -614,7 +611,6 @@ async fn login_flow_v2_local_login_fallback() {
     assert_eq!(hashed, 1);
 
     handle.abort();
-    std::fs::remove_dir_all(&data_dir).ok();
 }
 
 /// App-password lifecycle at the domain level (what the settings card's
@@ -625,8 +621,8 @@ async fn login_flow_v2_local_login_fallback() {
 #[actix_web::test]
 async fn app_password_revoke_rotate() {
     let data_dir = temp_data_dir("apwlifecycle");
-    let cfg = test_config(data_dir.clone());
-    let pool = db::init_pool(&data_dir).await.expect("init pool");
+    let cfg = test_config(data_dir.path().to_path_buf());
+    let pool = db::init_pool(data_dir.path()).await.expect("init pool");
     let secret = cfg.auth.session_secret.clone();
 
     let carol = auth::users::create_user(&pool, &cfg, "carol", "carol@example.com", "user")
@@ -720,6 +716,4 @@ async fn app_password_revoke_rotate() {
         .await
         .expect_err("forged id");
     assert!(matches!(err, my_jcloud::error::AppError::NotFound(_)));
-
-    std::fs::remove_dir_all(&data_dir).ok();
 }

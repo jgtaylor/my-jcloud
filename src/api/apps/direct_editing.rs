@@ -10,13 +10,14 @@
 use actix_web::{HttpRequest, HttpResponse, web};
 use serde_json::json;
 
-use crate::api::ocs::ocs_response;
-use crate::auth::extractor::authenticate_dav;
-use crate::config::AppConfig;
-use crate::error::AppError;
-use crate::web::files::is_textual;
-use crate::web::url_encode_path;
-use crate::webdav::storage;
+use crate::{
+    api::ocs::ocs_response,
+    auth::extractor::authenticate_dav,
+    config::AppConfig,
+    error::AppError,
+    web::{files::is_textual, url_encode_path},
+    webdav::storage,
+};
 
 /// The editor id the built-in page is advertised under. Clients look for
 /// an editor named `text` to show the "Text" settings row and the "Open
@@ -38,7 +39,8 @@ pub struct OpenQuery {
 }
 
 /// Query parameters of `directEditing/create` — the same shape plus the
-/// creator and (optionally) template ids.
+/// creator id. Clients may also send a `templateId`, which serde accepts
+/// and ignores.
 #[derive(serde::Deserialize)]
 pub struct CreateQuery {
     path: String,
@@ -46,8 +48,6 @@ pub struct CreateQuery {
     editor_id: Option<String>,
     #[serde(rename = "creatorId", default)]
     creator_id: Option<String>,
-    #[serde(rename = "templateId", default)]
-    template_id: Option<String>,
 }
 
 /// `GET /ocs/v2.php/apps/files/api/v1/directEditing`
@@ -125,9 +125,7 @@ pub async fn open(
     let user = authenticate_dav(req.headers(), pool.get_ref(), &config).await?;
     let editor_id = query.editor_id.as_deref().unwrap_or(EDITOR_ID);
     if editor_id != EDITOR_ID {
-        return Err(AppError::NotFound(format!(
-            "unknown editor '{editor_id}'"
-        )));
+        return Err(AppError::NotFound(format!("unknown editor '{editor_id}'")));
     }
     let root = storage::user_root(&config, &user.username);
     // Resolve the file: by file id when given, otherwise by path. Either
@@ -190,9 +188,7 @@ pub async fn create(
     let user = authenticate_dav(req.headers(), pool.get_ref(), &config).await?;
     let editor_id = query.editor_id.as_deref().unwrap_or(EDITOR_ID);
     if editor_id != EDITOR_ID {
-        return Err(AppError::NotFound(format!(
-            "unknown editor '{editor_id}'"
-        )));
+        return Err(AppError::NotFound(format!("unknown editor '{editor_id}'")));
     }
     let creator_id = query.creator_id.as_deref().unwrap_or(CREATOR_ID);
     if creator_id != CREATOR_ID {

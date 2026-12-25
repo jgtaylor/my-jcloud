@@ -1,8 +1,6 @@
 //! Matroska/WebM (EBML): element walk, Info/Tracks parsing, title tags.
 
-use crate::MetaEntry;
-use crate::audio::label_for_comment;
-use crate::util::*;
+use crate::{MetaEntry, audio::label_for_comment, util::*};
 
 /// Read an EBML variable-size integer starting at `pos`, returning the raw
 /// big-endian value including any marker bits (element-ID semantics; see

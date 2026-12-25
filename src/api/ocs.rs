@@ -4,10 +4,11 @@ use actix_web::{HttpRequest, HttpResponse, ResponseError, web};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::auth::extractor::authenticate_dav;
-use crate::auth::users::UserRow;
-use crate::config::AppConfig;
-use crate::error::AppError;
+use crate::{
+    auth::{extractor::authenticate_dav, users::UserRow},
+    config::AppConfig,
+    error::AppError,
+};
 
 /// The wire format the client asked for, negotiated exactly the way real
 /// Nextcloud does (`OC\AppFramework\Http\Request::getFormat`):

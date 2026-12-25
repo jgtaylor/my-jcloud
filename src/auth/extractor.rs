@@ -3,12 +3,9 @@
 //! reverse proxy and resolves (or auto-provisions) the user.
 use futures_util::future::BoxFuture;
 
-use actix_web::FromRequest;
-use actix_web::{HttpRequest, web};
+use actix_web::{FromRequest, HttpRequest, web};
 
-use crate::auth::users;
-use crate::config::AppConfig;
-use crate::error::AppError;
+use crate::{auth::users, config::AppConfig, error::AppError};
 
 /// Extractor for browser/admin-UI identity (Caddy + Authelia header auth).
 ///

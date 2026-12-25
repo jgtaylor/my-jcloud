@@ -1,8 +1,7 @@
 //! Lossless/compressed-audio comments: FLAC (STREAMINFO, VORBIS_COMMENT,
 //! PICTURE), Ogg (Vorbis + OpusTags), RIFF/WAVE (INFO + BEXT chunks).
 
-use crate::MetaEntry;
-use crate::util::*;
+use crate::{MetaEntry, util::*};
 
 /// Parse a VORBIS_COMMENT payload: vendor + user comments.
 fn vorbis_comment(payload: &[u8]) -> (String, Vec<(String, String)>) {

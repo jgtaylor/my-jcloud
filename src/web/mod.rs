@@ -6,13 +6,17 @@ pub mod login;
 pub mod settings;
 pub mod share;
 pub mod trashbin;
+pub(crate) mod zip;
 
-use actix_web::HttpRequest;
-use actix_web::{HttpResponse, ResponseError};
+use std::path::PathBuf;
+
+use actix_web::{HttpRequest, HttpResponse, ResponseError};
 use askama::Template;
 
-use crate::auth::users::UserRow;
-use crate::error::AppError;
+use crate::{
+    auth::extractor::authenticate_ui, auth::users::UserRow, config::AppConfig, error::AppError,
+    webdav::storage,
+};
 
 /// Render an askama template into an HTML response.
 pub fn render<T: Template>(tpl: T) -> HttpResponse {
@@ -136,7 +140,53 @@ pub fn ui_auth_error(err: AppError, req: &HttpRequest) -> HttpResponse {
     }
 }
 
-/// Shared context fields for authenticated pages.
+/// Authenticated web context shared by every web handler.
+///
+/// Resolves the identity via the UI gate (Authelia headers, Basic app
+/// passwords, or the local-login session cookie); `None` from the gate is
+/// surfaced as `Unauthorized` so the caller redirects to `/login`.
+pub(crate) async fn web_context(
+    req: &HttpRequest,
+    pool: &sqlx::SqlitePool,
+    config: &AppConfig,
+) -> Result<(UserRow, PathBuf), AppError> {
+    match authenticate_ui(req.headers(), pool, config).await? {
+        Some(user) => {
+            let root = storage::user_root(config, &user.username);
+            if !root.exists() {
+                std::fs::create_dir_all(&root)?;
+            }
+            Ok((user, root))
+        }
+        None => Err(AppError::Unauthorized("login required".to_string())),
+    }
+}
+
+/// Mutations answer with JSON when the client asks for it (`Accept:
+/// application/json`); the tree UI uses this for its fetch calls, while the
+/// classic form posts (and the test suite) keep the HTML rendering.
+pub(crate) fn wants_json(req: &HttpRequest) -> bool {
+    req.headers()
+        .get("Accept")
+        .and_then(|v| v.to_str().ok())
+        .map(|accept| accept.contains("application/json"))
+        .unwrap_or(false)
+}
+
+/// Auth failure for JSON-capable endpoints: the plain 401 that `AppError`
+/// already renders as JSON, instead of the 302-to-login the HTML pages use.
+pub(crate) fn auth_error(err: AppError, req: &HttpRequest) -> HttpResponse {
+    if wants_json(req) {
+        err.error_response()
+    } else {
+        ui_auth_error(err, req)
+    }
+}
+
+/// Shared context fields for authenticated pages: the identity + nav +
+/// quota-widget state that `base.html` renders on every page. Page
+/// templates carry one of these as their `page` field; `base.html` reads
+/// everything it needs from `page.*`.
 pub struct PageContext {
     /// Login name, shown in the nav bar.
     pub user_name: String,
@@ -144,16 +194,35 @@ pub struct PageContext {
     pub user_display: String,
     /// Whether to render the admin console link.
     pub is_admin: bool,
+    /// Which sidebar entry is the current page (`files`, `trash`,
+    /// `settings`, `admin`); drives the `aria-current` highlight.
+    pub active_nav: String,
+    /// Human-readable usage (`1.2 GB`).
+    pub used_display: String,
+    /// Human-readable quota (`10.0 GB`, or `unlimited`).
+    pub quota_display: String,
+    /// Quota used percentage (0–100); `-1` when the quota is unlimited.
+    pub quota_percent: i64,
+    /// Usage exceeds a finite quota — the sidebar bar renders red.
+    pub over_quota: bool,
+    /// Human-readable space remaining; empty when unlimited.
+    pub quota_available_display: String,
 }
 
 impl PageContext {
-    /// Build the per-request template context from an authenticated
-    /// `UserRow`: display name, quota state and the admin flag.
-    pub fn from_user(user: &UserRow) -> Self {
+    /// Build the per-request page context from an authenticated `UserRow`:
+    /// identity, the active nav entry, and the quota widget state.
+    pub fn from_user(user: &UserRow, active_nav: &str) -> Self {
         Self {
             user_name: user.username.clone(),
             user_display: user.display_name.clone(),
             is_admin: user.role == "admin",
+            active_nav: active_nav.to_string(),
+            used_display: size_display(user.used_bytes),
+            quota_display: size_display(user.quota_bytes),
+            quota_percent: quota_percent(user.used_bytes, user.quota_bytes),
+            over_quota: quota_over(user.used_bytes, user.quota_bytes),
+            quota_available_display: quota_available_display(user.used_bytes, user.quota_bytes),
         }
     }
 }

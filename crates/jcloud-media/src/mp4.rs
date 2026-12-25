@@ -5,8 +5,7 @@
 //! `moov` → `udta` → `meta` → `ilst` → item → `data`, and
 //! `trak` → `mdia` → `hdlr` / `minf` → `stbl` → `stsd`.
 
-use crate::MetaEntry;
-use crate::util::*;
+use crate::{MetaEntry, util::*};
 
 /// Iterate the child boxes of `buf`, invoking `f` with each box's type and
 /// body (the bytes after its header). Handles `size == 1` (64-bit

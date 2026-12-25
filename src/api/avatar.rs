@@ -68,7 +68,7 @@ pub fn initials_for(display_name: &str) -> String {
 /// 5×7 bitmap glyph, seven rows of five `0`/`1` characters. Unknown
 /// characters get a hollow box.
 fn glyph(c: char) -> [&'static str; 7] {
-    const BOX: [&'static str; 7] = [
+    const BOX: [&str; 7] = [
         "11111", "10001", "10001", "10001", "10001", "10001", "11111",
     ];
     match c {
