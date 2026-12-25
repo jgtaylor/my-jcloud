@@ -2,7 +2,8 @@
 
 > **Status:** REFERENCE · edit in place, keep in sync with code.
 > **Authoritative for:** the SQLite schema — tables, indexes, migration order.
-> **Last verified:** 2026-12-25 · commit `23b6241` (main, 0.1.0-8: `mtime` column documented).
+> **Last verified:** 2026-12-25 · commit `103b42f` (main, 0.1.0-9:
+> `public_shares.seq` + migration 0007 documented).
 
 ## 1. Connection & Engine Configuration
 `my-jcloud` uses **SQLite** via **`sqlx` `0.9.1`** with embedded migrations (`sqlx::migrate!("./migrations")`).
@@ -175,6 +176,26 @@ CREATE INDEX idx_public_shares_user_id ON public_shares(user_id);
 -- Migration 0004: share counts are looked up by file_id.
 CREATE INDEX idx_public_shares_file_id ON public_shares(file_id);
 ```
+
+Migration `0007_public_shares_seq.sql` adds the client-facing share id:
+
+```sql
+ALTER TABLE public_shares ADD COLUMN seq INTEGER;
+-- Backfill in creation order (rows keep their relative order):
+UPDATE public_shares SET seq = (
+    SELECT COUNT(*) FROM public_shares p2 WHERE p2.id <= public_shares.id
+);
+CREATE UNIQUE INDEX idx_public_shares_seq ON public_shares(seq);
+```
+
+`seq` is the numeric id the OCS shares API (`files_sharing/api/v1/shares`)
+keys shares by (CS9, `103b42f`). All client-facing insert paths assign it
+(`COALESCE(MAX(seq),0)+1`); the rsync share snapshot/restore cycle carries
+it through index rebuilds (`ShareSnapshot.seq`), which also survives the
+`files_metadata` FK cascade. SQLite treats NULLs as distinct in unique
+indexes, so pre-0007 rows could sit at NULL without violating it — but the
+numeric-id API cannot address them, and every insert path now assigns a
+value.
 
 ### `trashbin`
 Soft-deleted files and directories (migration `0002_trashbin.sql`). A DELETE on

@@ -2,7 +2,9 @@
 
 > **Status:** REFERENCE · edit in place, keep in sync with code.
 > **Authoritative for:** every HTTP endpoint and its JSON/XML contract.
-> **Last verified:** 2026-12-25 · commit `4790d5c` (main).
+> **Last verified:** 2026-12-25 · commit `103b42f` (main, 0.1.0-9: iOS-parity
+> batch — media-search `nc:` fields, files_sharing capabilities,
+> directEditing + shares OCS APIs).
 
 This document is the authoritative inventory of every HTTP surface `my-jcloud`
 exposes, with request/response details for the endpoints that carry structured
@@ -297,10 +299,15 @@ A download (root file, child file, or folder zip) increments the share's
   `files_metadata` index by `src/webdav/reports.rs` (CS1): `d:like` on
   displayname, `d:eq` on `oc:fileid`, scope `d:href` + `d:depth`,
   `d:limit`/`d:nresults` (cap 500); media search (`d:like` on
-  `d:getcontenttype` such as `image/%`/`video/%`, OR-ed, with
-  `d:lt`/`d:gt` date bounds mapped to `updated_at`) — `oc:search-files` takes
+  `d:getcontenttype` such as `image/%`/`video/%`, OR-ed, with date bounds
+  — `d:lt`/`d:lte`/`d:gt`/`d:gte` — compared inclusively against the
+  `files_metadata.mtime` epoch) — `oc:search-files` takes
   `oc:pattern`/`oc:limit`/`oc:offset`. Responses are 207 `d:multistatus`
-  rendered from index rows. Malformed/empty bodies answer 400.
+  rendered from index rows; every hit carries `nc:has-preview`,
+  `nc:upload_time` (epoch) and `nc:metadata-files-live-photo` (same-stem
+  `.mov` sidecar of an image hit — HEIC live photos; the iOS client hides
+  the MOV and surfaces the video) (CS1 follow-up, `103b42f`).
+  Malformed/empty bodies answer 400.
 - **PROPPATCH** (`src/webdav/proppatch.rs`, CS2) toggles `oc:favorite`
   (`<d:set>`/`<d:remove>`) on indexed files; other properties answer
   403 in their own propstat, unknown paths 404. `propstat` emits
@@ -333,7 +340,27 @@ A download (root file, child file, or folder zip) increments the share's
 - `/ocs/v1.php|v2.php/cloud/capabilities` — OCS envelope, `OCS-APIRequest`
   enforcement (412), capabilities ETag/304. `data` carries a `version`
   object (`string`/`major`/`minor`/`micro`) alongside `capabilities` —
-  NextcloudKit's decoder requires both.
+  NextcloudKit's decoder requires both. `capabilities` carries a
+  `files_sharing` block (`api_enabled`, public-link config) in both the
+  XML and JSON payloads so clients unlock the share sheet (CS7,
+  `103b42f`).
+- `/ocs/v2.php/apps/files/api/v1/directEditing` (`GET`) +
+  `.../directEditing/open` + `.../directEditing/create` (`POST`, `path`
+  query param) — the iOS "Text" settings row surface (CS8/D31,
+  `103b42f`): GET returns the editor/creator capabilities (editor
+  `text`, creator `markdown`, mimetypes shared with the web UI); POST
+  open returns the `/files/edit?file=` editor URL for an existing path;
+  POST create makes an empty file (idempotent) and indexes it. Unknown
+  editor/creator ids answer 404.
+- `/ocs/v2.php/apps/files_sharing/api/v1/shares` (`GET`/`POST`),
+  `/shares/{id}` (`PUT`/`DELETE`), `/sharees` (`GET`) — public-link share
+  management for the iOS share sheet (CS9, `103b42f`), over
+  `public_shares` keyed by the numeric `seq` id (migration 0007). POST
+  form fields are camelCase (`path`, `shareType`, `password`,
+  `expireDate`); PUT sets or removes attributes (an empty `password` or
+  `expireDate` clears that column; absent fields are left untouched);
+  DELETE revokes the share (second DELETE → 404). User/group share types
+  answer an OCS error (not supported server-side).
 - `/ocs/v2.php/apps/notifications/api/v2/push` (`POST`/`PUT`) and
   `/ocs/v2.php/apps/activity/api/v2/activity/{tail}` (`GET`) — stubs
   answering protocol-valid empty OCS data (no push/activity backend).

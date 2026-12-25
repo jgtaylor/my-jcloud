@@ -6,6 +6,8 @@
 Date: 2026-12-13 · Tree: `94da672` (phases 1–6 complete) · Status: audit only, no code changes yet.
 Added 2026-12-24: D27–D29 + V5, cross-referenced from
 `docs/planning/CLIENT_API_GAPS.md` (CS1–CS6).
+Added 2026-12-25: D30–D31 + M8 flip, cross-referenced from
+`docs/planning/CLIENT_API_GAPS.md` (CS7–CS9; iOS-parity batch `103b42f`).
 
 This document triages the gap between **my-jcloud as implemented** and the
 **real Nextcloud wire protocol** as exercised by the official clients. It
@@ -162,6 +164,11 @@ degrades a core feature; the rest fix documented-but-unwired behavior.
   landing page. The UI/templates promise password-protected links.
 - Fix: write both columns on create; enforce password + expiry in
   `download()` (403/410 semantics), not just the landing page.
+- **DONE** (`6b8b64c`): `create_share` writes both columns; `download()`
+  enforces password (gate + unlock cookie) and expiry (410) — verified in
+  the current `src/web/share.rs` (`needs_password`, `share_expired`).
+  Flipped 2026-12-25 during the iOS-parity docs pass; the client-facing
+  OCS shares API half is CS9 in `CLIENT_API_GAPS.md` (`103b42f`).
 
 ### M9. Login Flow v2 poll: `404` + empty body while pending
 - We return `200` + a pending JSON payload; real NC returns **404 empty**
@@ -322,6 +329,15 @@ the desktop client never probes.
   unified-search providers); unknown apps answer a proper OCS 404
   envelope. Builds on the done OCS envelope work (M4, D6). **Blocked
   by:** — (was: D27/CS1, CS5 — both done).
+- **D30. `files_sharing` capabilities block** (CS7, added 2026-12-25) —
+  **DONE** (`103b42f`): the block (api_enabled + public-link config) is
+  emitted in both XML and JSON capabilities payloads; the iOS share sheet
+  gates on it. **Source:** `CLIENT_API_GAPS.md` CS7. **Blocked by:** —.
+- **D31. `directEditing` apps API** (CS8, added 2026-12-25) —
+  **DONE** (`103b42f`): GET capabilities + POST open/create under
+  `/ocs/v2.php/apps/files/api/v1/directEditing` for the iOS "Text"
+  settings row; mimetypes shared with the web UI. Extends D29's app
+  modules. **Source:** `CLIENT_API_GAPS.md` CS8. **Blocked by:** —.
 
 ---
 

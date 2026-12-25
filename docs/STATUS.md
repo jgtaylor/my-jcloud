@@ -3,10 +3,9 @@
 > **Status:** STATUS — current snapshot only. Rewrite wholesale; the full
 > work log lives in `docs/history/PROJECT_STATUS.md` (append-only).
 > **Authoritative for:** where the project stands right now.
-> **Last verified:** 2026-12-24 · committed on `main` (`d1dd158`) · clean
-> tree · 11 commits ahead of `origin/main` (`76476a0`; `ee92e4e`, `04c5acb`,
-> `7f6c908`, `79fba34`, `409fb81`, `b94cdf4`, `e5d2828`, `149f890`,
-> `d1dd158`, `24d72a7` + this docs sync unpushed)
+> **Last verified:** 2026-12-25 · committed on `main` (`103b42f`) · clean
+> tree · 4 commits ahead of `origin/main` (`3d16889`; `23b6241`, `80478dd`,
+> `103b42f` + this docs sync unpushed)
 
 ## Commit-hash convention (new, 2026-12-23)
 
@@ -48,8 +47,8 @@ user sign-off; see "Bottom line".**
 | MVP protocol parity (M1–M11) | 100% | Source-verified; live client verification complete: V1 done (2026-12-23 sign-off); **V2 signed off (2026-12-24)** — iOS completed Login Flow v2 end to end on production `0.1.0-3` (`88ff6ea`, `ee92e4e`, `b94cdf4`, `e5d2828`, `d1dd158`) |
 | Web UI | ~97% | Tree view, detail pane, context menu, DnD upload, editor, trashbin, share panels; live-verified at 100k-file scale; in-UI move missing |
 | rsync-over-SSH | ~97% | Working + indexed on disconnect; D24 remainder pending |
-| Deployment (Caddy/Authelia/Podman) | ~100% | Templates + Containerfile + compose + dev-pod stack (`ca46b12`) + Debian package (`c4f8271`, feature D26 — produced on every build); production runs **`0.1.0-3`** (installed 2026-12-24) behind an **Apache2 reverse proxy** (Caddy + Authelia configured in-repo, not yet deployed); no known gaps |
-| Protocol hardening (D1–D15) | ~60% | D1–D3, D5–D8, D11, D15 done; 6 low-impact items remain |
+| Deployment (Caddy/Authelia/Podman) | ~100% | Templates + Containerfile + compose + dev-pod stack (`ca46b12`) + Debian package (`c4f8271`, feature D26 — produced on every build); production runs **`0.1.0-9`** (installed 2026-12-25) behind an **Apache2 reverse proxy** (Caddy + Authelia configured in-repo, not yet deployed); no known gaps |
+| Protocol hardening (D1–D15) | ~60% | D1–D3, D5–D8, D11, D15 done; M8 done (`6b8b64c`, flipped 2026-12-25); 6 low-impact items remain |
 | Product features (D16–D26) | ~8% | Trashbin + upload staging landed; D26 Debian package deliverable done (`c4f8271`); rest optional |
 | Verification plan | 2/3 | V1 done — full desktop-client sync on production (2026-12-23, user sign-off); V2 done — mobile Login Flow v2 end to end on production (2026-12-24, user sign-off); V4 pending — re-verify after the Caddy + Authelia cutover |
 
@@ -75,10 +74,9 @@ Detail and rationale: `docs/history/PROJECT_STATUS.md` §§3–4.
   approval page), `d1dd158` (OCS Accept-header negotiation, NextcloudKit
   profile fields, `/cloud/users/{user_id}`). Evidence:
   `docs/history/IRL_TESTS.md` §"V2 verification".
-- [ ] **Push:** `git push origin main` (11 commits ahead: `ee92e4e`,
-  `04c5acb`, `7f6c908`, `79fba34`, `409fb81`, `b94cdf4`, `e5d2828`,
-  `149f890`, `d1dd158`, `24d72a7`, + the MVP docs sync; `origin/main` is
-  at `76476a0`; user decision).
+- [ ] **Push:** `git push origin main` (4 commits ahead: `23b6241`,
+  `80478dd`, `103b42f`, + the iOS-parity docs sync; `origin/main` is
+  at `3d16889`; user decision).
 - [x] **Security review fixes** — 7 critical/high from the frozen SEC-ARCH
   review (`docs/reviews/Muse-Glimmer-SEC-ARCH-REVIEW.md`) all fixed and
   regression-tested; committed `c255f5a` (fixes) + `2bc8228` (triage/docs).
@@ -119,16 +117,25 @@ Detail and rationale: `docs/history/PROJECT_STATUS.md` §§3–4.
 
 ## Verified state (latest)
 
-- **Tests:** 108/108 green on `main` (`d1dd158`) — re-run 2026-12-24 after
-  the OCS negotiation fix: my-jcloud 85 (lib unit 29, `auth_flow` 6,
-  `discovery` 3, `ssh_rsync` 4, `web_ui` 29, `webdav` 14 — incl. the new
-  `ocs_accept_header_negotiation_and_user_metadata` iOS request-shape
-  regression) plus 23 in `jcloud-media`. Breakdown:
+- **Tests:** 131/131 green on `main` (`103b42f`) — `cargo test
+  --workspace` re-run 2026-12-25 after the iOS-parity batch (my-jcloud
+  109: lib unit 34, `auth_flow` 6, `discovery` 3, `ssh_rsync` 4,
+  `web_ui` 29, `webdav` 33 — incl. the NextcloudKit media-search body
+  fixture; plus `crates/jcloud-media`). Breakdown:
   `docs/history/PROJECT_STATUS.md` §3.
 - **Clippy:** `--all-targets -D warnings` clean (re-run 2026-12-23 after
   every LDP commit). `cargo fmt --check` clean for the whole tree.
-- **Working tree:** clean at `24d72a7` + this record. 11 commits ahead of
+- **Working tree:** clean at `103b42f` + this record. 4 commits ahead of
   `origin/main` (user decision on push).
+- **Production `0.1.0-9` (2026-12-25):** installed on `cloud1` behind the
+  Apache2 proxy; migrations 0005–0007 applied (`success=1`); server-side
+  curl verification of the iOS-parity surface — `files_sharing`
+  capabilities (XML+JSON), `directEditing` capabilities/open/create
+  (idempotent), shares OCS CRUD incl. camelCase fields + attribute
+  removal, `/sharees`, and SEARCH hits carrying `nc:has-preview`,
+  `nc:upload_time`, `nc:metadata-files-live-photo` (HEIC+MOV live-photo
+  pair confirmed) — all passing; `seq` survives a full re-index
+  (`103b42f`). On-device iOS confirmation rides the V5 gate.
 - **Live stress test (2026-12-19):** 100,686 files / 9,625 dirs / 5.79 GB drop
   in 111.8 s, zero WARN/ERROR; DB = disk = source byte-for-byte; forced
   re-index converged; quota byte-exact; RSS flat at 592 MB.
@@ -156,6 +163,13 @@ defects were found beyond those. What remains is optional polish
 (D9–D15), optional product features (D16–D25, D26 done), UI gaps, and V4
 (re-verify desktop sync after the Caddy + Authelia cutover) — none of it
 blocks official-client sync.
+
+Post-MVP, **`0.1.0-9` shipped 2026-12-25** (`103b42f`): the iOS-client
+parity batch — media-search `nc:` fields + live-photo sidecars,
+`files_sharing` capabilities, the `directEditing` apps API, and the
+public-link shares OCS API (numeric share ids, migration 0007) — deployed
+to production and curl-verified server-side; on-device confirmation rides
+the V5 gate.
 
 Recommended path: push → V4 when the Caddy + Authelia cutover happens →
 D9 → pick P3 features by demand.

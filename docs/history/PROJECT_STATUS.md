@@ -1401,3 +1401,55 @@ logs — trailing-slash poll URLs (`b94cdf4`), missing `text/html` on the
 approval page (`e5d2828`), and this negotiation fix — is reconstructed in
 `docs/history/IRL_TESTS.md` §"V2 verification". 11 commits ahead of
 `origin/main` at sign-off; push is a user decision.
+
+### 2026-12-25 — iOS-client parity batch shipped as 0.1.0-9 (`103b42f`)
+
+Four client-driven gaps closed in one batch, built, deployed to production
+(`cloud1`, behind the Apache2 proxy) and curl-verified server-side; gates:
+**131/131** `cargo test --workspace`, clippy/fmt clean, lintian clean.
+
+1. **Media search `nc:` fields (Phase 1)** — every SEARCH/REPORT hit now
+   renders `nc:has-preview` (image/video/audio gate for the iOS grid),
+   `nc:upload_time` (epoch) and `nc:metadata-files-live-photo` via a
+   batched sidecar lookup: an image hit whose same-stem `.mov` sibling is
+   indexed carries the sidecar name (HEIC live photos; the iOS client
+   surfaces the video and hides the MOV). Date bounds became inclusive
+   `(epoch, operator)` tuples and `d:lte`/`d:gte` were added — the iOS
+   "older media" cursor previously dropped boundary items with exclusive
+   `d:lt` and paged unstably. `xmlns:nc` added to the multistatus root.
+2. **`files_sharing` capabilities** — the block (api_enabled + public-link
+   config) added to both the XML and JSON capability payloads so clients
+   unlock the share sheet (verified live in both formats).
+3. **`directEditing` apps API** (the iOS "Text" settings row) —
+   `src/api/apps/direct_editing.rs`: GET capabilities (editor `text` +
+   creator `markdown`, mimetypes synced with the web UI via the shared
+   `TEXTUAL_MIMES` const), POST open (returns the `/files/edit?file=`
+   editor URL), POST create (idempotent empty-file creation + index).
+   `path` is a query parameter, matching the real client.
+4. **Public-link shares OCS API** — `src/api/apps/sharing.rs`:
+   GET/POST `/ocs/v2.php/apps/files_sharing/api/v1/shares`,
+   PUT/DELETE `/shares/{id}`, GET `/sharees`, over `public_shares`,
+   keyed by stable numeric ids via a new `seq` column (migration 0007,
+   backfilled by creation order + unique index). Form fields follow the
+   clients' camelCase (`shareType`/`shareWith`/`expireDate`) after live
+   testing showed the snake_case shape silently ignored `expireDate`;
+   PUT with an empty `password`/`expireDate` removes that attribute
+   (dynamic SET clause — `COALESCE(?, col)` cannot distinguish "clear"
+   from "unchanged"). User/group shares answer a clear OCS error (not
+   supported server-side).
+
+**Migration 0007 `seq`-loss root cause:** the backfill ran correctly, but
+the startup re-index cascade-deleted `public_shares` (FK
+`ON DELETE CASCADE` on `files_metadata.file_id`) and `restore_shares()`
+re-inserted the shares without `seq` — wiping the backfill and producing
+NULL ids invisible to the numeric-id API (observed live: two 2026-12-23
+shares at `seq = NULL` after the first 0.1.0-9 restart). Fixed in
+`103b42f` by carrying `seq` through `ShareSnapshot` → `restore_shares`;
+verified in production by forcing `POST /admin/reindex` (file_ids churned
+71614→136840, `seq` 1,2 preserved). Production rows backfilled manually
+to 1,2 pending the next natural cycle.
+
+Verification artifacts cleaned up afterwards (temp `verify-tmp` app
+password deleted, `/verify-test.txt` removed via WebDAV DELETE → 204).
+4 commits ahead of `origin/main` (`3d16889`); push is a user decision.
+On-device iOS confirmation of the new surface rides the V5 gate.

@@ -1,6 +1,6 @@
 # Client API gaps: SEARCH/REPORT, avatars, OCS "apps"
 
-> **Status:** PLANNING · backlog; item = one ID (CS1–CS6).
+> **Status:** PLANNING · backlog; item = one ID (CS1–CS9).
 > **Authoritative for:** closing the client-visible 404 gap observed on
 > production, with acceptance criteria.
 
@@ -9,9 +9,13 @@ Date: 2026-12-24 · Tree: `37db201` · Trigger: production log
 NextcloudKit) 404ing on avatar, REPORT search, and dashboard-widget
 endpoints. Desktop client (mirall 35.0.7) is unaffected — its traffic in
 the log is PROPFIND polling plus GET sync, all 200/207.
+Added 2026-12-25: CS1 follow-up + **CS7–CS9** (iOS-parity batch, all
+delivered the same day in `103b42f` / `0.1.0-9`).
 
 Cross-references: `FEATURE_TRIAGE.md` — CS2 ↔ **D18**, CS1/CS3/CS4 ↔
-**D27–D29** (added there 2026-12-24), CS6 ↔ **V5** (verification plan).
+**D27–D29** (added there 2026-12-24), CS6 ↔ **V5** (verification plan),
+CS9 ↔ **M8** (M8 covers the web-UI share half, done `6b8b64c`; CS9 is the
+client-facing OCS API half).
 Each item below carries a one-line `Triage:` notation (item, source,
 blockers). CS5 stays CLIENT_API_GAPS-only — a defect fix, not a feature
 (decided 2026-12-24, no FEATURE_TRIAGE D item).
@@ -123,8 +127,18 @@ The recurring 404 in the log (`REPORT /remote.php/dav/files/jgtaylor` →
   date string and returned an empty 207 — the iOS "search in progress"
   symptom in the `0.1.0-4` log. The parser now collects every
   `d:where` comparison as `(operator, property, literal)`; media
-  searches map to MIME-prefix + `updated_at` filters. Tests added for
-  the byte-exact `searchFileName` body and the `searchMedia` body.
+  searches map to MIME-prefix + `updated_at` filters. Tests added for the
+  byte-exact `searchFileName` body and the `searchMedia` body.
+- **Follow-up (`103b42f`, deployed as `0.1.0-9` 2026-12-25):** the media
+  search now satisfies the iOS Photos surface — every hit renders
+  `nc:has-preview`, `nc:upload_time` (epoch) and
+  `nc:metadata-files-live-photo` (batched same-stem `.mov` sidecar
+  lookup; HEIC live photos carry their MOV, the client hides the MOV and
+  surfaces the video). Date bounds are inclusive `(epoch, operator)`
+  tuples and `d:lte`/`d:gte` were added; the exclusive `d:lt` cursor the
+  iOS "older media" paging sent previously dropped boundary items.
+  `xmlns:nc` added to the multistatus root. Verified in production
+  (incl. a real HEIC+MOV pair) — see CS7–CS9 for the rest of the batch.
 
 ### CS2. Favorites: `oc:filter-files` + the favorite flag — priority 1b (needs CS1)
 
@@ -257,6 +271,61 @@ Today `path_fallback` resolves *any* GET into the user's files tree, so
   dashboard endpoints no longer 404 and the features work. Keep it open
   until the user confirms on device — the gate is the observation, not
   the deploy.
+
+### CS7. `files_sharing` capabilities block — priority 1 (share sheet gate)
+
+> **Triage:** no FEATURE_TRIAGE counterpart — client-driven gap found
+> during the 2026-12-25 iOS parity pass. **Source:** NextcloudKit share
+> sheet gates on `capabilities.files_sharing.api_enabled`.
+> **Blocked by:** —.
+- The iOS share sheet stays locked without a `files_sharing` block in the
+  OCS capabilities payload (both XML and JSON shapes).
+- **DONE** (`103b42f`, deployed as `0.1.0-9` 2026-12-25): the block is
+  emitted in both payloads — `api_enabled: true` plus public-link config
+  (password/expiry advertised as supported, `shareable` public links).
+  Verified live in both formats against production.
+
+### CS8. `directEditing` apps API — the iOS "Text" settings row — priority 2
+
+> **Triage:** extends D29/CS4 (the OCS apps surface). **Source:**
+> Nextcloud-iOS settings row probes
+> `/ocs/v2.php/apps/files/api/v1/directEditing`. **Blocked by:** —.
+- Without the endpoint the Text row 404s and the app falls back to a
+  web-view editor; with it, the client offers the native editor picker.
+- **DONE** (`103b42f`, deployed as `0.1.0-9` 2026-12-25):
+  `src/api/apps/direct_editing.rs` — GET capabilities (editor `text`,
+  creator `markdown`; mimetypes shared with the web UI via the new
+  `TEXTUAL_MIMES` const), POST `open` (returns the `/files/edit?file=`
+  editor URL for an existing path), POST `create` (idempotent
+  empty-file creation + index). `path` is a query parameter, matching
+  the real client's request shape. Verified live (capabilities, open,
+  create idempotency).
+
+### CS9. Public-link shares OCS API — the iOS share sheet backend — priority 1
+
+> **Triage:** M8 (FEATURE_TRIAGE.md) covers the web-UI half (done
+> `6b8b64c`); this item is the client-facing OCS API half. **Source:**
+> NextcloudKit `NKShare`/share-sheet REST calls. **Blocked by:** —.
+- The share sheet posts to `/ocs/v2.php/apps/files_sharing/api/v1/shares`
+  and manages shares by **numeric id** (`PUT/DELETE /shares/{id}`); our
+  `public_shares` rows were UUID-keyed and had no password/expiry write
+  path from clients.
+- **DONE** (`103b42f`, deployed as `0.1.0-9` 2026-12-25):
+  `src/api/apps/sharing.rs` — GET/POST `/shares`, PUT/DELETE
+  `/shares/{id}`, GET `/sharees`, over `public_shares`. Numeric ids via
+  a new `seq` column (migration 0007: creation-order backfill + unique
+  index). Form fields are the clients' camelCase (`shareType`,
+  `shareWith`, `expireDate`) — the snake_case shape silently dropped
+  `expireDate` in live testing. PUT with an empty `password`/`expireDate`
+  removes that attribute (dynamic SET clause; `COALESCE(?, col)` cannot
+  distinguish "clear" from "unchanged"). User/group shares answer a clear
+  OCS error (server-side unsupported). The rsync share snapshot/restore
+  cycle carries `seq` through index rebuilds (`restore_shares` had been
+  re-inserting shares without it, wiping the migration backfill — found
+  via a live NULL-seq share after the first 0.1.0-9 restart; fixed and
+  verified by forcing `POST /admin/reindex`). Verified live end to end
+  (create → password/expiry set → attribute removal → delete → 404 on
+  re-delete; `/sharees`).
 
 ## 4. Explicit non-goals (for now)
 
