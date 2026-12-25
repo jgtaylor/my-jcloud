@@ -3,8 +3,8 @@
 > **Status:** STATUS — current snapshot only. Rewrite wholesale; the full
 > work log lives in `docs/history/PROJECT_STATUS.md` (append-only).
 > **Authoritative for:** where the project stands right now.
-> **Last verified:** 2026-12-25 · committed on `main` (`c198388`) · clean
-> tree · in sync with `origin/main` (`ab646cf`) · pushed 2026-12-25
+> **Last verified:** 2026-12-25 · committed on `main` (`4ab57bc`) · clean
+> tree · unpushed: 2 (`4ab57bc`, this docs sync) — push is a user decision
 
 ## Commit-hash convention (new, 2026-12-23)
 
@@ -115,8 +115,8 @@ Detail and rationale: `docs/history/PROJECT_STATUS.md` §§3–4.
 
 ## Verified state (latest)
 
-- **Tests:** 138/138 green on `main` (`c198388`) — `cargo test
-  --workspace` re-run 2026-12-25 after the web-UI restructure
+- **Tests:** 138/138 green on `main` (`4ab57bc`) — `cargo test
+  --workspace` re-run 2026-12-25 after the ssh_rsync agent-leak fix
   (my-jcloud 113: lib unit 34, `auth_flow` 6, `discovery` 3,
   `ssh_rsync` 4, `web_ui` 29, `webdav` 37 — the 4 iOS-parity tests
   `5004220` added were missing from the previous 33-count; plus
@@ -126,8 +126,8 @@ Detail and rationale: `docs/history/PROJECT_STATUS.md` §§3–4.
 - **Clippy:** `--workspace --all-targets` clean — 0 warnings (re-run
   2026-12-25 after the restructure). `cargo fmt --check` clean for the
   whole tree; `cargo doc -p jcloud-media` zero warnings.
-- **Working tree:** clean at `ab646cf`. In sync with
-  `origin/main` (pushed 2026-12-25).
+- **Working tree:** clean at `4ab57bc` + docs sync. Unpushed: 2 (`4ab57bc`,
+  docs sync); `origin/main` still at `ab646cf` (pushed 2026-12-25).
 - **Production `0.1.0-9` (2026-12-25):** installed on `cloud1` behind the
   Apache2 proxy; migrations 0005–0007 applied (`success=1`); server-side
   curl verification of the iOS-parity surface — `files_sharing`
