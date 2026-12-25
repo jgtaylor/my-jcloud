@@ -288,8 +288,8 @@ HTML interpolation, `files.html` `x-init` JS-context XSS, bootstrap race,
   `src/`/`tests/` was formatted in the same pass; the older STATUS.md note
   about two untouched unformatted files is superseded).
 - [x] Docs updated: README config table, CONFIG_AND_PODMAN.md, STATUS.md.
-- [ ] Push to origin (user decision — local `main` is ahead of
-  `origin/main` at `456da00`; current count in `docs/STATUS.md`).
+- [x] Push to origin — done 2026-12-25 (`f71e4cc..262aa1a`, then the docs
+  sync on top); `origin/main` in sync (`docs/STATUS.md`).
 - [x] #8–#9 from the 2026-12-23 errors audit: fixed `a2118e7`.
 - [x] #10–#14 from the 2026-12-23 errors audit: fixed `35ac3aa` — gates
   fmt/clippy clean, 104/104 workspace tests.

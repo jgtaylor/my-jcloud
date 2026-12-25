@@ -8,6 +8,9 @@ Added 2026-12-24: D27–D29 + V5, cross-referenced from
 `docs/planning/CLIENT_API_GAPS.md` (CS1–CS6).
 Added 2026-12-25: D30–D31 + M8 flip, cross-referenced from
 `docs/planning/CLIENT_API_GAPS.md` (CS7–CS9; iOS-parity batch `5004220`).
+Re-synced 2026-12-26 (docs-vs-code audit at tree `388b3e1`): M1–M7 +
+M10–M11 flipped DONE with delivery hashes; D3/D5/D15/D24/D25 flipped DONE;
+D12/D20 marked partial; all open items re-verified against `388b3e1`.
 
 This document triages the gap between **my-jcloud as implemented** and the
 **real Nextcloud wire protocol** as exercised by the official clients. It
@@ -74,6 +77,8 @@ degrades a core feature; the rest fix documented-but-unwired behavior.
   Any other status → discovery retry/fail. **Sync cannot start.**
 - Fix: return `207` (keep `application/xml; charset=utf-8`, which is
   already correct).
+- **DONE** (`2aa942f`, 2026-12-14): PROPFIND answers `207 Multi-Status`;
+  verified live in the V1 session (2026-12-23, `docs/history/IRL_TESTS.md`).
 
 ### M2. Emit `oc:id` in every PROPFIND propstat
 - We emit `oc:fileid` (numeric cache id, `handlers.rs:230-242`); the
@@ -84,6 +89,9 @@ degrades a core feature; the rest fix documented-but-unwired behavior.
 - Fix: emit `<oc:id>` with a stable non-empty string per entry (reuse
   `files_metadata.file_id`; synthesize for the root). Keep `oc:fileid`
   (harmless; real NC emits it too).
+- **DONE** (`2aa942f`): every entry carries `oc:id` (zero-padded row id)
+  and `<oc:id>root-<user></oc:id>` is synthesized for the share root
+  (`src/webdav/handlers.rs`); `oc:fileid` kept.
 
 ### M3. Fix permission letters
 - `handlers.rs:228`: files `"RDWVN"`, dirs `"RDNVWM"`.
@@ -94,6 +102,8 @@ degrades a core feature; the rest fix documented-but-unwired behavior.
   ("not allowed to add files/subfolders"). Spurious `M` on dirs triggers
   the external-storage confirmation prompt.
 - Fix: `RGDNVW` / `RGDNVCK`; drop `M` unless a real mount exists.
+- **DONE** (`2aa942f`): files `RGDNVW`, dirs `RGDNVCK`
+  (`src/webdav/handlers.rs`); `nc:privileged` stays off.
 
 ### M4. OCS envelope + capabilities (desktop receives *nothing* today)
 - `src/api/ocs.rs:8-24`: every response passes `statuscode 200`; v1 should
@@ -108,6 +118,10 @@ degrades a core feature; the rest fix documented-but-unwired behavior.
 - Content gaps (non-blocking, do with this change): add
   `<dav><chunking>1.0</chunking></dav>` (see M5) and fix the misleading
   `files.undelete=true` while no trashbin exists (M8).
+- **DONE** (`88ff6ea`, 2026-12-14): v1 carries `statuscode` `100`, v2 keeps
+  HTTP-status semantics; `format=json` negotiation works; `<dav><chunking>`
+  is advertised (`src/api/ocs.rs`, `src/api/status.rs`). The
+  `files.undelete` gap resolved with D1 (see M11).
 
 ### M5. Chunked uploads: advertise `dav.chunking` and fix NG staging
 - We advertise no `dav` section → `chunkingNg()` false → client uses V1
@@ -136,6 +150,10 @@ degrades a core feature; the rest fix documented-but-unwired behavior.
   client resumes by PROPFIND on the staging dir (needs M1 anyway).
 - Also handle `OC-Total-Length` for quota (reject > quota with 507 before
   accepting chunks — real NC `ChunkingV2Plugin`).
+- **DONE** (`6b8b64c`, 2026-12-14): NG staging implemented — sibling
+  uploads dir, `MKCOL` with `Destination`, `.file` assembly trigger,
+  `OC-FileID` response header; `OC-Total-Length` quota pre-check (507)
+  landed too (see D3). `dav.chunking` advertised (M4).
 
 ### M6. `/ocs/v1.php/cloud/user` route + payload fixes
 - Desktop calls **v1 only** (`userinfo.cpp:92`, `account.cpp:726`); we
@@ -147,6 +165,9 @@ degrades a core feature; the rest fix documented-but-unwired behavior.
 - Fix: register the v1 route (same handler), unwrap the double `<data>`,
   emit `<displayname>` and `<display-name>` (plus existing `id`, `email`,
   quota keys; `-1` free = unlimited already matches NC).
+- **DONE** (`88ff6ea`, 2026-12-14): the v1 route is registered against the
+  same handler; a single `<data>` carries both `displayname` and
+  `display-name` (`src/api/ocs.rs`).
 
 ### M7. Honor `X-OC-Mtime` (+ echo `X-OC-MTime: accepted`)
 - Client sends `X-OC-Mtime` on every upload (`propagateupload.cpp:812`);
@@ -155,6 +176,8 @@ degrades a core feature; the rest fix documented-but-unwired behavior.
   churn). V1 also warns without the response header
   (`propagateuploadv1.cpp:342-345`).
 - Fix: parse the header on PUT/MOVE, set file mtime, echo acceptance.
+- **DONE** (`2aa942f`, 2026-12-14): `X-OC-Mtime` honored on PUT/MOVE; the
+  server echoes `X-OC-MTime: accepted`.
 
 ### M8. Public link shares: wire up the dead columns
 - `public_shares.password_hash` / `expires_at` exist
@@ -187,11 +210,16 @@ degrades a core feature; the rest fix documented-but-unwired behavior.
   `maintenance`, `needsDbUpgrade`, `version`, `versionstring`, `edition`,
   `productname`, `extendedSupport`). No client found to read it
   (**UNVERIFIED** none do) — trivial parity fix; do it while here.
+- **DONE** (`88ff6ea`): `status.php` emits `extendedSupport` (`false`)
+  (`src/api/status.rs`).
 
 ### M11. Fix misleading `files.undelete=true` advertisement
 - `ocs.rs:46` advertises undelete with no trashbin implemented. Advertise
   `false` now (or implement trashbin — see D1 — and keep `true`).
 - Superseded by D1 (trashbin implemented): `true` is now honest and kept.
+- **DONE** (resolved by D1 `9fbe170`): trashbin implemented, so the
+  `files.undelete` `true` advertisement is honest and kept
+  (`src/api/ocs.rs`).
 
 ---
 
@@ -215,6 +243,9 @@ degrades a core feature; the rest fix documented-but-unwired behavior.
   so functionally minor, but 507 is the documented code; add an
   `InsufficientStorage` error variant when touching this path. (The
   chunked-upload `OC-Total-Length` pre-check is in M5.)
+- **DONE** (`6b8b64c`): `AppError::InsufficientStorage` → 507, returned on
+  both the `OC-Total-Length` pre-check and the mid-write quota check
+  (`src/error.rs`, `src/webdav/handlers.rs`).
 - **D4. Sabre error-code alignment** — PUT-on-dir 403→409, MKCOL-exists
   403→405, MKCOL-parent-missing 404→409, MOVE/COPY dest-parent 409/415
   (we auto-create). Client doesn't branch on these; low impact.
@@ -222,6 +253,8 @@ degrades a core feature; the rest fix documented-but-unwired behavior.
   because desktop picks Login Flow v2 via the `serverVersion >= 16` gate
   (our hardcoded "30" keeps it there). Proxies/scripts/future clients key
   off the challenge; cheap to add on the `Unauthorized` path.
+- **DONE** (`af871a1`): every 401 carries
+  `WWW-Authenticate: Basic realm="Nextcloud"` (`src/error.rs`).
 - **D6. OCS hardening** — **DONE** (dev `c1c6755`). `OCS-APIRequest: true`
   enforced at the OCS choke point (412 otherwise); capabilities ETag/304;
   stray `OCS-ApiRequest` response header removed; `server.version`
@@ -248,7 +281,10 @@ degrades a core feature; the rest fix documented-but-unwired behavior.
   left the app spinning at `/login/v2`. The legacy query-style approval
   route stays registered so in-flight sessions survive the change.
 - **D12. More OCS user fields** — `groups`, `language`, `timezone`,
-  `additional_mail`, quota `quota` percentage key.
+  `additional_mail`, quota `quota` percentage key. — **partial**
+  (re-verified at `388b3e1`): `groups` + the quota percentage keys
+  (`free`/`used`/`total`/`relative`/`quota`) are emitted (`src/api/ocs.rs`,
+  `d1dd158`); `language`, `timezone`, `additional_mail` still missing.
 - **D13. `oc:checksums`, `oc:quota-*` PROPFIND properties** — client
   tolerates absence; transmission checksum verification would use the
   former.
@@ -260,6 +296,10 @@ degrades a core feature; the rest fix documented-but-unwired behavior.
   align AGENTS.md tech stack with reality; create the missing
   `docs/reference/API_SPEC.md` (referenced by AGENTS.md workflow; the audit
   findings above are its seed content).
+- **DONE** (`f10f4d9` + `a93ee6f`): `dav-server`, `actix-files`,
+  `rust-embed` removed from `Cargo.toml` (`quick-xml` re-added deliberately
+  by CS1 `05cbd7f` for REPORT parsing); `docs/reference/API_SPEC.md`
+  created; AGENTS.md tech stack aligned in `97de32a` (docs-audit pass).
 
 ### Product features (server-side, no client dependency)
 - **D16. File versioning** — retention patterns (e.g. 30 daily), 50 %-of-
@@ -273,7 +313,10 @@ degrades a core feature; the rest fix documented-but-unwired behavior.
 - **D19. External storage mounts** (SMB/SFTP/WebDAV) — no mounts table;
   client syncs whatever the server exposes, so purely additive.
 - **D20. Activity feed** — extend the underused `lifecycle_audit_log`
-  (`migrations:100`; only ONBOARD rows are written today).
+  (`migrations:100`; only ONBOARD rows are written today). — **partial**
+  (re-verified at `388b3e1`): the log now receives `ONBOARD`,
+  `SET_PASSWORD`, and `USER_EDIT` rows (`src/auth/users.rs`, `f10f4d9`);
+  no feed surface reads it yet.
 - **D21. File locking (LOCK/UNLOCK + `d:lockdiscovery`)** — advisory only;
   client resolves conflicts itself and never probes locks while
   `files.locking` is unadvertised. (**UNVERIFIED:** desktop still reads
@@ -290,7 +333,15 @@ degrades a core feature; the rest fix documented-but-unwired behavior.
 - **D24. SSH/rsync spec alignment** — argv parsing / `--safe-links` /
   quota pre-check per `docs/reference/SSH_RSYNC_SPEC.md:40-47` (currently
   prefix-match + `sh -c`); `app_passwords.last_used_at` never updated.
-- **D25. `app_passwords.last_used_at`** hygiene (key-rotation UX).
+- **DONE** (`c255f5a` + `d8fdd2c`): shell-style tokenization + `rsync
+  --server` argv gate + denied-flag list + direct-argv spawn (no `sh -c`);
+  forced `--safe-links`; quota pre-check on pushes;
+  `app_passwords.last_used_at` refreshed on Basic-auth verification
+  (throttled). `SSH_RSYNC_SPEC.md` re-synced to match in the same
+  docs-audit pass.
+- **D25. `app_passwords.last_used_at`** hygiene (key-rotation UX). —
+  **DONE** (`d8fdd2c`): throttled `touch_last_used` on every successful
+  Basic-auth verification; surfaced as the Settings "Last Used" column.
 - **D26. Debian package deliverable** — **DONE** (`c4f8271`, 2026-12-23).
   A native Debian package (3.0 source format) is produced as part of every
   build via `dpkg-buildpackage -us -uc -b` (explicit cargo override in
@@ -404,7 +455,9 @@ the desktop client never probes.
    Confirm the avatar, search, and dashboard endpoints no longer 404 and
    the features work (see CS6 in `docs/planning/CLIENT_API_GAPS.md`).
    **Open, gated on deploy + user sign-off on device** — the gate is the
-   observation, not the deploy. **Blocked by:** CS1–CS4.
+   observation, not the deploy. **Blocked by:** — (CS1–CS4 landed:
+   `05cbd7f`, `028fdf2`, `2b9f9e5`, `782cce9`; what remains is the
+   production deploy + the on-device observation).
 
 ## Source references
 

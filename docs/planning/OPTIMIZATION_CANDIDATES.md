@@ -182,8 +182,11 @@ time: check/clippy clean, 103/103 tests. All nine fixed in `008b3af`
 Source: `docs/reviews/MY-JCLOUD-LSP-DOCS-AUDIT-2026-12-23.md` (frozen;
 committed `75a354f`), hand-off LDP1–LDP5. No correctness defects found —
 documentation-coverage work only. Context: `jcloud-media`'s public API is
-100% documented and matches its four-item contract; `cargo doc` is
-warning-clean today (no `missing_docs` lint configured), so these are
+100% documented and matches its five-item contract (`MetaEntry`,
+`media_kind`, `gather`, `cover_art`, `parse_duration_secs`);
+`cargo doc` is
+warning-clean today (`missing_docs` lint enabled + enforced since the
+2026-12-23 audit suite), so these are
 rust-analyzer hover/completion gaps, not build errors.
 
 **Status: LDP1–LDP5 all fixed** (`2981254`, `68c84dd`, `4b70e91`; gates

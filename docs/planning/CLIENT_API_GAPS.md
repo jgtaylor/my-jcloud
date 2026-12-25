@@ -261,12 +261,15 @@ Today `path_fallback` resolves *any* GET into the user's files tree, so
 ### CS6. Docs + production re-verification — ongoing
 
 > **Triage:** V5 (FEATURE_TRIAGE.md verification plan, added 2026-12-24).
-> **Blocked by:** CS1–CS4 (deploy + on-device observation).
+> **Blocked by:** — (CS1–CS4 landed: `05cbd7f`, `028fdf2`, `2b9f9e5`,
+> `782cce9`; what remains is the production deploy + the V5 on-device
+> observation).
 - Update `docs/reference/API_SPEC.md` **in the same commit** as each
   endpoint (repo rule), plus `TESTING_CHECKLISTS.md`; append work-log
   entries to `docs/history/PROJECT_STATUS.md`; refresh `STATUS.md` per
   the repo-docs-sync conventions (hash-cited claims).
-- New verification item **V5** (open, gated on CS1–CS4 landing): re-run
+- New verification item **V5** (open, gated on the production deploy +
+  on-device observation — CS1–CS4 have landed): re-run
   the iOS client against production and confirm the avatar, search, and
   dashboard endpoints no longer 404 and the features work. Keep it open
   until the user confirms on device — the gate is the observation, not

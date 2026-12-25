@@ -9,6 +9,10 @@
 > NextcloudKit sources, all crate versions verified on crates.io 2026-12-24).
 > Claims not confirmed from source are marked UNVERIFIED.
 > **Date:** 2026-12-24 · **Tree:** `37db201` · no code changes yet.
+> **Re-synced 2026-12-26 (tree `388b3e1`):** the CS batch shipped after
+> this doc was frozen — SEARCH/REPORT (`05cbd7f`, `028fdf2`), avatars
+> (`2b9f9e5`), the OCS apps surface (`782cce9`), routing hygiene
+> (`1f4f80e`). The PA items below remain unimplemented.
 
 ---
 
@@ -32,10 +36,11 @@ plugin architectures are available to us in Rust?
   `ssh_keys`, `files_metadata`, `public_shares`, `user_archives`,
   `lifecycle_audit_log`, `trashbin`, `session_revocations`.
 - Editor today: plain `<textarea>`, 2 MiB cap (`EDIT_MAX_BYTES`,
-  `src/web/files.rs`). No rich text, no collaboration, no Office docs.
+  `src/web/files/editor.rs`). No rich text, no collaboration, no Office docs.
 - WebDAV: PROPFIND/GET/PUT/DELETE/MKCOL/MOVE/COPY/OPTIONS/HEAD over
   `/remote.php/dav/files/{user}`; chunked uploads; trashbin. SEARCH/REPORT
-  planned (CS items, `docs/planning/CLIENT_API_GAPS.md`). **No LOCK/UNLOCK**
+  shipped (CS1/CS2 — `src/webdav/reports.rs`, `05cbd7f`, `028fdf2`).
+  **No LOCK/UNLOCK**
   (verified absent from the method table, `src/webdav/handlers.rs`).
 - Deployment: rootless Podman, Debian trixie, single `.deb`.
 
@@ -102,7 +107,7 @@ Full record: `docs/reviews/NC-RESEARCH-2026-12-24-core-architecture.md`.
 | Group | Nextcloud provides | jcloud today | Gap |
 | --- | --- | --- | --- |
 | Files | filecache, shares, versions, trashbin, external storage, comments, systemtags | files + trashbin + public shares | versions, comments, tags, external mounts, user/group shares |
-| Search | DAV SEARCH/REPORT + unified search providers | planned (CS1/CS2) | CS items |
+| Search | DAV SEARCH/REPORT + unified search providers | shipped (CS1/CS2/CS4: `05cbd7f`, `028fdf2`, `782cce9`) | unified providers only |
 | CalDAV | calendars, sync-collection, iTIP scheduling, free-busy | none | full (PA-1) |
 | CardDAV | addressbooks, sync, vCard CRUD | none | full (PA-1) |
 | Editing | Text app (collab), richdocuments (Collabora/OnlyOffice), viewer, file locks | textarea | full (PA-2) |
