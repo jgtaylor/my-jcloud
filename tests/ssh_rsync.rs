@@ -107,8 +107,13 @@ fn rsh_for(test: &TestSsh) -> String {
     // enable connection multiplexing with a ControlPath that omits the
     // port, which would silently reuse a master connection to some other
     // server instead of connecting to the test listener.
+    //
+    // `AddKeysToAgent=no` for the same reason: a developer config with
+    // `AddKeysToAgent yes` caches every throwaway test key in the user's
+    // ssh-agent, and the TempDir cleanup then leaves orphaned keys behind
+    // that get offered to every real host forever.
     format!(
-        "ssh -i {} -p {} -o ControlMaster=no -o ControlPath=none -o IdentitiesOnly=yes -o PreferredAuthentications=publickey -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR",
+        "ssh -i {} -p {} -o ControlMaster=no -o ControlPath=none -o AddKeysToAgent=no -o IdentitiesOnly=yes -o PreferredAuthentications=publickey -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR",
         test.key_path.display(),
         test.addr.port()
     )
@@ -351,7 +356,7 @@ async fn ssh_rsync_rejects_unknown_key_and_shell() {
     generate_client_key(&stranger_key);
 
     let stranger_rsh = format!(
-        "ssh -i {} -p {} -o ControlMaster=no -o ControlPath=none -o IdentitiesOnly=yes -o PreferredAuthentications=publickey -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR",
+        "ssh -i {} -p {} -o ControlMaster=no -o ControlPath=none -o AddKeysToAgent=no -o IdentitiesOnly=yes -o PreferredAuthentications=publickey -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR",
         stranger_key.display(),
         test.addr.port()
     );
@@ -381,6 +386,8 @@ async fn ssh_rsync_rejects_unknown_key_and_shell() {
             "ControlMaster=no".to_string(),
             "-o".to_string(),
             "ControlPath=none".to_string(),
+            "-o".to_string(),
+            "AddKeysToAgent=no".to_string(),
             "-o".to_string(),
             "IdentitiesOnly=yes".to_string(),
             "-o".to_string(),
