@@ -124,6 +124,15 @@ async fn spawn_server_with(data_dir: PathBuf, version: Option<&str>) -> TestServ
             .service(my_jcloud::api::apps::search_providers::providers)
             .service(my_jcloud::api::apps::search_providers::provider_search)
             .service(
+                web::resource("/ocs/v2.php/apps/notifications/api/v2/push")
+                    .route(web::post().to(my_jcloud::api::apps::misc::push_register))
+                    .route(web::put().to(my_jcloud::api::apps::misc::push_register)),
+            )
+            .service(
+                web::resource("/ocs/v2.php/apps/activity/api/v2/activity/{tail:.*}")
+                    .route(web::get().to(my_jcloud::api::apps::misc::activity_list)),
+            )
+            .service(
                 web::resource("/ocs/v2.php/apps/{tail:.*}")
                     .route(web::get().to(my_jcloud::api::apps::unknown_app)),
             )
@@ -172,8 +181,32 @@ async fn spawn_server_with(data_dir: PathBuf, version: Option<&str>) -> TestServ
                     .route(web::route().to(webdav::trashbin::trashbin_root)),
             )
             .service(
+                web::resource("/remote.php/dav/trashbin/{username}/trash")
+                    .route(web::route().to(webdav::trashbin::trashbin_collection)),
+            )
+            .service(
+                web::resource("/remote.php/dav/trashbin/{username}/trash/")
+                    .route(web::route().to(webdav::trashbin::trashbin_collection)),
+            )
+            .service(
                 web::resource("/remote.php/dav/trashbin/{username}/{entry:.*}")
                     .route(web::route().to(webdav::trashbin::trashbin_entry)),
+            )
+            .service(
+                web::resource("/remote.php/dav/photos/{username}")
+                    .route(web::route().to(webdav::handlers::photos_collection)),
+            )
+            .service(
+                web::resource("/remote.php/dav/photos/{username}/{collection}")
+                    .route(web::route().to(webdav::handlers::photos_collection)),
+            )
+            .service(
+                web::resource("/remote.php/dav/photos/{username}/{collection}/")
+                    .route(web::route().to(webdav::handlers::photos_collection)),
+            )
+            .service(
+                web::resource("/remote.php/dav/photos/{username}/{collection}/{tail:.*}")
+                    .route(web::route().to(webdav::handlers::photos_not_found)),
             )
             .service(
                 web::resource("/ocs/v1.php/cloud/capabilities")
@@ -3301,6 +3334,160 @@ async fn core_preview_serves_jpeg_by_file_id() {
     .await;
     assert_eq!(status, 400, "missing fileId -> 400");
 
+    server._handle.abort();
+    std::fs::remove_dir_all(&data_dir).ok();
+}
+
+/// Capabilities JSON must carry `ocs.data.version` alongside
+/// `ocs.data.capabilities` — NextcloudKit's decoder requires both.
+#[actix_web::test]
+async fn capabilities_json_has_version_object() {
+    let data_dir = temp_data_dir("capabilities");
+    let server = spawn_server(data_dir.clone()).await;
+    let (status, body) = http(
+        server.addr,
+        "GET",
+        "/ocs/v1.php/cloud/capabilities?format=json",
+        &[("OCS-APIRequest", "true"), ("Accept", "application/json")],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200);
+    let v: serde_json::Value = serde_json::from_slice(&body).expect("capabilities JSON");
+    let version = &v["ocs"]["data"]["version"];
+    assert!(version["string"].is_string(), "version.string: {v}");
+    assert!(version["major"].is_number(), "version.major: {v}");
+    assert!(version["minor"].is_number(), "version.minor: {v}");
+    assert!(version["micro"].is_number(), "version.micro: {v}");
+    assert!(
+        v["ocs"]["data"]["capabilities"]["core"].is_object(),
+        "v: {v}"
+    );
+    server._handle.abort();
+    std::fs::remove_dir_all(&data_dir).ok();
+}
+
+/// PUT with a float `X-OC-Mtime` (NextcloudKit sends
+/// `\(date.timeIntervalSince1970)`) must be accepted, not 400.
+#[actix_web::test]
+async fn put_accepts_float_oc_mtime() {
+    let data_dir = temp_data_dir("float-mtime");
+    let server = spawn_server(data_dir.clone()).await;
+    let (username, password, _) = seed_user(&server, "floaty").await;
+    let auth = basic(&username, &password);
+    let headers: [(String, String); 2] = [
+        (auth.0.clone(), auth.1.clone()),
+        ("X-OC-Mtime".to_string(), "1766655033.123456".to_string()),
+    ];
+    let (status, _) = http(
+        server.addr,
+        "PUT",
+        &format!("/remote.php/dav/files/{username}/photo.jpg"),
+        &headers,
+        b"jpeg-bytes",
+    )
+    .await;
+    assert_eq!(status, 201, "float X-OC-Mtime accepted");
+    server._handle.abort();
+    std::fs::remove_dir_all(&data_dir).ok();
+}
+
+/// The iOS client lists `trashbin/<user>/trash/`; it must answer 207
+/// and show entries under the `trash/` prefix.
+#[actix_web::test]
+async fn trashbin_trash_collection_lists_entries() {
+    let data_dir = temp_data_dir("trash-collection");
+    let server = spawn_server(data_dir.clone()).await;
+    let (username, password, _) = seed_user(&server, "trasher").await;
+    let auth = basic(&username, &password);
+    let auth_slice: [(String, String); 1] = [(auth.0.clone(), auth.1.clone())];
+    let (status, _) = http(
+        server.addr,
+        "PUT",
+        &format!("/remote.php/dav/files/{username}/doomed.txt"),
+        &auth_slice,
+        b"bye",
+    )
+    .await;
+    assert_eq!(status, 201);
+    let (status, _) = http(
+        server.addr,
+        "DELETE",
+        &format!("/remote.php/dav/files/{username}/doomed.txt"),
+        &auth_slice,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 204);
+
+    let (status, body) = http(
+        server.addr,
+        "PROPFIND",
+        &format!("/remote.php/dav/trashbin/{username}/trash/"),
+        &auth_slice,
+        b"<d:propfind xmlns:d=\"DAV:\"><d:allprop/></d:propfind>",
+    )
+    .await;
+    assert_eq!(status, 207, "trash/ collection answers 207");
+    let xml = String::from_utf8_lossy(&body).into_owned();
+    assert!(
+        xml.contains(&format!("/trashbin/{username}/trash/")),
+        "{xml}"
+    );
+    assert!(xml.contains("doomed.txt"), "{xml}");
+    server._handle.abort();
+    std::fs::remove_dir_all(&data_dir).ok();
+}
+
+/// Photos album collections answer an empty 207 instead of a 404.
+#[actix_web::test]
+async fn photos_albums_collection_is_empty_207() {
+    let data_dir = temp_data_dir("photos-albums");
+    let server = spawn_server(data_dir.clone()).await;
+    let (username, password, _) = seed_user(&server, "shooter").await;
+    let auth = basic(&username, &password);
+    let auth_slice: [(String, String); 1] = [(auth.0.clone(), auth.1.clone())];
+    let (status, body) = http(
+        server.addr,
+        "PROPFIND",
+        &format!("/remote.php/dav/photos/{username}/albums/"),
+        &auth_slice,
+        b"<d:propfind xmlns:d=\"DAV:\"><d:allprop/></d:propfind>",
+    )
+    .await;
+    assert_eq!(status, 207);
+    assert!(String::from_utf8_lossy(&body).contains("<d:collection/>"));
+    server._handle.abort();
+    std::fs::remove_dir_all(&data_dir).ok();
+}
+
+/// Push registration and the activity feed answer protocol-valid
+/// empty OCS data instead of 405/404.
+#[actix_web::test]
+async fn push_and_activity_stubs_answer_ocs() {
+    let data_dir = temp_data_dir("push-activity");
+    let server = spawn_server(data_dir.clone()).await;
+    let (status, body) = http(
+        server.addr,
+        "POST",
+        "/ocs/v2.php/apps/notifications/api/v2/push",
+        &[("OCS-APIRequest", "true"), ("Accept", "application/json")],
+        b"{}",
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert!(String::from_utf8_lossy(&body).contains("\"ocs\""));
+    let (status, body) = http(
+        server.addr,
+        "GET",
+        "/ocs/v2.php/apps/activity/api/v2/activity/all?format=json&limit=200&since=0",
+        &[("OCS-APIRequest", "true")],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200);
+    let v: serde_json::Value = serde_json::from_slice(&body).expect("activity JSON");
+    assert_eq!(v["ocs"]["data"], serde_json::json!([]));
     server._handle.abort();
     std::fs::remove_dir_all(&data_dir).ok();
 }

@@ -1,3 +1,19 @@
+my-jcloud (0.1.0-7) unstable; urgency=medium
+
+  * OCS capabilities: include the `version` object (string/major/minor/
+    micro) alongside `capabilities` — NextcloudKit's decoder requires
+    both and rejected the previous payload.
+  * Accept float `X-OC-Mtime` header values on PUT (NextcloudKit sends
+    `timeIntervalSince1970` as a float; uploads previously failed 400).
+  * Trashbin: serve the `trashbin/<user>/trash/` collection and
+    `trash/<id>` entry forms the iOS client uses.
+  * Photos DAV tree: `photos/<user>/albums/` answers an empty 207
+    instead of 404.
+  * OCS stubs for push-notification registration and the activity feed
+    (protocol-valid empty data instead of 405/404).
+
+ -- Joshua Taylor <sonicbphuct@gmail.com>  Fri, 25 Dec 2026 00:00:00 +0100
+
 my-jcloud (0.1.0-6) unstable; urgency=medium
 
   * Add GET /index.php/core/preview (Nextcloud core preview): resolves

@@ -6,12 +6,15 @@
 //! (default 30 days, lazily purged on trashbin access — there is no
 //! background job). The DAV API:
 //!
-//! - `PROPFIND /remote.php/dav/trashbin/<user>` — list entries.
-//! - `GET    /remote.php/dav/trashbin/<user>/<id>` — download an entry.
-//! - `PUT    /remote.php/dav/trashbin/<user>/<id>` — restore to its original
-//!   path (409 if the path is occupied again).
-//! - `DELETE /remote.php/dav/trashbin/<user>/<id>` — permanent delete
-//!   (frees quota); `DELETE` on the trashbin root empties it.
+//! - `PROPFIND /remote.php/dav/trashbin/<user>` and
+//!   `PROPFIND /remote.php/dav/trashbin/<user>/trash` — list entries
+//!   (the `trash/` collection is the shape the iOS client asks for).
+//! - `GET    /remote.php/dav/trashbin/<user>/trash/<id>` — download an
+//!   entry.
+//! - `PUT    /remote.php/dav/trashbin/<user>/trash/<id>` — restore to its
+//!   original path (409 if the path is occupied again).
+//! - `DELETE /remote.php/dav/trashbin/<user>/trash/<id>` — permanent
+//!   delete (frees quota); `DELETE` on the trashbin root empties it.
 use std::path::PathBuf;
 
 use actix_web::{HttpRequest, HttpResponse, ResponseError, http::header::HeaderMap, web};
@@ -381,6 +384,57 @@ async fn authorize(
     Ok(user)
 }
 
+/// Render a `PROPFIND` multistatus listing `user_id`'s trash entries
+/// under `base` (the collection href, e.g.
+/// `/remote.php/dav/trashbin/<user>/trash`).
+async fn list_trash(
+    pool: &sqlx::SqlitePool,
+    user_id: &str,
+    base: &str,
+) -> Result<HttpResponse, AppError> {
+    let mut xml = String::from(
+        "<?xml version=\"1.0\" encoding=\"utf-8\" ?>\n<d:multistatus xmlns:d=\"DAV:\" xmlns:oc=\"http://owncloud.org/ns\">\n",
+    );
+    xml.push_str(&format!(
+        "<d:response><d:href>{base}/</d:href><d:propstat><d:prop>\
+         <d:resourcetype><d:collection/></d:resourcetype>\
+         <d:getcontenttype>httpd/unix-directory</d:getcontenttype>\
+         </d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>\n"
+    ));
+    for row in fetch_rows(pool, user_id).await? {
+        let name = row
+            .original_path
+            .rsplit('/')
+            .next()
+            .unwrap_or(&row.original_path)
+            .to_string();
+        let resourcetype = if row.is_dir {
+            "<d:resourcetype><d:collection/></d:resourcetype>"
+        } else {
+            "<d:resourcetype/>"
+        };
+        xml.push_str(&format!(
+            "<d:response><d:href>{base}/{}</d:href><d:propstat><d:prop>\
+             {resourcetype}\n         \
+             <d:displayname>{name}</d:displayname>\n         \
+             <d:getcontentlength>{size}</d:getcontentlength>\n         \
+             <d:getlastmodified>{deleted}</d:getlastmodified>\n         \
+             <oc:original-path>{original}</oc:original-path>\n         \
+             </d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>\n",
+            row.id,
+            name = xml_escape(&name),
+            size = row.size_bytes,
+            deleted = xml_escape(&row.deleted_at),
+            original = xml_escape(&row.original_path),
+        ));
+    }
+    xml.push_str("</d:multistatus>");
+    Ok(HttpResponse::Ok()
+        .status(actix_web::http::StatusCode::MULTI_STATUS)
+        .content_type("application/xml; charset=utf-8")
+        .body(xml))
+}
+
 /// `PROPFIND|DELETE /remote.php/dav/trashbin/<user>`
 pub async fn trashbin_root(
     req: HttpRequest,
@@ -394,51 +448,10 @@ pub async fn trashbin_root(
         let trash_root = user_trashbin_root(&config, &username);
         std::fs::create_dir_all(&trash_root)?;
         purge_expired(pool.get_ref(), &user.id).await?;
-
         match req.method().as_str() {
             "PROPFIND" => {
                 let base = format!("/remote.php/dav/trashbin/{username}");
-                let mut xml = String::from(
-                    "<?xml version=\"1.0\" encoding=\"utf-8\" ?>\n<d:multistatus xmlns:d=\"DAV:\" xmlns:oc=\"http://owncloud.org/ns\">\n",
-                );
-                xml.push_str(&format!(
-                    "<d:response><d:href>{base}/</d:href><d:propstat><d:prop>\
-                     <d:resourcetype><d:collection/></d:resourcetype>\
-                     <d:getcontenttype>httpd/unix-directory</d:getcontenttype>\
-                     </d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>\n"
-                ));
-                for row in fetch_rows(pool.get_ref(), &user.id).await? {
-                    let name = row
-                        .original_path
-                        .rsplit('/')
-                        .next()
-                        .unwrap_or(&row.original_path)
-                        .to_string();
-                    let resourcetype = if row.is_dir {
-                        "<d:resourcetype><d:collection/></d:resourcetype>"
-                    } else {
-                        "<d:resourcetype/>"
-                    };
-                    xml.push_str(&format!(
-                        "<d:response><d:href>{base}/{}</d:href><d:propstat><d:prop>\
-                         {resourcetype}\
-                         <d:displayname>{name}</d:displayname>\
-                         <d:getcontentlength>{size}</d:getcontentlength>\
-                         <d:getlastmodified>{deleted}</d:getlastmodified>\
-                         <oc:original-path>{original}</oc:original-path>\
-                         </d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>\n",
-                        row.id,
-                        name = xml_escape(&name),
-                        size = row.size_bytes,
-                        deleted = xml_escape(&row.deleted_at),
-                        original = xml_escape(&row.original_path),
-                    ));
-                }
-                xml.push_str("</d:multistatus>");
-                Ok(HttpResponse::Ok()
-                    .status(actix_web::http::StatusCode::MULTI_STATUS)
-                    .content_type("application/xml; charset=utf-8")
-                    .body(xml))
+                list_trash(pool.get_ref(), &user.id, &base).await
             }
             "DELETE" => {
                 empty_trash(pool.get_ref(), &user.id).await?;
@@ -459,7 +472,47 @@ pub async fn trashbin_root(
     }
 }
 
-/// `GET|PUT|DELETE /remote.php/dav/trashbin/<user>/<entry_id>`
+/// `PROPFIND|DELETE /remote.php/dav/trashbin/<user>/trash` — the
+/// `trash/` collection the iOS client lists (entries live under
+/// `trash/<id>` there).
+pub async fn trashbin_collection(
+    req: HttpRequest,
+    pool: web::Data<sqlx::SqlitePool>,
+    config: web::Data<AppConfig>,
+    username: web::Path<String>,
+) -> HttpResponse {
+    let username = username.into_inner();
+    let result: Result<HttpResponse, AppError> = async {
+        let user = authorize(&req, pool.get_ref(), &config, &username).await?;
+        let trash_root = user_trashbin_root(&config, &username);
+        std::fs::create_dir_all(&trash_root)?;
+        purge_expired(pool.get_ref(), &user.id).await?;
+        match req.method().as_str() {
+            "PROPFIND" => {
+                let base = format!("/remote.php/dav/trashbin/{username}/trash");
+                list_trash(pool.get_ref(), &user.id, &base).await
+            }
+            "DELETE" => {
+                empty_trash(pool.get_ref(), &user.id).await?;
+                Ok(HttpResponse::NoContent().finish())
+            }
+            "OPTIONS" => Ok(HttpResponse::Ok()
+                .insert_header(("Allow", "PROPFIND, GET, PUT, DELETE, OPTIONS"))
+                .finish()),
+            other => Err(AppError::NotFound(format!(
+                "method {other} not supported on the trashbin"
+            ))),
+        }
+    }
+    .await;
+    match result {
+        Ok(response) => response,
+        Err(err) => err.error_response(),
+    }
+}
+
+/// `GET|PUT|DELETE /remote.php/dav/trashbin/<user>/<id>` and
+/// `/remote.php/dav/trashbin/<user>/trash/<id>`
 pub async fn trashbin_entry(
     req: HttpRequest,
     pool: web::Data<sqlx::SqlitePool>,
@@ -467,6 +520,8 @@ pub async fn trashbin_entry(
     path: web::Path<(String, String)>,
 ) -> HttpResponse {
     let (username, entry_str) = path.into_inner();
+    // Accept the `trash/<id>` form the iOS client uses.
+    let entry_str = entry_str.strip_prefix("trash/").unwrap_or(&entry_str);
     let entry: i64 = match entry_str.parse() {
         Ok(id) => id,
         Err(_) => return AppError::NotFound("trashbin entry not found".into()).error_response(),

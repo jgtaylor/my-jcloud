@@ -5,6 +5,7 @@
 //! binary simply answers the same URL conventions as Nextcloud for the
 //! apps it ships, and a proper OCS 404 envelope for the rest.
 pub mod dashboard;
+pub mod misc;
 pub mod search_providers;
 
 use actix_web::{HttpRequest, HttpResponse};

@@ -189,6 +189,70 @@ pub async fn uploads_id(
 }
 
 /// `/remote.php/dav/uploads/{username}/{upload_id}/{path:.*}`
+/// `PROPFIND` on a Photos DAV collection
+/// (`/remote.php/dav/photos/<user>[/albums|sharedalbums|places]`).
+///
+/// No album storage exists yet: answer an empty multistatus listing
+/// only the collection itself, so the iOS app renders "no albums"
+/// instead of failing on a 404. Album support is planned (see
+/// `docs/planning/FEATURE_TRIAGE.md`).
+pub async fn photos_collection(
+    req: HttpRequest,
+    pool: web::Data<sqlx::SqlitePool>,
+    config: web::Data<AppConfig>,
+) -> HttpResponse {
+    let result: Result<HttpResponse, AppError> = async {
+        // /remote.php/dav/photos/<user>[/<collection>]
+        let username = req
+            .path()
+            .strip_prefix("/remote.php/dav/photos/")
+            .and_then(|rest| rest.split('/').next())
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| AppError::NotFound("no such photos collection".to_string()))?;
+        let user = authenticate_dav(req.headers(), pool.get_ref(), &config).await?;
+        if user.username != username {
+            return Err(AppError::Forbidden(format!(
+                "path belongs to '{username}' but authenticated as '{}'",
+                user.username
+            )));
+        }
+        if req.method().as_str() != "PROPFIND" {
+            return Err(AppError::MethodNotAllowed(format!(
+                "{} not supported on the photos tree",
+                req.method()
+            )));
+        }
+        let base = req
+            .path()
+            .trim_end_matches('/')
+            .to_string();
+        let xml = format!(
+            "<?xml version=\"1.0\" encoding=\"utf-8\" ?>\n\
+             <d:multistatus xmlns:d=\"DAV:\" xmlns:oc=\"http://owncloud.org/ns\" xmlns:nc=\"http://nextcloud.org/ns\">\n\
+             <d:response><d:href>{base}/</d:href><d:propstat><d:prop>\
+             <d:resourcetype><d:collection/></d:resourcetype>\
+             </d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>\n\
+             </d:multistatus>",
+            base = xml_escape(&base),
+        );
+        Ok(HttpResponse::Ok()
+            .status(actix_web::http::StatusCode::MULTI_STATUS)
+            .content_type("application/xml; charset=utf-8")
+            .body(xml))
+    }
+    .await;
+    match result {
+        Ok(response) => response,
+        Err(err) => err.error_response(),
+    }
+}
+
+/// Any deeper path under the Photos tree (`.../albums/<name>/...`):
+/// no albums exist yet, so 404 — the app falls back to media search.
+pub async fn photos_not_found() -> HttpResponse {
+    AppError::NotFound("no such album".to_string()).error_response()
+}
+
 pub async fn uploads_path(
     req: HttpRequest,
     payload: actix_web::web::Payload,
@@ -555,10 +619,13 @@ fn parse_oc_mtime(headers: &HeaderMap) -> Result<Option<SystemTime>, AppError> {
     let Some(raw) = headers.get("X-OC-Mtime").and_then(|v| v.to_str().ok()) else {
         return Ok(None);
     };
-    let secs: i64 = raw
+    // Clients send epoch seconds as a float (`\(date.timeIntervalSince1970)`
+    // in NextcloudKit), so parse f64 and truncate to whole seconds.
+    let secs: f64 = raw
         .trim()
         .parse()
         .map_err(|_| AppError::BadRequest(format!("invalid X-OC-Mtime value: {raw}")))?;
+    let secs = secs.trunc() as i64;
     let st = if secs >= 0 {
         SystemTime::UNIX_EPOCH.checked_add(std::time::Duration::from_secs(secs as u64))
     } else {

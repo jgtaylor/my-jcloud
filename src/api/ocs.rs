@@ -180,17 +180,33 @@ fn ocs_reply(req: &HttpRequest, content_type: &str, body: String, with_etag: boo
 /// honest trashbin state. Responses are ETagged; a cached `If-None-Match`
 /// that still matches answers 304.
 ///
-/// The payload depends only on immutable configuration, so it is rendered
-/// once and memoized (the desktop client re-fetches capabilities on every
-/// sync start and poll cycle).
-fn capabilities_payload(config: &AppConfig) -> &'static (String, Value) {
-    static PAYLOAD: std::sync::OnceLock<(String, Value)> = std::sync::OnceLock::new();
-    PAYLOAD.get_or_init(|| {
-        let unlimited = config.auth.default_quota_gb == 0;
-        let url = config.server.external_url.clone();
-        let version = config.server.version.clone();
-        let data_xml = format!(
-            "<capabilities>\n \
+/// Rendered per request (cheap string formatting); the ETag/304 path in
+/// `ocs_response` is what keeps re-fetches cheap.
+fn capabilities_payload(config: &AppConfig) -> (String, Value) {
+    let unlimited = config.auth.default_quota_gb == 0;
+    let url = config.server.external_url.clone();
+    let version = config.server.version.clone();
+    // The OCS `data` object must carry a `version` sibling of
+    // `capabilities` (string/major/minor/micro) — NextcloudKit's
+    // capabilities decoder requires both, and fails with "the data
+    // couldn't be read because it is missing" when `version` is absent.
+    let mut parts = version.split('.');
+    let num = |parts: &mut std::str::Split<'_, char>| {
+        parts
+            .next()
+            .and_then(|s| s.parse::<u32>().ok())
+            .unwrap_or(0)
+    };
+    let major = num(&mut parts);
+    let minor = num(&mut parts);
+    let micro = num(&mut parts);
+    let version_string = format!("{major}.{minor}.{micro}");
+    let data_xml = format!(
+        "<version>{version}</version>\n \
+             <versionstring>{version_string}</versionstring>\n \
+             <edition></edition>\n \
+             <vendor>my-jcloud</vendor>\n \
+             <capabilities>\n \
              <core>\n  \
               <pollinterval>60</pollinterval>\n  \
               <webdav-root>remote.php/dav</webdav-root>\n  \
@@ -208,32 +224,40 @@ fn capabilities_payload(config: &AppConfig) -> &'static (String, Value) {
               <recovery_methods>email</recovery_methods>\n \
              </passwords>\n\
             </capabilities>",
-        );
-        let data_json = json!({
-            "capabilities": {
-                "core": {
-                    "pollinterval": 60,
-                    "webdav-root": "remote.php/dav",
-                    "server": {
+    );
+    let data_json = json!({
+        "version": {
+            "string": version_string,
+            "major": major,
+            "minor": minor,
+            "micro": micro,
+        },
+        "versionstring": version_string,
+        "edition": "",
+        "vendor": "my-jcloud",
+        "capabilities": {
+            "core": {
+                "pollinterval": 60,
+                "webdav-root": "remote.php/dav",
+                "server": {
+                    "version": version,
+                    "product": {
+                        "name": "my-jcloud",
                         "version": version,
-                        "product": {
-                            "name": "my-jcloud",
-                            "version": version,
-                            "url": url,
-                        },
+                        "url": url,
                     },
                 },
-                "files": {
-                    "bigfilechunking": true,
-                    "unlimited_quota": unlimited,
-                    "undelete": true,
-                },
-                "dav": { "chunking": "1.0" },
-                "passwords": { "recovery_methods": ["email"] },
-            }
-        });
-        (data_xml, data_json)
-    })
+            },
+            "files": {
+                "bigfilechunking": true,
+                "unlimited_quota": unlimited,
+                "undelete": true,
+            },
+            "dav": { "chunking": "1.0" },
+            "passwords": { "recovery_methods": ["email"] },
+        }
+    });
+    (data_xml, data_json)
 }
 
 /// 404 in the OCS envelope for an unknown OCS route — the shape real
@@ -280,7 +304,7 @@ pub(crate) fn ocs_not_found_response(req: &HttpRequest) -> HttpResponse {
 /// both OCS XML and JSON forms; desktop clients use it for feature gates.
 pub async fn capabilities(req: HttpRequest, config: web::Data<AppConfig>) -> HttpResponse {
     let (data_xml, data_json) = capabilities_payload(&config);
-    ocs_response(&req, data_xml, data_json, true)
+    ocs_response(&req, &data_xml, &data_json, true)
 }
 
 /// `GET /ocs/v1.php/cloud/user` and `/ocs/v2.php/cloud/user`

@@ -161,8 +161,36 @@ async fn run() -> anyhow::Result<()> {
                     .route(web::route().to(webdav::trashbin::trashbin_root)),
             )
             .service(
+                web::resource("/remote.php/dav/trashbin/{username}/trash")
+                    .route(web::route().to(webdav::trashbin::trashbin_collection)),
+            )
+            .service(
+                web::resource("/remote.php/dav/trashbin/{username}/trash/")
+                    .route(web::route().to(webdav::trashbin::trashbin_collection)),
+            )
+            .service(
                 web::resource("/remote.php/dav/trashbin/{username}/{entry:.*}")
                     .route(web::route().to(webdav::trashbin::trashbin_entry)),
+            )
+            // Photos DAV tree: albums live under `photos/<user>/albums/`.
+            // No album storage yet, so collections answer an empty
+            // multistatus — the iOS app degrades to "no albums" instead
+            // of a 404. Real album handling is planned (see FEATURE_TRIAGE).
+            .service(
+                web::resource("/remote.php/dav/photos/{username}")
+                    .route(web::route().to(webdav::handlers::photos_collection)),
+            )
+            .service(
+                web::resource("/remote.php/dav/photos/{username}/{collection}")
+                    .route(web::route().to(webdav::handlers::photos_collection)),
+            )
+            .service(
+                web::resource("/remote.php/dav/photos/{username}/{collection}/")
+                    .route(web::route().to(webdav::handlers::photos_collection)),
+            )
+            .service(
+                web::resource("/remote.php/dav/photos/{username}/{collection}/{tail:.*}")
+                    .route(web::route().to(webdav::handlers::photos_not_found)),
             )
             // OCS discovery
             .service(
@@ -191,11 +219,20 @@ async fn run() -> anyhow::Result<()> {
                     .route(web::get().to(api::ocs::ocs_user_by_id)),
             )
             // OCS apps (CS4): dashboard stub + unified-search providers,
-            // then the unknown-app OCS 404 catch-all.
+            // push/activity stubs, then the unknown-app OCS 404 catch-all.
             .service(api::apps::dashboard::widgets)
             .service(api::apps::dashboard::widget_items)
             .service(api::apps::search_providers::providers)
             .service(api::apps::search_providers::provider_search)
+            .service(
+                web::resource("/ocs/v2.php/apps/notifications/api/v2/push")
+                    .route(web::post().to(api::apps::misc::push_register))
+                    .route(web::put().to(api::apps::misc::push_register)),
+            )
+            .service(
+                web::resource("/ocs/v2.php/apps/activity/api/v2/activity/{tail:.*}")
+                    .route(web::get().to(api::apps::misc::activity_list)),
+            )
             .service(
                 web::resource("/ocs/v2.php/apps/{tail:.*}")
                     .route(web::get().to(api::apps::unknown_app)),
