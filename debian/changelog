@@ -1,3 +1,12 @@
+my-jcloud (0.1.0-6) unstable; urgency=medium
+
+  * Add GET /index.php/core/preview (Nextcloud core preview): resolves
+    fileId to a cached JPEG thumbnail for the iOS Photos grid.
+  * SEARCH/REPORT responses: percent-encode href path segments and
+    emit oc:id in the path form (files/<user>/<path>).
+
+ -- Joshua Taylor <sonicbphuct@gmail.com>  Fri, 25 Dec 2026 00:00:00 +0100
+
 my-jcloud (0.1.0-5) unstable; urgency=medium
 
   * Fix SEARCH for media queries: the parser now collects every

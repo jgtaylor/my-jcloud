@@ -180,10 +180,10 @@ fn parse_request(body: &[u8]) -> Result<ParsedRequest, AppError> {
     let mut buf: Vec<u8> = Vec::new();
     let mut stack: Vec<String> = Vec::new();
     let mut kind: Option<&'static str> = None;
-    /// Enclosing comparison operator (`like`/`eq`/`lt`/`gt`), if any.
+    // Enclosing comparison operator (`like`/`eq`/`lt`/`gt`), if any.
     let mut current_op: Option<String> = None;
-    /// Property named by the most recent `<d:prop>` inside the
-    /// enclosing comparison.
+    // Property named by the most recent `<d:prop>` inside the
+    // enclosing comparison.
     let mut current_prop: Option<String> = None;
     let mut parsed = ParsedRequest {
         kind: "",
@@ -411,7 +411,11 @@ fn render_multistatus(username: &str, hits: &[SearchHit]) -> HttpResponse {
     for hit in hits {
         let href = format!(
             "/remote.php/dav/files/{username}/{}",
-            xml_escape(&hit.rel_path)
+            hit.rel_path
+                .split('/')
+                .map(storage::percent_encode_segment)
+                .collect::<Vec<_>>()
+                .join("/")
         );
         let name = hit.rel_path.rsplit('/').next().unwrap_or(&hit.rel_path);
         let resourcetype = if hit.is_dir {
@@ -422,7 +426,7 @@ fn render_multistatus(username: &str, hits: &[SearchHit]) -> HttpResponse {
         let perms = if hit.is_dir { "RGDNVCK" } else { "RGDNVW" };
         let last_modified = http_date_from_stamp(&hit.updated_at);
         xml.push_str(&format!(
-            "<d:response><d:href>{href}</d:href><d:propstat><d:prop>\\\n         \
+            "<d:response><d:href>{href}</d:href><d:propstat><d:prop>\n             \
              {resourcetype}\n         \
              <d:displayname>{name}</d:displayname>\n         \
              <d:getlastmodified>{last_modified}</d:getlastmodified>\n         \
@@ -431,7 +435,7 @@ fn render_multistatus(username: &str, hits: &[SearchHit]) -> HttpResponse {
              <d:getetag>{etag}</d:getetag>\n         \
              <oc:permissions>{perms}</oc:permissions>\n         \
              <oc:size>{size}</oc:size>\n         \
-             <oc:id>{file_id:08}</oc:id>\n         \
+             <oc:id>files/{owner}/{oc_id}</oc:id>\n         \
              <oc:fileid>{file_id}</oc:fileid>\n         \
              <oc:favorite>{favorite}</oc:favorite>\n         \
              <oc:owner-id>{owner}</oc:owner-id>\n         \
@@ -441,6 +445,7 @@ fn render_multistatus(username: &str, hits: &[SearchHit]) -> HttpResponse {
             mime = xml_escape(&hit.mime_type),
             etag = xml_escape(&hit.etag),
             file_id = hit.file_id,
+            oc_id = xml_escape(&hit.rel_path),
             favorite = hit.favorite,
             owner = xml_escape(username),
         ));

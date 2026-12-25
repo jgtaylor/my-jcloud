@@ -1413,8 +1413,25 @@ pub async fn thumb(
         .w
         .unwrap_or(THUMB_DEFAULT)
         .clamp(THUMB_MIN as i64, THUMB_MAX as i64) as u32;
-    let rel = file.file.trim_matches('/').to_string();
+    serve_thumb(
+        req,
+        pool,
+        config,
+        file.file.trim_matches('/').to_string(),
+        width,
+    )
+    .await
+}
 
+/// Serve a JPEG thumbnail for `rel` at `width`, from the shared cache.
+/// Image files render directly; audio files render embedded cover art.
+async fn serve_thumb(
+    req: HttpRequest,
+    pool: web::Data<sqlx::SqlitePool>,
+    config: web::Data<AppConfig>,
+    rel: String,
+    width: u32,
+) -> HttpResponse {
     let result: Result<ThumbServed, AppError> = async {
         let (user, root) = web_context(&req, pool.get_ref(), &config).await?;
         if rel.is_empty() {
@@ -1565,6 +1582,58 @@ pub async fn thumb(
                 .body(served.bytes)
         }
         Err(err) => err.error_response(),
+    }
+}
+
+/// Query for `GET /index.php/core/preview` (Nextcloud core preview).
+#[derive(serde::Deserialize, Debug, Default)]
+pub struct PreviewQuery {
+    /// `oc:fileid` of the file to preview.
+    #[serde(rename = "fileId")]
+    file_id: Option<i64>,
+    /// Requested width (default 1024).
+    #[serde(default)]
+    x: Option<i64>,
+    /// Requested height (default 1024).
+    #[serde(default)]
+    y: Option<i64>,
+}
+
+/// `GET /index.php/core/preview?fileId=…&x=…&y=…` — JPEG preview for
+/// the iOS Photos grid. Resolves the file id against the index, then
+/// serves through the shared thumbnail cache. Only image/audio files
+/// (cover art) can be previewed; anything else answers 404, matching
+/// Nextcloud when no preview provider exists for the type.
+pub async fn preview(
+    req: HttpRequest,
+    pool: web::Data<sqlx::SqlitePool>,
+    config: web::Data<AppConfig>,
+    query: web::Query<PreviewQuery>,
+) -> HttpResponse {
+    let Some(file_id) = query.file_id else {
+        return AppError::BadRequest("'fileId' is required".to_string()).error_response();
+    };
+    let width = query
+        .x
+        .unwrap_or(1024)
+        .max(query.y.unwrap_or(1024))
+        .clamp(THUMB_MIN as i64, THUMB_MAX as i64) as u32;
+    let (user, _root) = match web_context(&req, pool.get_ref(), &config).await {
+        Ok(ctx) => ctx,
+        Err(err) => return err.error_response(),
+    };
+    let rel: Option<String> = sqlx::query_scalar(
+        "SELECT rel_path FROM files_metadata WHERE file_id = ? AND user_id = ? AND is_dir = 0",
+    )
+    .bind(file_id)
+    .bind(&user.id)
+    .fetch_optional(pool.get_ref())
+    .await
+    .map_err(AppError::from)
+    .unwrap_or(None);
+    match rel {
+        Some(rel) => serve_thumb(req, pool, config, rel, width).await,
+        None => AppError::NotFound("no preview for this file".to_string()).error_response(),
     }
 }
 

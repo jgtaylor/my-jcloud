@@ -55,8 +55,15 @@ async fn http_with_headers<K: AsRef<str>, V: AsRef<str>>(
         .read_to_end(&mut response)
         .await
         .expect("read response");
-    let text = String::from_utf8_lossy(&response);
-    let status = text
+    // Split on raw bytes: binary bodies (JPEG thumbnails) must not go
+    // through from_utf8_lossy, which replaces invalid bytes with U+FFFD.
+    let header_end = response
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .map(|i| i + 4)
+        .unwrap_or(response.len());
+    let head = String::from_utf8_lossy(&response[..header_end]).into_owned();
+    let status = head
         .split("\r\n")
         .next()
         .expect("status line")
@@ -65,9 +72,8 @@ async fn http_with_headers<K: AsRef<str>, V: AsRef<str>>(
         .unwrap_or("0")
         .parse::<u16>()
         .unwrap_or(0);
-    let header_end = text.find("\r\n\r\n").map(|i| i + 4).unwrap_or(text.len());
-    let headers = text[..header_end].to_string();
-    let body = text[header_end..].as_bytes().to_vec();
+    let headers = head;
+    let body = response[header_end..].to_vec();
     (status, headers, body)
 }
 
@@ -107,6 +113,10 @@ async fn spawn_server_with(data_dir: PathBuf, version: Option<&str>) -> TestServ
             .app_data(web::Data::new(cfg.clone()))
             .service(my_jcloud::api::status::healthz)
             .service(my_jcloud::api::status::status_php)
+            .service(
+                web::resource("/index.php/core/preview")
+                    .route(web::get().to(my_jcloud::web::files::preview)),
+            )
             .service(my_jcloud::api::avatar::avatar_index_php)
             .service(my_jcloud::api::avatar::avatar_legacy)
             .service(my_jcloud::api::apps::dashboard::widgets)
@@ -3219,6 +3229,77 @@ async fn search_media_by_content_type_and_date_range() {
     assert!(xml.contains("photo.jpg"), "image hit: {xml}");
     assert!(xml.contains("clip.mp4"), "video hit: {xml}");
     assert!(!xml.contains("notes.md"), "text excluded: {xml}");
+
+    server._handle.abort();
+    std::fs::remove_dir_all(&data_dir).ok();
+}
+
+/// `GET /index.php/core/preview` (Nextcloud core preview) resolves a
+/// file id to a cached JPEG thumbnail for the iOS Photos grid.
+#[actix_web::test]
+async fn core_preview_serves_jpeg_by_file_id() {
+    let data_dir = temp_data_dir("core-preview");
+    let server = spawn_server(data_dir.clone()).await;
+    let (username, password, _) = seed_user(&server, "walter").await;
+    let auth = basic(&username, &password);
+    let auth_slice: [(String, String); 1] = [(auth.0.clone(), auth.1.clone())];
+
+    let mut img = image::ImageBuffer::new(8, 8);
+    for y in 0..8 {
+        for x in 0..8 {
+            img.put_pixel(x, y, image::Rgb([(x * 30) as u8, (y * 30) as u8, 128]));
+        }
+    }
+    let mut png: Vec<u8> = Vec::new();
+    image::DynamicImage::ImageRgb8(img)
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .expect("encode fixture png");
+    let (status, _) = http(
+        server.addr,
+        "PUT",
+        &format!("/remote.php/dav/files/{username}/pic.png"),
+        &auth_slice,
+        &png,
+    )
+    .await;
+    assert_eq!(status, 201, "PUT pic.png");
+
+    let pool = db::init_pool(&server.data_dir).await.expect("pool");
+    let file_id: i64 =
+        sqlx::query_scalar("SELECT file_id FROM files_metadata WHERE rel_path = 'pic.png'")
+            .fetch_one(&pool)
+            .await
+            .expect("pic.png indexed");
+
+    let (status, resp) = http(
+        server.addr,
+        "GET",
+        &format!("/index.php/core/preview?fileId={file_id}&x=64&y=64"),
+        &auth_slice,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200, "preview 200");
+    assert_eq!(&resp[..2], &[0xFF, 0xD8], "preview is JPEG");
+
+    let (status, _) = http(
+        server.addr,
+        "GET",
+        "/index.php/core/preview?fileId=999999&x=64&y=64",
+        &auth_slice,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 404, "unknown fileId -> 404");
+    let (status, _) = http(
+        server.addr,
+        "GET",
+        "/index.php/core/preview?x=64",
+        &auth_slice,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 400, "missing fileId -> 400");
 
     server._handle.abort();
     std::fs::remove_dir_all(&data_dir).ok();

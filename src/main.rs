@@ -228,6 +228,9 @@ async fn run() -> anyhow::Result<()> {
             .service(web::resource("/files/download").route(web::get().to(ui::files::download)))
             .service(web::resource("/files/thumb").route(web::get().to(ui::files::thumb)))
             .service(
+                web::resource("/index.php/core/preview").route(web::get().to(ui::files::preview)),
+            )
+            .service(
                 web::resource("/files/details").route(web::get().to(ui::files::details_fragment)),
             )
             .service(web::resource("/files/mkdir").route(web::post().to(ui::files::mkdir)))

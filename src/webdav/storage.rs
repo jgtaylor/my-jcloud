@@ -46,6 +46,21 @@ pub fn user_uploads_root(config: &AppConfig, username: &str) -> PathBuf {
 }
 
 /// Percent-decode a captured URL path segment (spaces, unicode, etc.).
+/// RFC 3986 percent-encode one path segment (unreserved bytes pass through).
+pub fn percent_encode_segment(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for &b in s.as_bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                out.push(b as char)
+            }
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+/// Percent-decode a captured URL path segment (spaces, unicode, etc.).
 pub fn percent_decode(s: &str) -> String {
     let bytes = s.as_bytes();
     let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
@@ -1172,5 +1187,19 @@ mod jail_tests {
         std::fs::create_dir(root.join("sub")).unwrap();
         assert!(resolve_within(&root, "sub//deep//x").is_ok());
         cleanup(&tmp);
+    }
+
+    #[test]
+    fn percent_encode_segment_escapes_spaces_and_reserved() {
+        assert_eq!(
+            percent_encode_segment("26-12-25 00-50-33 5683.jpg"),
+            "26-12-25%2000-50-33%205683.jpg"
+        );
+        assert_eq!(
+            percent_encode_segment("plain_name-1.2~x"),
+            "plain_name-1.2~x"
+        );
+        assert_eq!(percent_encode_segment("a/b"), "a%2Fb");
+        assert_eq!(percent_encode_segment("100%"), "100%25");
     }
 }
