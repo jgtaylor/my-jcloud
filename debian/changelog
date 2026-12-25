@@ -1,3 +1,20 @@
+my-jcloud (0.1.0-11) unstable; urgency=medium
+
+  * Web-UI restructure (`c198388`): behavior-preserving module split —
+    no wire, URL, JSON, or template-contract changes. files.rs split
+    into actions/shares/upload/api/thumbs/media/editor submodules;
+    chrome consolidated into base.html via PageContext; ZIP encoder
+    extracted to web/zip.rs; upload decomposed into
+    stage/quota-gate/commit helpers. jcloud-media gains
+    parse_duration_secs (fifth public item). No functional change.
+  * Test-only (`4ab57bc`): ssh_rsync suite passes
+    `-o AddKeysToAgent=no` so throwaway test keys no longer leak into
+    the developer's ssh-agent. No binary behaviour change.
+  * Docs sync (`ab646cf`, `f71e4cc`, `ca3b3b7`): STATUS/work-log
+    re-synced to the restructure and the agent-leak fix.
+
+ -- Joshua Taylor <sonicbphuct@gmail.com>  Fri, 25 Dec 2026 22:41:42 +0100
+
 my-jcloud (0.1.0-10) unstable; urgency=medium
 
   * iOS IRL-test follow-up (2026-12-25): four protocol/preview fixes
