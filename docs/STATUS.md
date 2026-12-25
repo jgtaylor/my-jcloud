@@ -3,8 +3,8 @@
 > **Status:** STATUS — current snapshot only. Rewrite wholesale; the full
 > work log lives in `docs/history/PROJECT_STATUS.md` (append-only).
 > **Authoritative for:** where the project stands right now.
-> **Last verified:** 2026-12-25 · committed on `main` (`4ab57bc`) · clean
-> tree · unpushed: 2 (`4ab57bc`, this docs sync) — push is a user decision
+> **Last verified:** 2026-12-25 · committed on `main` (`262aa1a`, this docs
+> sync) · clean tree · in sync with `origin/main`
 
 ## Commit-hash convention (new, 2026-12-23)
 
@@ -74,7 +74,9 @@ Detail and rationale: `docs/history/PROJECT_STATUS.md` §§3–4.
   profile fields, `/cloud/users/{user_id}`). Evidence:
   `docs/history/IRL_TESTS.md` §"V2 verification".
 - [x] **Push:** `git push origin main` — done 2026-12-25
-  (`3d16889..e418ad0`: `23b6241`, `80478dd`, `103b42f`, `e418ad0`).
+  (`3d16889..e418ad0`: `23b6241`, `80478dd`, `103b42f`, `e418ad0`); second
+  push same day (`f71e4cc..262aa1a`: `4ab57bc`, `ca3b3b7`, `262aa1a`) —
+  `origin/main` now at `262aa1a`.
 - [x] **Security review fixes** — 7 critical/high from the frozen SEC-ARCH
   review (`docs/reviews/Muse-Glimmer-SEC-ARCH-REVIEW.md`) all fixed and
   regression-tested; committed `c255f5a` (fixes) + `2bc8228` (triage/docs).
@@ -126,8 +128,8 @@ Detail and rationale: `docs/history/PROJECT_STATUS.md` §§3–4.
 - **Clippy:** `--workspace --all-targets` clean — 0 warnings (re-run
   2026-12-25 after the restructure). `cargo fmt --check` clean for the
   whole tree; `cargo doc -p jcloud-media` zero warnings.
-- **Working tree:** clean at `4ab57bc` + docs sync. Unpushed: 2 (`4ab57bc`,
-  docs sync); `origin/main` still at `ab646cf` (pushed 2026-12-25).
+- **Working tree:** clean at `262aa1a` + docs sync; `origin/main` in sync
+  (pushed 2026-12-25).
 - **Production `0.1.0-9` (2026-12-25):** installed on `cloud1` behind the
   Apache2 proxy; migrations 0005–0007 applied (`success=1`); server-side
   curl verification of the iOS-parity surface — `files_sharing`
