@@ -2,7 +2,7 @@
 
 > **Status:** REFERENCE · edit in place, keep in sync with code.
 > **Authoritative for:** every HTTP endpoint and its JSON/XML contract.
-> **Last verified:** 2026-12-24 · commit `028fdf2` (main).
+> **Last verified:** 2026-12-25 · commit `cb1fb27` (main).
 
 This document is the authoritative inventory of every HTTP surface `my-jcloud`
 exposes, with request/response details for the endpoints that carry structured
@@ -289,7 +289,9 @@ A download (root file, child file, or folder zip) increments the share's
   (`oc:search-files`, `oc:filter-files`) are answered from the
   `files_metadata` index by `src/webdav/reports.rs` (CS1): `d:like` on
   displayname, `d:eq` on `oc:fileid`, scope `d:href` + `d:depth`,
-  `d:limit`/`d:nresults` (cap 500); `oc:search-files` takes
+  `d:limit`/`d:nresults` (cap 500); media search (`d:like` on
+  `d:getcontenttype` such as `image/%`/`video/%`, OR-ed, with
+  `d:lt`/`d:gt` date bounds mapped to `updated_at`) — `oc:search-files` takes
   `oc:pattern`/`oc:limit`/`oc:offset`. Responses are 207 `d:multistatus`
   rendered from index rows. Malformed/empty bodies answer 400.
 - **PROPPATCH** (`src/webdav/proppatch.rs`, CS2) toggles `oc:favorite`

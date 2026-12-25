@@ -116,6 +116,15 @@ The recurring 404 in the log (`REPORT /remote.php/dav/files/jgtaylor` →
   from the plan: responses render from index rows rather than reusing
   `propstat` (which stats the filesystem); `oc:filter-files` favorites
   return empty until CS2 rather than erroring.
+- **Follow-up fix** (`cb1fb27`, deployed as `0.1.0-5` 2026-12-25): the
+  first cut kept only the last `<d:literal>`, so NextcloudKit's
+  `searchMedia` body (nested `d:and`/`d:or`, `d:like` on
+  `d:getcontenttype`, `d:lt`/`d:gt` date bounds) searched filenames for a
+  date string and returned an empty 207 — the iOS "search in progress"
+  symptom in the `0.1.0-4` log. The parser now collects every
+  `d:where` comparison as `(operator, property, literal)`; media
+  searches map to MIME-prefix + `updated_at` filters. Tests added for
+  the byte-exact `searchFileName` body and the `searchMedia` body.
 
 ### CS2. Favorites: `oc:filter-files` + the favorite flag — priority 1b (needs CS1)
 
