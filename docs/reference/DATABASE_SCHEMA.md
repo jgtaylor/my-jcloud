@@ -2,7 +2,7 @@
 
 > **Status:** REFERENCE · edit in place, keep in sync with code.
 > **Authoritative for:** the SQLite schema — tables, indexes, migration order.
-> **Last verified:** 2026-12-21 · commit `4318c63` (main).
+> **Last verified:** 2026-12-25 · commit `23b6241` (main, 0.1.0-8: `mtime` column documented).
 
 ## 1. Connection & Engine Configuration
 `my-jcloud` uses **SQLite** via **`sqlx` `0.9.1`** with embedded migrations (`sqlx::migrate!("./migrations")`).
@@ -138,11 +138,23 @@ CREATE TABLE files_metadata (
     size_bytes INTEGER NOT NULL,
     is_dir BOOLEAN NOT NULL DEFAULT 0,
     updated_at TEXT NOT NULL,
+    mtime INTEGER NOT NULL DEFAULT 0,          -- Filesystem mtime, epoch seconds; 0 = unknown (migration 0006)
     UNIQUE(user_id, rel_path)
 );
 
 CREATE INDEX idx_files_user_parent ON files_metadata(user_id, parent_path);
 ```
+
+`mtime` (migration `0006_mtime.sql`) is the filesystem modification time in
+epoch seconds and backs the WebDAV SEARCH date bounds (`d:lt`/`d:gt` on
+`d:getlastmodified`) — unlike `updated_at`, which is the index-write time and
+moves on every re-index. It is written from `stat()` on every index path
+(`sync_entry_row`, `sync_subtree`). **Upgrade note:** the migration only adds
+the column (`DEFAULT 0`); rows indexed before it keep `mtime = 0` until their
+file is next indexed. A pre-0006 index therefore answers `lt`-only bounds with
+everything (0 passes any upper bound) but `gt`-bounded searches with nothing.
+Heal an upgraded install with `POST /admin/reindex` (full rebuild, ~5 s per
+33k files on cloud1) or by letting an rsync transfer re-index the tree.
 
 ### `public_shares`
 Supports Nextcloud-compatible read-only public link sharing (`/s/<token>`) for files and folders.
