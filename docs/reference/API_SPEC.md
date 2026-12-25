@@ -2,7 +2,7 @@
 
 > **Status:** REFERENCE · edit in place, keep in sync with code.
 > **Authoritative for:** every HTTP endpoint and its JSON/XML contract.
-> **Last verified:** 2026-12-25 · commit `0c570a4` (main).
+> **Last verified:** 2026-12-25 · commit `4790d5c` (main).
 
 This document is the authoritative inventory of every HTTP surface `my-jcloud`
 exposes, with request/response details for the endpoints that carry structured
@@ -326,9 +326,17 @@ A download (root file, child file, or folder zip) increments the share's
   JSON entries.
 - `/remote.php/dav/uploads/{username}/{upload_id}/**` — chunked-upload
   protocol (OCA `X-OC-File-Id`, `OC-Total-Length` quota pre-check).
-- `/remote.php/dav/trashbin/{username}/**` — trashbin listing/restore/delete.
+- `/remote.php/dav/trashbin/{username}/**` — trashbin listing/restore/delete,
+  including the `trash/` collection and `trash/<id>` entry forms.
+- `/remote.php/dav/photos/{username}[/albums|sharedalbums|places]` — Photos
+  DAV collections answer an empty 207 (no album storage yet).
 - `/ocs/v1.php|v2.php/cloud/capabilities` — OCS envelope, `OCS-APIRequest`
-  enforcement (412), capabilities ETag/304.
+  enforcement (412), capabilities ETag/304. `data` carries a `version`
+  object (`string`/`major`/`minor`/`micro`) alongside `capabilities` —
+  NextcloudKit's decoder requires both.
+- `/ocs/v2.php/apps/notifications/api/v2/push` (`POST`/`PUT`) and
+  `/ocs/v2.php/apps/activity/api/v2/activity/{tail}` (`GET`) — stubs
+  answering protocol-valid empty OCS data (no push/activity backend).
 - `/ocs/v1.php|v2.php/cloud/user` — the authenticated user's profile (OCS
   envelope). Wire format negotiated exactly like the real server
   (`IRequest::getFormat`): `?format=json|xml` wins, else the first
