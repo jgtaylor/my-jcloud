@@ -672,6 +672,9 @@ pub struct ShareSnapshot {
     pub id: String,
     /// The link token (URL path segment).
     pub token: String,
+    /// Stable OCS share id (`public_shares.seq`); carried through the
+    /// rebuild so clients keep addressing the same share.
+    pub seq: Option<i64>,
     /// Path of the shared item relative to the owner's root at snapshot time.
     pub rel_path: String,
     /// Argon2id hash of the share password, when one was set.
@@ -695,6 +698,7 @@ pub async fn snapshot_shares(
     type Row = (
         String,
         String,
+        Option<i64>,
         String,
         Option<String>,
         Option<String>,
@@ -703,7 +707,7 @@ pub async fn snapshot_shares(
     );
     let rows: Vec<Row> = if prefix.is_empty() {
         sqlx::query_as::<_, Row>(
-            "SELECT ps.id, ps.token, fm.rel_path, ps.password_hash, ps.expires_at, \
+            "SELECT ps.id, ps.token, ps.seq, fm.rel_path, ps.password_hash, ps.expires_at, \
              ps.download_count, ps.created_at \
              FROM public_shares ps \
              JOIN files_metadata fm ON fm.file_id = ps.file_id \
@@ -714,7 +718,7 @@ pub async fn snapshot_shares(
         .await?
     } else {
         sqlx::query_as::<_, Row>(
-            "SELECT ps.id, ps.token, fm.rel_path, ps.password_hash, ps.expires_at, \
+            "SELECT ps.id, ps.token, ps.seq, fm.rel_path, ps.password_hash, ps.expires_at, \
              ps.download_count, ps.created_at \
              FROM public_shares ps \
              JOIN files_metadata fm ON fm.file_id = ps.file_id \
@@ -729,10 +733,11 @@ pub async fn snapshot_shares(
     Ok(rows
         .into_iter()
         .map(
-            |(id, token, rel_path, password_hash, expires_at, download_count, created_at)| {
+            |(id, token, seq, rel_path, password_hash, expires_at, download_count, created_at)| {
                 ShareSnapshot {
                     id,
                     token,
+                    seq,
                     rel_path,
                     password_hash,
                     expires_at,
@@ -786,8 +791,8 @@ pub async fn restore_shares(
         };
         let inserted = sqlx::query(
             "INSERT INTO public_shares (id, token, user_id, file_id, password_hash, \
-             expires_at, download_count, created_at) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?) \
+             expires_at, download_count, seq, created_at) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) \
              ON CONFLICT(token) DO NOTHING",
         )
         .bind(&snap.id)
@@ -797,6 +802,7 @@ pub async fn restore_shares(
         .bind(&snap.password_hash)
         .bind(&snap.expires_at)
         .bind(snap.download_count)
+        .bind(snap.seq)
         .bind(&snap.created_at)
         .execute(pool)
         .await?;

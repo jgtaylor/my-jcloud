@@ -233,6 +233,35 @@ async fn run() -> anyhow::Result<()> {
                 web::resource("/ocs/v2.php/apps/activity/api/v2/activity/{tail:.*}")
                     .route(web::get().to(api::apps::misc::activity_list)),
             )
+            // Direct editing (the built-in text editor) and public-link
+            // sharing — the official mobile clients' "Text" settings row
+            // and share sheet. Registered before the unknown-app catch-all.
+            .service(
+                web::resource("/ocs/v2.php/apps/files/api/v1/directEditing")
+                    .route(web::get().to(api::apps::direct_editing::capabilities)),
+            )
+            .service(
+                web::resource("/ocs/v2.php/apps/files/api/v1/directEditing/open")
+                    .route(web::post().to(api::apps::direct_editing::open)),
+            )
+            .service(
+                web::resource("/ocs/v2.php/apps/files/api/v1/directEditing/create")
+                    .route(web::post().to(api::apps::direct_editing::create)),
+            )
+            .service(
+                web::resource("/ocs/v2.php/apps/files_sharing/api/v1/shares")
+                    .route(web::get().to(api::apps::sharing::list_shares))
+                    .route(web::post().to(api::apps::sharing::create_share)),
+            )
+            .service(
+                web::resource("/ocs/v2.php/apps/files_sharing/api/v1/shares/{id}")
+                    .route(web::put().to(api::apps::sharing::update_share))
+                    .route(web::delete().to(api::apps::sharing::delete_share)),
+            )
+            .service(
+                web::resource("/ocs/v2.php/apps/files_sharing/api/v1/sharees")
+                    .route(web::get().to(api::apps::sharing::sharees)),
+            )
             .service(
                 web::resource("/ocs/v2.php/apps/{tail:.*}")
                     .route(web::get().to(api::apps::unknown_app)),

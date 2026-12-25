@@ -217,6 +217,17 @@ fn capabilities_payload(config: &AppConfig) -> (String, Value) {
               <unlimited_quota>{unlimited}</unlimited_quota>\n  \
               <undelete>true</undelete>\n \
              </files>\n \
+             <files_sharing>\n  \
+              <api_enabled>true</api_enabled>\n  \
+              <group_sharing>false</group_sharing>\n  \
+              <resharing>false</resharing>\n  \
+              <default_permissions>31</default_permissions>\n  \
+              <public>\n   \
+               <enabled>true</enabled>\n   \
+               <password><enforced>false</enforced></password>\n   \
+               <expire_date><enforced>false</enforced><days>7</days></expire_date>\n  \
+              </public>\n \
+             </files_sharing>\n \
              <dav>\n  \
               <chunking>1.0</chunking>\n \
              </dav>\n \
@@ -252,6 +263,17 @@ fn capabilities_payload(config: &AppConfig) -> (String, Value) {
                 "bigfilechunking": true,
                 "unlimited_quota": unlimited,
                 "undelete": true,
+            },
+            "files_sharing": {
+                "api_enabled": true,
+                "group_sharing": false,
+                "resharing": false,
+                "default_permissions": 31,
+                "public": {
+                    "enabled": true,
+                    "password": {"enforced": false},
+                    "expire_date": {"enforced": false, "days": 7},
+                },
             },
             "dav": { "chunking": "1.0" },
             "passwords": { "recovery_methods": ["email"] },

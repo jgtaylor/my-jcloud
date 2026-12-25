@@ -40,6 +40,9 @@ pub(crate) struct SearchHit {
     pub favorite: i64,
     /// Last-modified stamp, `"%Y-%m-%dT%H:%M:%SZ"`.
     pub updated_at: String,
+    /// Filesystem modification time in epoch seconds — `mtime` when set,
+    /// otherwise the `updated_at` stamp. Emitted as `nc:upload_time`.
+    pub mtime_epoch: i64,
 }
 
 /// A structured file query against `files_metadata`.
@@ -59,10 +62,12 @@ pub(crate) struct FileQuery {
     /// `d:like` on `d:getcontenttype` (media search): MIME prefixes
     /// such as `"image/"`; OR-ed.
     pub mime_prefixes: Vec<String>,
-    /// `d:gt` date bound on `d:getlastmodified`, epoch seconds.
-    pub updated_after: Option<i64>,
-    /// `d:lt` date bound on `d:getlastmodified`, epoch seconds.
-    pub updated_before: Option<i64>,
+    /// `d:gt`/`d:gte` date bound on `d:getlastmodified`: epoch seconds
+    /// plus the inclusiveness of the comparison.
+    pub updated_after: Option<(i64, bool)>,
+    /// `d:lt`/`d:lte` date bound on `d:getlastmodified`: epoch seconds
+    /// plus the inclusiveness of the comparison.
+    pub updated_before: Option<(i64, bool)>,
     /// Maximum rows to return.
     pub limit: i64,
     /// Rows to skip (for `oc:offset` paging).
@@ -79,7 +84,10 @@ pub(crate) async fn query_files(
     let limit = q.limit.clamp(1, MAX_LIMIT);
     let mut qb = sqlx::QueryBuilder::new(
         "SELECT file_id, rel_path, etag, mime_type, size_bytes, \
-         is_dir, favorite, updated_at FROM files_metadata WHERE user_id = ",
+         is_dir, favorite, updated_at, \
+         CAST(COALESCE(NULLIF(mtime, 0), CAST(strftime('%s', updated_at) AS INTEGER)) \
+              AS INTEGER) AS mtime_epoch \
+         FROM files_metadata WHERE user_id = ",
     );
     qb.push_bind(user_id);
     if q.favorite_only {
@@ -117,18 +125,24 @@ pub(crate) async fn query_files(
             }
             qb.push(")");
         }
-        if let Some(after) = &q.updated_after {
+        if let Some((after, inclusive)) = &q.updated_after {
             // `mtime` is epoch seconds; rows indexed before it existed
             // (mtime = 0) fall back to the `updated_at` stamp.
+            let cmp = if *inclusive { ">=" } else { ">" };
             qb.push(
-                " AND COALESCE(NULLIF(mtime, 0), CAST(strftime('%s', updated_at) AS INTEGER)) > ",
+                " AND COALESCE(NULLIF(mtime, 0), CAST(strftime('%s', updated_at) AS INTEGER)) ",
             )
+            .push(cmp)
+            .push(" ")
             .push_bind(after);
         }
-        if let Some(before) = &q.updated_before {
+        if let Some((before, inclusive)) = &q.updated_before {
+            let cmp = if *inclusive { "<=" } else { "<" };
             qb.push(
-                " AND COALESCE(NULLIF(mtime, 0), CAST(strftime('%s', updated_at) AS INTEGER)) < ",
+                " AND COALESCE(NULLIF(mtime, 0), CAST(strftime('%s', updated_at) AS INTEGER)) ",
             )
+            .push(cmp)
+            .push(" ")
             .push_bind(before);
         }
     }
@@ -181,8 +195,8 @@ struct ParsedRequest {
     scope_href: Option<String>,
     depth: Option<String>,
     /// All `d:where` comparisons: `(operator, property, literal)` with
-    /// operator one of `like`/`eq`/`lt`/`gt`. Nested `d:and`/`d:or`
-    /// are flattened; `handle` ORs same-kind conditions.
+    /// operator one of `like`/`eq`/`lt`/`lte`/`gt`/`gte`. Nested
+    /// `d:and`/`d:or` are flattened; `handle` ORs same-kind conditions.
     conditions: Vec<(String, String, String)>,
     pattern: Option<String>,
     limit: Option<i64>,
@@ -208,7 +222,8 @@ fn parse_request(body: &[u8]) -> Result<ParsedRequest, AppError> {
     let mut buf: Vec<u8> = Vec::new();
     let mut stack: Vec<String> = Vec::new();
     let mut kind: Option<&'static str> = None;
-    // Enclosing comparison operator (`like`/`eq`/`lt`/`gt`), if any.
+    // Enclosing comparison operator
+    // (`like`/`eq`/`lt`/`lte`/`gt`/`gte`), if any.
     let mut current_op: Option<String> = None;
     // Property named by the most recent `<d:prop>` inside the
     // enclosing comparison.
@@ -231,7 +246,10 @@ fn parse_request(body: &[u8]) -> Result<ParsedRequest, AppError> {
                 if stack.is_empty() {
                     kind = Some(classify_root(&local)?);
                 }
-                if matches!(local.as_str(), "like" | "eq" | "lt" | "gt") {
+                if matches!(
+                    local.as_str(),
+                    "like" | "eq" | "lt" | "lte" | "gt" | "gte"
+                ) {
                     current_op = Some(local.clone());
                     current_prop = None;
                 }
@@ -385,7 +403,8 @@ pub(crate) async fn handle(
                     .find(|(op, prop, _)| op == "like" && prop == "displayname")
                     .map(|(_, _, lit)| lit.trim_matches('%').to_string());
                 // `d:like` on `d:getcontenttype` (media search) plus
-                // `d:lt`/`d:gt` date bounds, flattened from `d:and`/`d:or`.
+                // `d:gt`/`d:gte`/`d:lt`/`d:lte` date bounds, flattened
+                // from `d:and`/`d:or`.
                 let mime_prefixes: Vec<String> = parsed
                     .conditions
                     .iter()
@@ -395,17 +414,22 @@ pub(crate) async fn handle(
                 // Convert the client's RFC 3339 literal to epoch
                 // seconds: `updated_at` stamps are UTC, so a naive
                 // string comparison against `+01:00`-style literals
-                // would bound on the wrong instant.
-                let updated_after = parsed
-                    .conditions
-                    .iter()
-                    .find(|(op, _, _)| op == "gt")
-                    .and_then(|(_, _, lit)| date_literal_to_epoch(lit));
-                let updated_before = parsed
-                    .conditions
-                    .iter()
-                    .find(|(op, _, _)| op == "lt")
-                    .and_then(|(_, _, lit)| date_literal_to_epoch(lit));
+                // would bound on the wrong instant. `d:gte`/`d:lte`
+                // (the iOS media search's universal bounds and its
+                // "older media" cursor) are inclusive comparisons.
+                let date_bound = |ops: [&str; 2]| -> Option<(i64, bool)> {
+                    for op in ops {
+                        if let Some((_, _, lit)) =
+                            parsed.conditions.iter().find(|(o, _, _)| o.as_str() == op)
+                        {
+                            let inclusive = op == "gte" || op == "lte";
+                            return Some((date_literal_to_epoch(lit)?, inclusive));
+                        }
+                    }
+                    None
+                };
+                let updated_after = date_bound(["gte", "gt"]);
+                let updated_before = date_bound(["lte", "lt"]);
                 // Paginate: fetch one extra row to detect a next page.
                 let (limit, offset) = if paginate && paginate_count > 0 {
                     (paginate_count + 1, paginate_offset)
@@ -465,11 +489,14 @@ pub(crate) async fn handle(
         _ => Vec::new(),
     };
     tracing::debug!(hits = hits.len(), "search query complete");
-    let (mut builder, mut xml) = render_multistatus(&user.username, &hits);
+    // Live-photo sidecars (`nc:metadata-files-live-photo`): image hits
+    // with a same-stem sibling video (iPhone live photos).
+    let live_photos = live_photo_sidecars(pool, &user.id, &hits).await;
+    let (mut builder, mut xml) = render_multistatus(&user.username, &hits, &live_photos);
     if paginate && paginate_count > 0 && hits.len() > paginate_count as usize {
         // A (paginate_count + 1)th row proves another page exists.
         hits.truncate(paginate_count as usize);
-        let (_, x) = render_multistatus(&user.username, &hits);
+        let (_, x) = render_multistatus(&user.username, &hits, &live_photos);
         xml = x;
         let next_offset = paginate_offset + paginate_count;
         builder.insert_header(("X-NC-Paginate", "true"));
@@ -479,13 +506,16 @@ pub(crate) async fn handle(
 }
 
 /// Render search hits as a `207 Multi-Status` from index rows only.
+/// `live_photos` maps `file_id` to a live-photo sidecar filename.
 fn render_multistatus(
     username: &str,
     hits: &[SearchHit],
+    live_photos: &std::collections::HashMap<i64, String>,
 ) -> (actix_web::HttpResponseBuilder, String) {
     let mut xml = String::from(
-        "<?xml version=\"1.0\" encoding=\"utf-8\" ?>\n\
-         <d:multistatus xmlns:d=\"DAV:\" xmlns:oc=\"http://owncloud.org/ns\">\n",
+        "<?xml version=\"1.0\" encoding=\"utf-8\" ?>\n         \
+         <d:multistatus xmlns:d=\"DAV:\" xmlns:oc=\"http://owncloud.org/ns\" \
+         xmlns:nc=\"http://nextcloud.org/ns\">\n",
     );
     for hit in hits {
         let href = format!(
@@ -504,6 +534,35 @@ fn render_multistatus(
         };
         let perms = if hit.is_dir { "RGDNVCK" } else { "RGDNVW" };
         let last_modified = http_date_from_stamp(&hit.updated_at);
+        // Media properties the iOS Photos section needs: the grid only
+        // lists rows with `nc:has-preview` = 1 (images, videos and audio
+        // with cover art — the thumbnail endpoint renders the first two),
+        // `nc:upload_time` feeds the upload-date metadata, and
+        // `nc:metadata-files-live-photo` marks HEIC/JPG live photos.
+        let media_props = if hit.is_dir {
+            String::new()
+        } else {
+            let has_preview = if hit.mime_type.starts_with("image/")
+                || hit.mime_type.starts_with("video/")
+                || hit.mime_type.starts_with("audio/")
+            {
+                1
+            } else {
+                0
+            };
+            let mut props = format!(
+                "\n             <nc:has-preview>{has_preview}</nc:has-preview>\n             \
+                 <nc:upload_time>{}</nc:upload_time>",
+                hit.mtime_epoch
+            );
+            if let Some(sidecar) = live_photos.get(&hit.file_id) {
+                props.push_str(&format!(
+                    "\n             <nc:metadata-files-live-photo>{}</nc:metadata-files-live-photo>",
+                    xml_escape(sidecar)
+                ));
+            }
+            props
+        };
         xml.push_str(&format!(
             "<d:response><d:href>{href}</d:href><d:propstat><d:prop>\n             \
              {resourcetype}\n         \
@@ -517,7 +576,7 @@ fn render_multistatus(
              <oc:id>files/{owner}/{oc_id}</oc:id>\n         \
              <oc:fileid>{file_id}</oc:fileid>\n         \
              <oc:favorite>{favorite}</oc:favorite>\n         \
-             <oc:owner-id>{owner}</oc:owner-id>\n         \
+             <oc:owner-id>{owner}</oc:owner-id>\n             {media_props}\n         \
              </d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>\n",
             name = xml_escape(name),
             size = hit.size_bytes,
@@ -527,6 +586,7 @@ fn render_multistatus(
             oc_id = xml_escape(&hit.rel_path),
             favorite = hit.favorite,
             owner = xml_escape(username),
+            media_props = media_props,
         ));
     }
     xml.push_str("</d:multistatus>");
@@ -534,6 +594,81 @@ fn render_multistatus(
     builder.status(actix_web::http::StatusCode::MULTI_STATUS);
     builder.content_type("application/xml; charset=utf-8");
     (builder, xml)
+}
+
+/// Map `file_id` → live-photo sidecar filename for image hits that have a
+/// same-stem sibling video. An iPhone live photo is a still (HEIC/HEIF or
+/// JPG/JPEG) plus a MOV video of the same name; the iOS client surfaces the
+/// video via `nc:metadata-files-live-photo` and hides the MOV from the grid.
+/// One batched query; lookup failures degrade to "no live photos".
+async fn live_photo_sidecars(
+    pool: &sqlx::SqlitePool,
+    user_id: &str,
+    hits: &[SearchHit],
+) -> std::collections::HashMap<i64, String> {
+    let mut out = std::collections::HashMap::new();
+    let mut candidates: Vec<(i64, String)> = Vec::new();
+    for hit in hits {
+        if hit.is_dir {
+            continue;
+        }
+        let lower = hit.rel_path.to_ascii_lowercase();
+        let is_still = ["heic", "heif", "jpg", "jpeg"]
+            .iter()
+            .any(|ext| lower.ends_with(&format!(".{ext}")));
+        if !is_still {
+            continue;
+        }
+        let (dir, file) = match hit.rel_path.rsplit_once('/') {
+            Some((d, f)) => (Some(d), f),
+            None => (None, hit.rel_path.as_str()),
+        };
+        let Some((stem, _)) = file.rsplit_once('.') else {
+            continue;
+        };
+        let cand = match dir {
+            Some(d) => format!("{d}/{stem}.mov"),
+            None => format!("{stem}.mov"),
+        };
+        candidates.push((hit.file_id, cand.to_ascii_lowercase()));
+    }
+    if candidates.is_empty() {
+        return out;
+    }
+    let mut qb =
+        sqlx::QueryBuilder::new("SELECT rel_path FROM files_metadata WHERE user_id = ");
+    qb.push_bind(user_id);
+    qb.push(" AND is_dir = 0 AND LOWER(rel_path) IN (");
+    for (i, (_, cand)) in candidates.iter().enumerate() {
+        if i > 0 {
+            qb.push(", ");
+        }
+        qb.push_bind(cand);
+    }
+    qb.push(")");
+    let siblings: Vec<(String,)> = match qb.build_query_as().fetch_all(pool).await {
+        Ok(rows) => rows,
+        Err(err) => {
+            tracing::warn!(?err, "live-photo sidecar lookup failed");
+            return out;
+        }
+    };
+    // Lowercased rel_path → actual rel_path (first match wins), then map
+    // each hit to the filename of its sidecar (clients want the bare name).
+    let mut by_lower: std::collections::HashMap<String, String> =
+        std::collections::HashMap::with_capacity(siblings.len());
+    for (rel,) in &siblings {
+        by_lower
+            .entry(rel.to_ascii_lowercase())
+            .or_insert_with(|| rel.clone());
+    }
+    for (file_id, cand) in candidates {
+        if let Some(actual) = by_lower.get(&cand) {
+            let name = actual.rsplit('/').next().unwrap_or(actual).to_string();
+            out.insert(file_id, name);
+        }
+    }
+    out
 }
 
 /// `"%Y-%m-%dT%H:%M:%SZ"` stamp → RFC 7231 HTTP date; falls back to the

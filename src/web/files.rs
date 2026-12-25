@@ -593,10 +593,16 @@ pub async fn create_share(
                 let expires_at = parse_share_expiry(&form.expires)?;
                 let token = crate::auth::app_passwords::random_token(24);
                 let id = uuid::Uuid::now_v7().to_string();
+                // Numeric OCS share id (the official clients address shares
+                // by integer id); the unique index guards against races.
+                let seq: i64 =
+                    sqlx::query_scalar("SELECT COALESCE(MAX(seq), 0) + 1 FROM public_shares")
+                        .fetch_one(pool.get_ref())
+                        .await?;
                 sqlx::query(
                     "INSERT INTO public_shares (id, token, user_id, file_id, password_hash, \
-                     expires_at, created_at) \
-                     VALUES (?, ?, ?, ?, ?, ?, ?)",
+                     expires_at, seq, created_at) \
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 )
                 .bind(&id)
                 .bind(&token)
@@ -604,6 +610,7 @@ pub async fn create_share(
                 .bind(file_id)
                 .bind(password_hash)
                 .bind(expires_at)
+                .bind(seq)
                 .bind(crate::auth::users::now_utc())
                 .execute(pool.get_ref())
                 .await?;
@@ -1273,19 +1280,24 @@ struct MetaJson {
     shares: Vec<ShareJson>,
 }
 
+/// Application mimetypes the web editor treats as text alongside the
+/// `text/*` family. Shared with the direct-editing OCS API so the
+/// official clients only offer "Open in Text" for files that really
+/// open in the editor.
+pub(crate) const TEXTUAL_MIMES: &[&str] = &[
+    "application/json",
+    "application/xml",
+    "application/javascript",
+    "application/x-sh",
+    "application/yaml",
+];
+
 /// Whether a file is a reasonable candidate for the in-browser text editor.
-fn is_textual(name: &str, mime: &str) -> bool {
+pub(crate) fn is_textual(name: &str, mime: &str) -> bool {
     if mime.starts_with("text/") {
         return true;
     }
-    matches!(
-        mime,
-        "application/json"
-            | "application/xml"
-            | "application/javascript"
-            | "application/x-sh"
-            | "application/yaml"
-    ) || matches!(
+    TEXTUAL_MIMES.contains(&mime) || matches!(
         name.rsplit_once('.')
             .map(|(_, ext)| ext.to_lowercase())
             .as_deref(),

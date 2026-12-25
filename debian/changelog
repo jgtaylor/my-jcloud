@@ -1,3 +1,32 @@
+my-jcloud (0.1.0-9) unstable; urgency=medium
+
+  * SEARCH media results: every hit now carries `nc:has-preview`,
+    `nc:upload_time` (epoch) and `nc:metadata-files-live-photo` —
+    the iOS Photos grid gates thumbnails on has-preview and keys
+    live photos off the sidecar flag. HEIC hits with a same-stem .mov
+    sibling report the MOV as the live-photo sidecar and are hidden
+    from the grid. Date bounds became inclusive (epoch, inclusive)
+    tuples and the parser accepts d:lte/d:gte, fixing the iOS
+    "older media" cursor that dropped boundary items and paged
+    unstably.
+  * OCS capabilities: `files_sharing` block (api_enabled, public
+    link configuration) in both the XML and JSON payloads — the
+    iOS share sheet checks it before offering share actions.
+  * New files app API: `directEditing` (GET metadata, POST open,
+    POST create) so the Text row in Settings can launch the web
+    editor; textual mimetypes shared with the web UI.
+  * New shares OCS API: GET/POST /shares, PUT/DELETE /shares/{id}
+    and GET /sharees over public_shares (user/group shares answer a
+    clear OCS error). Shares are keyed by a stable numeric `seq`
+    (migration 0007) because the official clients address shares by
+    integer id. Form fields follow the clients' camelCase
+    (`shareType`, `shareWith`, `expireDate`); an empty `password` or
+    `expireDate` on PUT removes that attribute. The rsync share
+    snapshot/restore cycle now carries `seq` through index rebuilds
+    so clients keep addressing the same share id.
+
+ -- Joshua Taylor <sonicbphuct@gmail.com>  Fri, 25 Dec 2026 16:56:00 +0100
+
 my-jcloud (0.1.0-8) unstable; urgency=medium
 
   * SEARCH date bounds: tolerate NextcloudKit's unclosed
