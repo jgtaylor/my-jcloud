@@ -56,6 +56,13 @@ pub(crate) struct FileQuery {
     pub file_id: Option<i64>,
     /// `oc:filter-files` favorite rule: only `favorite = 1` rows.
     pub favorite_only: bool,
+    /// `d:like` on `d:getcontenttype` (media search): MIME prefixes
+    /// such as `"image/"`; OR-ed.
+    pub mime_prefixes: Vec<String>,
+    /// `d:gt` date bound on `d:getlastmodified` (`updated_at > value`).
+    pub updated_after: Option<String>,
+    /// `d:lt` date bound on `d:getlastmodified` (`updated_at < value`).
+    pub updated_before: Option<String>,
     /// Maximum rows to return.
     pub limit: i64,
     /// Rows to skip (for `oc:offset` paging).
@@ -98,6 +105,24 @@ pub(crate) async fn query_files(
                 .push_bind(format!("%{}%", escape_like(term)));
             qb.push(" ESCAPE '\\'");
         }
+        if !q.mime_prefixes.is_empty() {
+            qb.push(" AND (");
+            for (i, prefix) in q.mime_prefixes.iter().enumerate() {
+                if i > 0 {
+                    qb.push(" OR ");
+                }
+                qb.push("mime_type LIKE ")
+                    .push_bind(format!("{}%", escape_like(prefix)));
+                qb.push(" ESCAPE '\\'");
+            }
+            qb.push(")");
+        }
+        if let Some(after) = &q.updated_after {
+            qb.push(" AND updated_at > ").push_bind(after.as_str());
+        }
+        if let Some(before) = &q.updated_before {
+            qb.push(" AND updated_at < ").push_bind(before.as_str());
+        }
     }
     qb.push(" ORDER BY rel_path LIMIT ").push_bind(limit);
     qb.push(" OFFSET ").push_bind(q.offset.max(0));
@@ -133,8 +158,10 @@ struct ParsedRequest {
     kind: &'static str,
     scope_href: Option<String>,
     depth: Option<String>,
-    like_literal: Option<String>,
-    file_id: Option<i64>,
+    /// All `d:where` comparisons: `(operator, property, literal)` with
+    /// operator one of `like`/`eq`/`lt`/`gt`. Nested `d:and`/`d:or`
+    /// are flattened; `handle` ORs same-kind conditions.
+    conditions: Vec<(String, String, String)>,
     pattern: Option<String>,
     limit: Option<i64>,
     offset: Option<i64>,
@@ -153,13 +180,16 @@ fn parse_request(body: &[u8]) -> Result<ParsedRequest, AppError> {
     let mut buf: Vec<u8> = Vec::new();
     let mut stack: Vec<String> = Vec::new();
     let mut kind: Option<&'static str> = None;
-    let mut like_prop_fileid = false;
+    /// Enclosing comparison operator (`like`/`eq`/`lt`/`gt`), if any.
+    let mut current_op: Option<String> = None;
+    /// Property named by the most recent `<d:prop>` inside the
+    /// enclosing comparison.
+    let mut current_prop: Option<String> = None;
     let mut parsed = ParsedRequest {
         kind: "",
         scope_href: None,
         depth: None,
-        like_literal: None,
-        file_id: None,
+        conditions: Vec::new(),
         pattern: None,
         limit: None,
         offset: None,
@@ -173,14 +203,21 @@ fn parse_request(body: &[u8]) -> Result<ParsedRequest, AppError> {
                 if stack.is_empty() {
                     kind = Some(classify_root(&local)?);
                 }
+                if matches!(local.as_str(), "like" | "eq" | "lt" | "gt") {
+                    current_op = Some(local.clone());
+                    current_prop = None;
+                }
+                if stack.last().is_some_and(|s| s == "prop") {
+                    current_prop = Some(local.clone());
+                }
                 stack.push(local);
             }
             Ok(Event::Empty(e)) => {
                 let local = local_name(e.name());
                 if stack.is_empty() {
                     kind = Some(classify_root(&local)?);
-                } else if stack.iter().any(|s| s == "where") && local == "fileid" {
-                    like_prop_fileid = true;
+                } else if stack.last().is_some_and(|s| s == "prop") {
+                    current_prop = Some(local);
                 }
             }
             Ok(Event::End(e)) => {
@@ -188,8 +225,9 @@ fn parse_request(body: &[u8]) -> Result<ParsedRequest, AppError> {
                 if stack.last().is_some_and(|s| s == &local) {
                     stack.pop();
                 }
-                if local == "fileid" {
-                    like_prop_fileid = false;
+                if current_op.as_deref() == Some(local.as_str()) {
+                    current_op = None;
+                    current_prop = None;
                 }
             }
             Ok(Event::Text(e)) => {
@@ -204,10 +242,8 @@ fn parse_request(body: &[u8]) -> Result<ParsedRequest, AppError> {
                     "href" if in_scope => parsed.scope_href = Some(text),
                     "depth" if in_scope => parsed.depth = Some(text),
                     "literal" if in_where => {
-                        if like_prop_fileid {
-                            parsed.file_id = text.parse().ok();
-                        } else {
-                            parsed.like_literal = Some(text);
+                        if let (Some(op), Some(prop)) = (&current_op, &current_prop) {
+                            parsed.conditions.push((op.clone(), prop.clone(), text));
                         }
                     }
                     "pattern" => parsed.pattern = Some(text),
@@ -252,9 +288,25 @@ pub(crate) async fn handle(
     body: &[u8],
 ) -> Result<HttpResponse, AppError> {
     let parsed = parse_request(body)?;
+    tracing::debug!(
+        kind = parsed.kind,
+        conditions = ?parsed.conditions,
+        pattern = ?parsed.pattern,
+        scope = ?parsed.scope_href,
+        depth = ?parsed.depth,
+        favorite = ?parsed.favorite,
+        body_len = body.len(),
+        "search request parsed"
+    );
     let hits = match parsed.kind {
         "search" => {
-            if let Some(file_id) = parsed.file_id {
+            // `d:eq` on `oc:fileid` — a single file by id.
+            let file_id = parsed.conditions.iter().find_map(|(op, prop, lit)| {
+                (op == "eq" && prop == "fileid")
+                    .then(|| lit.parse::<i64>().ok())
+                    .flatten()
+            });
+            if let Some(file_id) = file_id {
                 query_files(
                     pool,
                     &user.id,
@@ -265,26 +317,51 @@ pub(crate) async fn handle(
                     },
                 )
                 .await?
-            } else if let Some(literal) = &parsed.like_literal {
+            } else {
                 let base = parsed
                     .scope_href
                     .as_deref()
                     .map(|h| scope_base(h, username))
                     .unwrap_or_default();
+                // `d:like` on `d:displayname` — filename substring search.
+                let term = parsed
+                    .conditions
+                    .iter()
+                    .find(|(op, prop, _)| op == "like" && prop == "displayname")
+                    .map(|(_, _, lit)| lit.trim_matches('%').to_string());
+                // `d:like` on `d:getcontenttype` (media search) plus
+                // `d:lt`/`d:gt` date bounds, flattened from `d:and`/`d:or`.
+                let mime_prefixes: Vec<String> = parsed
+                    .conditions
+                    .iter()
+                    .filter(|(op, prop, _)| op == "like" && prop == "getcontenttype")
+                    .map(|(_, _, lit)| lit.trim_end_matches('%').to_string())
+                    .collect();
+                let updated_after = parsed
+                    .conditions
+                    .iter()
+                    .find(|(op, _, _)| op == "gt")
+                    .map(|(_, _, lit)| lit.clone());
+                let updated_before = parsed
+                    .conditions
+                    .iter()
+                    .find(|(op, _, _)| op == "lt")
+                    .map(|(_, _, lit)| lit.clone());
                 query_files(
                     pool,
                     &user.id,
                     &FileQuery {
                         base: if base.is_empty() { None } else { Some(base) },
                         depth_zero: parsed.depth.as_deref() == Some("0"),
-                        term: Some(literal.trim_matches('%').to_string()),
+                        term,
+                        mime_prefixes,
+                        updated_after,
+                        updated_before,
                         limit: parsed.limit.unwrap_or(DEFAULT_LIMIT),
                         ..Default::default()
                     },
                 )
                 .await?
-            } else {
-                Vec::new()
             }
         }
         "search-files" => {
@@ -321,6 +398,7 @@ pub(crate) async fn handle(
         }
         _ => Vec::new(),
     };
+    tracing::debug!(hits = hits.len(), "search query complete");
     Ok(render_multistatus(&user.username, &hits))
 }
 

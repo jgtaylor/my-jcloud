@@ -3151,3 +3151,75 @@ async fn favorites_proppatch_and_filter_files() {
     server._handle.abort();
     std::fs::remove_dir_all(&data_dir).ok();
 }
+
+/// Byte-exact NextcloudKit `getRequestBodySearchFileName` body: full
+/// `NKProperties` list in `d:select`, href `/files/<user>`, sent to
+/// `/remote.php/dav` (the shape iOS 35.3.1 actually sends).
+#[actix_web::test]
+async fn search_nextcloudkit_exact_body() {
+    let data_dir = temp_data_dir("cs1-search-nckit");
+    let server = spawn_server(data_dir.clone()).await;
+    let (username, password, _) = seed_user(&server, "walter").await;
+    seed_search_tree(&server, &username, &password).await;
+    let auth = basic(&username, &password);
+    let auth_slice: [(String, String); 1] = [(auth.0.clone(), auth.1.clone())];
+
+    let props = "<d:displayname /><nc:share-download-limits /><d:getlastmodified /><d:getetag /><d:getcontenttype /><d:resourcetype /><d:quota-available-bytes /><d:quota-used-bytes /><d:getcontentlength /><permissions xmlns=\"http://owncloud.org/ns\"/><id xmlns=\"http://owncloud.org/ns\"/><fileid xmlns=\"http://owncloud.org/ns\"/><size xmlns=\"http://owncloud.org/ns\"/><favorite xmlns=\"http://owncloud.org/ns\"/><share-types xmlns=\"http://owncloud.org/ns\"/><owner-id xmlns=\"http://owncloud.org/ns\"/><owner-display-name xmlns=\"http://owncloud.org/ns\"/><comments-unread xmlns=\"http://owncloud.org/ns\"/><checksums xmlns=\"http://owncloud.org/ns\"/><downloadURL xmlns=\"http://owncloud.org/ns\"/><data-fingerprint xmlns=\"http://owncloud.org/ns\"/><creation_time xmlns=\"http://nextcloud.org/ns\"/><upload_time xmlns=\"http://nextcloud.org/ns\"/><is-encrypted xmlns=\"http://nextcloud.org/ns\"/><has-preview xmlns=\"http://nextcloud.org/ns\"/><mount-type xmlns=\"http://nextcloud.org/ns\"/><rich-workspace xmlns=\"http://nextcloud.org/ns\"/><note xmlns=\"http://nextcloud.org/ns\"/><lock xmlns=\"http://nextcloud.org/ns\"/><lock-owner xmlns=\"http://nextcloud.org/ns\"/><lock-owner-editor xmlns=\"http://nextcloud.org/ns\"/><lock-owner-displayname xmlns=\"http://nextcloud.org/ns\"/><lock-owner-type xmlns=\"http://nextcloud.org/ns\"/><lock-time xmlns=\"http://nextcloud.org/ns\"/><lock-timeout xmlns=\"http://nextcloud.org/ns\"/><system-tags xmlns=\"http://nextcloud.org/ns\"/><file-metadata-size xmlns=\"http://nextcloud.org/ns\"/><file-metadata-gps xmlns=\"http://nextcloud.org/ns\"/><metadata-photos-exif xmlns=\"http://nextcloud.org/ns\"/><metadata-photos-gps xmlns=\"http://nextcloud.org/ns\"/><metadata-photos-original_date_time xmlns=\"http://nextcloud.org/ns\"/><metadata-photos-place xmlns=\"http://nextcloud.org/ns\"/><metadata-photos-size xmlns=\"http://nextcloud.org/ns\"/><metadata-files-live-photo xmlns=\"http://nextcloud.org/ns\"/><hidden xmlns=\"http://nextcloud.org/ns\"/><share-permissions xmlns=\"http://open-collaboration-services.org/ns\"/><share-permissions xmlns=\"http://open-cloud-mesh.org/ns\"/>";
+    let body = format!(
+        "<?xml version=\"1.0\"?>\n<d:searchrequest xmlns:d=\"DAV:\" xmlns:oc=\"http://owncloud.org/ns\" xmlns:nc=\"http://nextcloud.org/ns\">\n<d:basicsearch>\n    <d:select>\n        <d:prop>\n{props}\n        </d:prop>\n    </d:select>\n    <d:from>\n        <d:scope>\n            <d:href>/files/{username}</d:href>\n            <d:depth>infinity</d:depth>\n        </d:scope>\n    </d:from>\n    <d:where>\n        <d:like>\n            <d:prop><d:displayname/></d:prop>\n            <d:literal>%notes%</d:literal>\n        </d:like>\n    </d:where>\n</d:basicsearch>\n</d:searchrequest>"
+    )
+    .into_bytes();
+    let (status, resp) = http(server.addr, "SEARCH", "/remote.php/dav", &auth_slice, &body).await;
+    assert_eq!(status, 207, "SEARCH -> 207");
+    let xml = String::from_utf8_lossy(&resp);
+    assert!(
+        xml.contains("Documents/notes.md"),
+        "exact client body finds notes.md: {xml}"
+    );
+
+    server._handle.abort();
+    std::fs::remove_dir_all(&data_dir).ok();
+}
+
+/// `getRequestBodySearchMedia` shape: nested `d:and`/`d:or` with
+/// `d:like` on `d:getcontenttype` (`image/%`, `video/%`) plus
+/// `d:lt`/`d:gt` date bounds and `<d:limit><d:nresults>`.
+#[actix_web::test]
+async fn search_media_by_content_type_and_date_range() {
+    let data_dir = temp_data_dir("cs1-search-media");
+    let server = spawn_server(data_dir.clone()).await;
+    let (username, password, _) = seed_user(&server, "walter").await;
+    let auth = basic(&username, &password);
+    let auth_slice: [(String, String); 1] = [(auth.0.clone(), auth.1.clone())];
+    for (path, body) in [
+        (
+            "/remote.php/dav/files/walter/photo.jpg",
+            b"jpeg-bytes".as_slice(),
+        ),
+        (
+            "/remote.php/dav/files/walter/clip.mp4",
+            b"mp4-bytes".as_slice(),
+        ),
+        (
+            "/remote.php/dav/files/walter/notes.md",
+            b"# notes".as_slice(),
+        ),
+    ] {
+        let (status, _) = http(server.addr, "PUT", path, &auth_slice, body).await;
+        assert_eq!(status, 201, "PUT {path}");
+    }
+
+    let body = format!(
+        "<?xml version=\"1.0\"?>\n<d:searchrequest xmlns:d=\"DAV:\" xmlns:oc=\"http://owncloud.org/ns\" xmlns:nc=\"http://nextcloud.org/ns\">\n<d:basicsearch>\n<d:select>\n    <d:prop>\n<d:displayname /><d:getcontenttype /><d:getlastmodified />\n    </d:prop>\n</d:select>\n    <d:from>\n        <d:scope>\n            <d:href>/files/{username}</d:href>\n            <d:depth>infinity</d:depth>\n        </d:scope>\n    </d:from>\n    <d:orderby>\n        <d:order>\n            <d:prop><d:getlastmodified/></d:prop>\n            <d:descending/>\n        </d:order>\n    </d:orderby>\n    <d:where>\n        <d:and>\n        <d:or>\n            <d:like>\n                <d:prop><d:getcontenttype/></d:prop>\n                <d:literal>image/%</d:literal>\n            </d:like>\n            <d:like>\n                <d:prop><d:getcontenttype/></d:prop>\n                <d:literal>video/%</d:literal>\n            </d:like>\n        </d:or>\n        <d:or>\n            <d:and>\n                <d:lt>\n                    <d:prop><d:getlastmodified/></d:prop>\n                    <d:literal>2099-01-01T00:00:00Z</d:literal>\n                </d:lt>\n                <d:gt>\n                    <d:prop><d:getlastmodified/></d:prop>\n                    <d:literal>2000-01-01T00:00:00Z</d:literal>\n                </d:gt>\n            </d:and>\n        </d:or>\n        </d:and>\n    </d:where>\n    <d:limit>\n        <d:nresults>50</d:nresults>\n    </d:limit>\n</d:basicsearch>\n</d:searchrequest>"
+    )
+    .into_bytes();
+    let (status, resp) = http(server.addr, "SEARCH", "/remote.php/dav", &auth_slice, &body).await;
+    assert_eq!(status, 207, "SEARCH -> 207");
+    let xml = String::from_utf8_lossy(&resp);
+    assert!(xml.contains("photo.jpg"), "image hit: {xml}");
+    assert!(xml.contains("clip.mp4"), "video hit: {xml}");
+    assert!(!xml.contains("notes.md"), "text excluded: {xml}");
+
+    server._handle.abort();
+    std::fs::remove_dir_all(&data_dir).ok();
+}

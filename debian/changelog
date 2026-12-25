@@ -1,3 +1,13 @@
+my-jcloud (0.1.0-5) unstable; urgency=medium
+
+  * Fix SEARCH for media queries: the parser now collects every
+    d:where comparison (like on getcontenttype, lt/gt date bounds)
+    instead of keeping only the last literal, so NextcloudKit's
+    searchMedia body returns image/video hits instead of an empty
+    207. Add DEBUG logging of parsed search requests.
+
+ -- Joshua Taylor <sonicbphuct@gmail.com>  Fri, 25 Dec 2026 00:00:00 +0100
+
 my-jcloud (0.1.0-4) unstable; urgency=medium
 
   * WebDAV SEARCH and REPORT file search (CS1): RFC 5323
