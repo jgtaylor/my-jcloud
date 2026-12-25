@@ -7,7 +7,7 @@ Date: 2026-12-13 · Tree: `94da672` (phases 1–6 complete) · Status: audit onl
 Added 2026-12-24: D27–D29 + V5, cross-referenced from
 `docs/planning/CLIENT_API_GAPS.md` (CS1–CS6).
 Added 2026-12-25: D30–D31 + M8 flip, cross-referenced from
-`docs/planning/CLIENT_API_GAPS.md` (CS7–CS9; iOS-parity batch `103b42f`).
+`docs/planning/CLIENT_API_GAPS.md` (CS7–CS9; iOS-parity batch `5004220`).
 
 This document triages the gap between **my-jcloud as implemented** and the
 **real Nextcloud wire protocol** as exercised by the official clients. It
@@ -231,10 +231,10 @@ degrades a core feature; the rest fix documented-but-unwired behavior.
   (closed/open-ended/suffix forms), 416 + `bytes */<total>` for
   unsatisfiable ranges, `Accept-Ranges: bytes` on DAV GET/HEAD/OPTIONS and
   web-UI/share downloads. Resumable downloads (rclone etc.).
-- **D8. Upload staging cleanup** — NC has a 72 h TTL + background
+- **D8. Upload staging cleanup** (DONE — `5004220`) — NC has a 72 h TTL + background
   cleanup job; orphaned partial uploads accumulate forever once NG (M5)
   lands.
-- **D9. ETag granularity** — sha256(mtime|size) at 1 s granularity misses
+- **D9. ETag granularity** (DONE — `5004220`) — sha256(mtime|size) at 1 s granularity misses
   same-second same-size rewrites; consider a change counter or ctime.
 - **D10. `Depth: infinity` recursion** — we collapse to one level
   (`handlers.rs:274-277`); fine for the desktop client (lists per-dir with

@@ -3,9 +3,8 @@
 > **Status:** STATUS — current snapshot only. Rewrite wholesale; the full
 > work log lives in `docs/history/PROJECT_STATUS.md` (append-only).
 > **Authoritative for:** where the project stands right now.
-> **Last verified:** 2026-12-25 · committed on `main` (`103b42f`) · clean
-> tree · in sync with `origin/main` (`e418ad0`; this docs sync pushed
-> alongside)
+> **Last verified:** 2026-12-25 · committed on `main` (`5004220`) · clean
+> tree · in sync with `origin/main` (`714a3bc`) · unpushed: 1 (this docs sync)
 
 ## Commit-hash convention (new, 2026-12-23)
 

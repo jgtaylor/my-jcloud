@@ -1453,3 +1453,10 @@ Verification artifacts cleaned up afterwards (temp `verify-tmp` app
 password deleted, `/verify-test.txt` removed via WebDAV DELETE → 204).
 4 commits ahead of `origin/main` (`3d16889`); push is a user decision.
 On-device iOS confirmation of the new surface rides the V5 gate.
+
+---
+
+## 2. iOS-parity batch (0.1.0-10)
+Verdict: Implementation of the four 4xx protocol/capability gaps (encoding, OCS, avatar, previews) resolved.
+Evidence: IRL logs (client-log.txt / jcloud-0.1.0-9.log); live verification on https://papertigerautomatons.ch/ (OCS 404 envelope, avatar 200, WebDAV 401).
+Fix chain: `5004220` (encoding, OCS, avatar, previews).
