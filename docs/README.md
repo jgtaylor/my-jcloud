@@ -23,6 +23,7 @@ docs/
 │   ├── FEATURE_TRIAGE.md        (M/D/V items + acceptance criteria)
 │   ├── OPTIMIZATION_CANDIDATES.md (tiered candidates + checkboxes)
 │   ├── CLIENT_API_GAPS.md       (CS items: SEARCH/REPORT, avatars, OCS apps)
+│   ├── SECURITY_TRIAGE.md       (security-review findings: triage + closure log)
 │   ├── PLUGIN_ARCHITECTURE.md   (PA items: plugin options, parity roadmap)
 │   └── implementation-gantt.html (dated Gantt: 4 h/workday, choice colors)
 ├── history/             ← append-only; never rewrite older entries
@@ -33,6 +34,8 @@ docs/
 └── reviews/             ← immutable dated snapshots
     ├── Muse-Glimmer-SEC-ARCH-REVIEW.md
     ├── JCLOUD-MEDIA-AUDIT-2026-12-22.md
+    ├── MY-JCLOUD-{DOC-AMBIGUITY,ERRORS,GUIDES,LSP-DOCS,NAMING}-
+    │   AUDIT-2026-12-23.md  (audit suite; absorbed into planning/*)
     └── NC-RESEARCH-2026-12-24-{core-architecture,caldav-carddav,
         document-editing,rust-plugin-runtimes}.md  (Nextcloud parity research)
 ```
@@ -57,8 +60,8 @@ docs/
 - **One question per doc.** If two docs answer the same question, merge or
   delete one and leave a pointer.
 - **Item IDs are stable.** `STATUS.md`, `planning/*` reference each other by
-  item ID (M1–M11, D1–D26, V1–V3, tier numbers) — never renumber, never
-  duplicate prose.
+  item ID (M1–M11, D1–D31, V1–V5, CS1–CS9, PA1–PA4, tier numbers) — never
+  renumber, never duplicate prose.
 - **`STATUS.md` is the only place "where are we" lives.** It is a snapshot:
   rewrite it wholesale; history goes in `history/PROJECT_STATUS.md`.
 - **`planning/FEATURE_TRIAGE.md` is the only place acceptance criteria live.**

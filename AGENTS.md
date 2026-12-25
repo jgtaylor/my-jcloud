@@ -15,7 +15,7 @@
 ## Coding Workflow for OpenCode
 - Before writing new endpoints, check `docs/reference/API_SPEC.md` for required Nextcloud XML/JSON schemas.
 - Run `cargo check` and `cargo test` after implementing each module.
-- Keep modules cleanly separated under `src/`: `api/`, `webdav/`, `admin/`, `auth/`, `db/`, `ssh_rsync/`, `config/`.
+- Keep modules cleanly separated under `src/`: `api/`, `auth/`, `config/`, `db/`, `ssh_rsync/`, `web/` (web UI; the admin UI lives in `web/admin.rs`), `webdav/`.
 - **Workspace exception:** `crates/jcloud-media/` is a workspace member library that owns all media file-format knowledge (EXIF/ID3/MP4/EBML/RIFF/FLAC parsing, media-kind classification). Format logic belongs there — not in `src/` — and is consumed only through its five public items (`MetaEntry`, `media_kind`, `gather`, `cover_art`, `parse_duration_secs`). See `docs/reference/MEDIA_CRATE.md`. The single-binary delivery rule still holds: workspace members link statically into `target/release/my-jcloud`.
 
 ## Commit-hash convention (new, 2026-12-23)
@@ -33,7 +33,7 @@ This extends the existing "Last verified: date + commit" rule for reference docs
   - **Web Framework:** `actix-web` `4.23.0` + `tokio` `1.54.2` [1.2.3, 3.2.3]
   - **Frontend:** Server-side rendered templates (`askama`) + `HTMX` + `Alpine.js` + `Tailwind CSS` (templates embedded into the binary by `askama`; `sqlx::migrate!` embeds migrations — no `rust-embed` dependency)
     - **Templating:** `askama` `0.16.1` [1.5.1]
-    - **Frontend (No-Bundler):** `HTMX` `2.x` (with `hx-alpine-compat`), `Alpine.js` `3.17.6`, `Tailwind CSS` `4.3.5` (standalone CLI or CDN) [2.5.1, 2.5.2, 2.5.3, 3.5.2]
+    - **Frontend (No-Bundler):** `HTMX` `2.0.4`, `Alpine.js` `3.17.6` (CDN tags in `templates/base.html`), `Tailwind CSS` 4.x via the unpinned browser CDN `@tailwindcss/browser@4` [2.5.1, 2.5.2, 2.5.3, 3.5.2]
 - **Database:** SQLite via `sqlx` `0.9.1` (compile-time checked queries, WAL mode enabled) [1.3.2]
 - **WebDAV:** Custom Actix handlers (no `dav-server` dependency) adapted for Nextcloud XML namespaces (`oc:`, `nc:`) [1.4.1]
 - **Configuration:** `figment` crate supporting `config.toml` + `MYJCLOUD_*` environment variable overrides
@@ -41,9 +41,9 @@ This extends the existing "Last verified: date + commit" rule for reference docs
 - **Auth & Config:** `argon2` `0.6.0` (Argon2id hashing), `figment` `0.10.19` (`config.toml` + `MYJCLOUD_*` env overrides) [2.3.1, 3.4.1]
   - **Reverse Proxy & SSO:** Caddy `2.x` + Authelia `4.39.28` [3.6.1, 3.6.2]
 - **Container Runtime:** Rootless Podman (Multi-stage `Containerfile` using `rust:1.99-slim-trixie` -> `debian:trixie-slim`)
-- **Debian Versioned Package:** Debian package build using the skill debian-packaging (available in `~/agents/skills/debian-packaging`)
+- **Debian Versioned Package:** Debian package build using the skill debian-packaging (available in `~/.agents/skills/debian-packaging`)
 
 ## Important Crate Notes for OpenCode
 - **SQLx `0.9.x` API:** Note that `sqlx 0.9` uses `sqlx::raw_sql("<SQL>").execute(...)` for raw execution and requires `SqlSafeStr` for `query*()` functions [1.3.4].
 - **Actix-Web `4.23` MSRV:** Requires Rust `1.89.0` or newer [1.2.1, 1.2.3]. Use Edition 2024 syntax (`let` chains, async closures) freely [2.4.1, 2.4.3].
-- **Tailwind CSS `4.3.5`:** Uses CSS-first configuration (`@import "tailwindcss";`) rather than legacy `tailwind.config.js`.
+- **Tailwind CSS 4.x (browser CDN):** unpinned `@tailwindcss/browser@4`; CSS-first configuration via the `<style type="text/tailwindcss">` block in `templates/base.html` rather than legacy `tailwind.config.js`.
