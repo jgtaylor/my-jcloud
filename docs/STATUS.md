@@ -3,8 +3,8 @@
 > **Status:** STATUS — current snapshot only. Rewrite wholesale; the full
 > work log lives in `docs/history/PROJECT_STATUS.md` (append-only).
 > **Authoritative for:** where the project stands right now.
-> **Last verified:** 2026-12-25 · committed on `main` (`5004220`) · clean
-> tree · in sync with `origin/main` (`714a3bc`) · unpushed: 1 (this docs sync)
+> **Last verified:** 2026-12-25 · committed on `main` (`c198388`) · clean
+> tree · `origin/main` at `51aab65` · unpushed: 2 (`c198388`, this docs sync)
 
 ## Commit-hash convention (new, 2026-12-23)
 
@@ -115,16 +115,19 @@ Detail and rationale: `docs/history/PROJECT_STATUS.md` §§3–4.
 
 ## Verified state (latest)
 
-- **Tests:** 131/131 green on `main` (`103b42f`) — `cargo test
-  --workspace` re-run 2026-12-25 after the iOS-parity batch (my-jcloud
-  109: lib unit 34, `auth_flow` 6, `discovery` 3, `ssh_rsync` 4,
-  `web_ui` 29, `webdav` 33 — incl. the NextcloudKit media-search body
-  fixture; plus `crates/jcloud-media`). Breakdown:
-  `docs/history/PROJECT_STATUS.md` §3.
-- **Clippy:** `--all-targets -D warnings` clean (re-run 2026-12-23 after
-  every LDP commit). `cargo fmt --check` clean for the whole tree.
-- **Working tree:** clean at `103b42f` + this record. In sync with
-  `origin/main` (pushed 2026-12-25).
+- **Tests:** 138/138 green on `main` (`c198388`) — `cargo test
+  --workspace` re-run 2026-12-25 after the web-UI restructure
+  (my-jcloud 113: lib unit 34, `auth_flow` 6, `discovery` 3,
+  `ssh_rsync` 4, `web_ui` 29, `webdav` 37 — the 4 iOS-parity tests
+  `5004220` added were missing from the previous 33-count; plus
+  `crates/jcloud-media` 25, incl. the `parse_duration_secs`
+  round-trip tests). Breakdown: `docs/history/PROJECT_STATUS.md` §3 +
+  the 2026-12-25 work-log entry.
+- **Clippy:** `--workspace --all-targets` clean — 0 warnings (re-run
+  2026-12-25 after the restructure). `cargo fmt --check` clean for the
+  whole tree; `cargo doc -p jcloud-media` zero warnings.
+- **Working tree:** clean at `c198388` + this record. `origin/main` at
+  `51aab65`; the push is a user decision.
 - **Production `0.1.0-9` (2026-12-25):** installed on `cloud1` behind the
   Apache2 proxy; migrations 0005–0007 applied (`success=1`); server-side
   curl verification of the iOS-parity surface — `files_sharing`

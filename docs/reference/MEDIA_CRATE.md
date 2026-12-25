@@ -2,7 +2,7 @@
 
 > **Status:** REFERENCE · edit in place, keep in sync with code.
 > **Authoritative for:** the `jcloud-media` workspace crate — public API and format ownership.
-> **Last verified:** 2026-12-22 · uncommitted on `main` (`415c507`).
+> **Last verified:** 2026-12-25 · committed on `main` (`c198388`).
 
 `crates/jcloud-media/` is a workspace member of the my-jcloud repo. It owns
 **all file-format knowledge** for the web viewer's media features: metadata
@@ -35,13 +35,14 @@ actix/sqlx dependencies, which made it an obvious extraction candidate:
    (12 at the §2.6n split; grew with the 2026-12-22 audit fixes, §2.6y).
 3. **A seam for the D26 roadmap.** Seek-based/tail-read parsing (the 1.1 GB
    mkv RAM spike), structured metadata results, and a future WASM player all
-   land *inside* this crate without touching the app's call sites — the four
+   land *inside* this crate without touching the app's call sites — the
    public items are deliberately signature-stable (§3).
 
 The split (commit `82475a8`) was mechanical: code moved verbatim into
 format-scoped modules, behavior and test counts unchanged (62 total: 12 in the
 crate, 50 in the app). The audit fixes (§2.6y) grew it to 22 crate tests
-(95 workspace total).
+(95 workspace total); the video frame grabber's duration parser
+(`parse_duration_secs`, 2026-12-25) grew it to 25 (138 workspace total).
 
 ## 2. Layout & module responsibilities
 
@@ -60,7 +61,7 @@ crates/jcloud-media/
 
 | Module  | Formats | Key functions | Unit tests |
 |---------|---------|---------------|------------|
-| `util`  | — | `entry`, `be_u16/u32/u64`, `le_u16/u32/u64`, `ascii`, `fmt_duration` | — |
+| `util`  | — | `entry`, `be_u16/u32/u64`, `le_u16/u32/u64`, `ascii`, `fmt_duration`, `parse_duration_secs` | `parse_duration_secs_inverts_fmt_duration`, `parse_duration_secs_shapes_and_garbage` |
 | `exif`  | JPEG APP1, PNG eXIf, WebP RIFF-EXIF, raw TIFF, HEIF/AVIF fallback | `tiff_walk`, `ifd_value`, `exif_label`, `jpeg_meta`, `png_meta`, `webp_meta`, `tiff_meta`, `heif_meta`, `dimensions` | `tiff_short_entries_do_not_panic`, `exif_jpeg_make_model` |
 | `id3`   | MP3 (ID3v2.2/3/4, ID3v1) | `id3v2_parse`, `mp3_meta`, `id3v1_parse`, `decode_id3_text`, `desync` | `id3v2_text_frames`, `id3v2_utf16_frames`, `id3v1_fallback`, `id3v2_cover_art`, `id3v2_cover_art_utf16_description` |
 | `audio` | FLAC, Ogg (Vorbis/Opus), RIFF/WAVE | `flac_meta`, `flac_picture`, `ogg_meta`, `riff_meta`, `vorbis_comment` | `flac_streaminfo_and_comments`, `wav_info_chunks` |
@@ -69,12 +70,14 @@ crates/jcloud-media/
 
 Internal visibility is `pub(crate)` at most: only the format entry points
 called from `lib.rs`'s dispatch are crate-visible; everything else is private
-to its module. Tests are white-box (they call module internals directly), so
-they live inside the crate, colocated per module.
+to its module. The one exception is `parse_duration_secs`, `pub` in `util`
+and re-exported from `lib.rs`, because it is the inverse of `fmt_duration`
+and must stay beside it. Tests are white-box (they call module internals
+directly), so they live inside the crate, colocated per module.
 
 ## 3. Public API
 
-Exactly four items — this surface is the contract with the server:
+Exactly five items — this surface is the contract with the server:
 
 ```rust
 /// One metadata item: display label + value, order preserved as returned.
@@ -90,9 +93,14 @@ pub fn gather(path: &Path) -> Vec<MetaEntry>;
 
 /// First embedded cover picture as (mime, bytes); None when absent.
 pub fn cover_art(path: &Path) -> Option<(String, Vec<u8>)>;
+
+/// Parse a `Duration` metadata value this crate emits ("H:MM:SS", or
+/// "M:SS" under an hour; a bare number is accepted too) into seconds.
+/// None on anything unparseable.
+pub fn parse_duration_secs(value: &str) -> Option<f64>;
 ```
 
-How `src/web/files.rs` consumes them (the only consumer):
+How `src/web/files/` consumes them (the only consumer):
 
 - `gather(&abs)` → `meta_entries` for the Details box of the media preview
   page (`/files/edit?dir=…&file=…`), rendered as label/value rows.
@@ -102,11 +110,14 @@ How `src/web/files.rs` consumes them (the only consumer):
 - `media_kind(&name, &mime)` → UI branching: which player element the preview
   page mounts, whether a thumbnail is attempted, and the `media_kind` field
   in the `/files/tree` JSON.
+- `parse_duration_secs(&entry.value)` → seconds for the ffmpeg seek point of
+  the video frame grab in the `/files/thumb` handler (the inverse of the
+  crate's own `Duration` formatting).
 
 **Stability note:** the `&Path` signatures are intentional. Future evolution
 (seek-based parsing, a structured result with typed duration/dimension/codec
 fields, reader-based variants) should land as *new* items or crate-internal
-changes first, so the app's five call sites never need to move.
+changes first, so the app's call sites never need to move.
 
 ## 4. Engineering choices & trade-offs
 
@@ -151,9 +162,11 @@ a major browser can play natively.
 
 **Pre-rendered strings, not structured metadata.** `MetaEntry` carries
 display-ready label/value strings because the only consumer renders a
-`<dl>`. A typed result (duration in seconds, dimensions as `(u32, u32)`,
-codecs as enums) is deferred — no consumer needs it yet, and adding it later
-is additive (§3 stability note).
+`<dl>`. A typed result (dimensions as `(u32, u32)`, codecs as enums) is
+deferred — no consumer needs it yet. The one typed need that did arrive
+(duration in seconds, for the video frame grabber's seek point) landed
+additively as `parse_duration_secs`, the inverse of `fmt_duration`;
+`MetaEntry` itself still carries display strings (§3 stability note).
 
 **White-box fixture tests, no corpus in the repo.** The 22 unit tests build
 synthetic containers byte-by-byte (hand-rolled ID3v2.3/4 frames, a little-
@@ -170,8 +183,11 @@ instead — see PROJECT_STATUS §2.6l/§2.6m.
   D26 follow-up). The module split means the fix — seek-based parsing, or
   tail-reading ID3v1/EBML `Tags` — happens inside `ebml.rs`/`id3.rs` with no
   API change.
-- **No video frame grabs.** Thumbnails for videos come from cover art only;
-  an ffmpeg-based grabber is a D26 roadmap item.
+- **Video frames come from system `ffmpeg`, not the crate.** The
+  `/files/thumb` handler grabs one representative frame per video via the
+  system `ffmpeg` binary (debian/control Recommends), seeking with the
+  `Duration` metadata this crate reports; absent ffmpeg the grid degrades to
+  a placeholder. The crate itself ships no codec stack.
 - **Browser playback codecs are out of scope.** EAC3/HEVC in mkv plays
   degraded in Firefox (no native decoders); the user accepted this — the WASM
   player (D26) is the long-term answer. The crate only reports what is in the
@@ -180,14 +196,14 @@ instead — see PROJECT_STATUS §2.6l/§2.6m.
 ## 6. Development
 
 ```sh
-cargo test -p jcloud-media                              # 22 crate tests
-cargo test --workspace                                 # 95 total (22 + 73)
+cargo test -p jcloud-media                              # 25 crate tests
+cargo test --workspace                                 # 138 total (25 + 113)
 cargo clippy --workspace --all-targets -- -D warnings   # zero-warning bar
 ```
 
 Adding a new format: create a module under `src/`, move its parsing there,
 add one dispatch arm to `gather` (and `cover_art` if it can carry pictures),
-and add a fixture test. Keeping the public surface at four items is a feature
+and add a fixture test. Keeping the public surface at five items is a feature
 — resist adding format-specific getters to `lib.rs`.
 
 MSRV 1.89 / edition 2024, matching the app. The crate has no runtime assets

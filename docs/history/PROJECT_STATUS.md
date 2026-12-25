@@ -1460,3 +1460,18 @@ On-device iOS confirmation of the new surface rides the V5 gate.
 Verdict: Implementation of the four 4xx protocol/capability gaps (encoding, OCS, avatar, previews) resolved.
 Evidence: IRL logs (client-log.txt / jcloud-0.1.0-9.log); live verification on https://papertigerautomatons.ch/ (OCS 404 envelope, avatar 200, WebDAV 401).
 Fix chain: `5004220` (encoding, OCS, avatar, previews).
+
+---
+
+### 2026-12-25 — Web-UI restructure: module split, chrome consolidation, ZIP/upload extraction
+Verdict: Behavior-preserving restructure of the web-UI code landed — no wire, URL, JSON, or template-contract changes; no functionality removed.
+Evidence: `cargo test --workspace` 138/138 green (my-jcloud 113: lib 34, auth_flow 6, discovery 3, ssh_rsync 4, web_ui 29, webdav 37; jcloud-media 25); `cargo clippy --workspace --all-targets` 0 warnings; `cargo fmt --check` clean; `cargo doc -p jcloud-media` 0 warnings. Test-count correction: the previous snapshot's 131/109 predated the 4 webdav tests `5004220` added (33→37).
+Fix chain: `c198388` (files.rs 2,488 lines → module root + actions/shares/upload/api/thumbs/media/editor submodules with stable re-exports; web_context/wants_json/auth_error → web/mod.rs; ZIP encoder → web/zip.rs; PageContext carries all base.html chrome across the 7 page templates; upload decomposed into stage/quota-gate/commit helpers; jcloud-media gains parse_duration_secs as its fifth public item + round-trip tests; workspace-wide import consolidation + tempfile TempDir fixtures; AGENTS.md commit-hash convention).
+
+---
+
+### 2026-12-25 — Rust-rules audit follow-ups: fixtures RAII + import hygiene
+Verdict: The repo-wide rust-rules audit (temp dirs, locks, panics, arithmetic, `std::env::temp_dir` use) landed its two in-scope fixes; the remaining findings are deliberate deviations, recorded below so they stop re-surfacing.
+Evidence: `cargo test --workspace` 138/138 green on both passes; every test fixture now cleans up after itself even on panics; `cargo fmt --check` + `cargo clippy --workspace --all-targets` clean.
+Fix chain: `c198388` (8 fixtures in `tests/{auth_flow,discovery,ssh_rsync,web_ui,webdav}.rs` switched from `std::env::temp_dir().join(...)` to `tempfile::TempDir` via a shared `temp_data_dir` helper — `tempfile` added to `[dev-dependencies]`; workspace-wide `rustfmt` import consolidation `imports_granularity = "Crate"`, 41 files; the `sha2::Digest` mid-file import hoisted in `src/web/admin.rs`).
+Known deviations (unchanged, not oversights): `tests/ssh_rsync.rs` keeps `std::env::temp_dir()` for its rsync fixture tree; `src/webdav/handlers.rs` `remove_dir_all` on a user-scoped path; `Arc<Mutex<...>>` retained at the audit-flagged sites where a channel would change the call shape.

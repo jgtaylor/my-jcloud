@@ -2,7 +2,7 @@
 
 > **Status:** REFERENCE · edit in place, keep in sync with code.
 > **Authoritative for:** how the system is wired together (topology, protocols, data flow).
-> **Last verified:** 2026-12-21 · commit `4318c63` (main).
+> **Last verified:** 2026-12-25 · commit `c198388` (main).
 
 ## 1. High-Level Topology
 `my-jcloud` runs as a single rootless Podman container behind Caddy and Authelia.
@@ -84,8 +84,9 @@ my-jcloud/
 ```
 
 `jcloud-media` is the sole module that owns file-format knowledge: metadata
-extraction (`gather`), cover-art lookup (`cover_art`), and media-kind
-classification (`media_kind`). The app crate consumes it through those three
+extraction (`gather`), cover-art lookup (`cover_art`), media-kind
+classification (`media_kind`), and duration-string parsing
+(`parse_duration_secs`). The app crate consumes it through those four
 functions plus `MetaEntry`; it holds no HTTP, database, or auth concerns.
 Everything still links into the single `target/release/my-jcloud` binary —
 the workspace split is a source-organization boundary, not a deployment one.
