@@ -12,7 +12,7 @@ Rules-Requires-Root: no
 Package: my-jcloud
 Architecture: any
 Depends: ${shlibs:Depends}, ${misc:Depends}, rsync, adduser
-Recommends: sqlite3, zstd
+Recommends: sqlite3, zstd, ffmpeg
 Description: lightweight Nextcloud-compatible storage server (WebDAV + rsync-over-SSH)
  my-jcloud is a single-binary, lightweight, high-performance storage server
  written in Rust. It speaks the Nextcloud wire protocol — WebDAV with

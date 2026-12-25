@@ -1,3 +1,27 @@
+my-jcloud (0.1.0-10) unstable; urgency=medium
+
+  * iOS IRL-test follow-up (2026-12-25): four protocol/preview fixes
+    from the paired client+server log audit.
+  * PROPFIND hrefs are percent-encoded per segment (the same encoder
+    SEARCH hrefs have used since 0c570a4): a name carrying a literal
+    `%` or other reserved characters now survives the client's
+    decode → re-encode → GET round trip. `e%12.dat` previously emitted
+    a bare href whose follow-up GET 404'd.
+  * The unknown-app OCS catch-all now matches all methods: POST/PUT/
+    DELETE probes at unimplemented app paths answer the OCS 404
+    envelope instead of actix's bare 405 (the iOS client probes
+    `apps/dav/api/v1/direct`).
+  * New avatar route `/remote.php/dav/avatars/{user}/{size[.png]}` —
+    the shape the iOS share sheet probes; the numeric stem is accepted
+    with or without a file extension.
+  * `core/preview` and `/files/thumb` now also render video (one
+    representative frame via the system ffmpeg, seeking to ~10% of the
+    container duration; ffmpeg joins Recommends) and SVG (rasterized
+    with resvg). Previously .mov answered 404 and .svg 400, so the iOS
+    media grid showed placeholders for both.
+
+ -- Joshua Taylor <sonicbphuct@gmail.com>  Fri, 25 Dec 2026 18:04:36 +0100
+
 my-jcloud (0.1.0-9) unstable; urgency=medium
 
   * SEARCH media results: every hit now carries `nc:has-preview`,

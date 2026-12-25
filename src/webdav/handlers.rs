@@ -117,7 +117,11 @@ pub async fn path_fallback(
     // envelope and `index.php/` / `apps/` / `core/` a plain 404, instead of
     // a misleading files-tree dispatch + 404 (CS5). Registered routes win
     // first, so only unknown URLs under these prefixes reach this guard.
-    let rel = req.path().trim_start_matches('/').to_string();
+    // `req.path()` is raw (actix only decodes the `web::Path` extractor),
+    // so this is the one dispatch entry that must decode itself.
+    let rel = storage::percent_decode(req.path())
+        .trim_start_matches('/')
+        .to_string();
     match rel.split('/').next().unwrap_or_default() {
         "ocs" => return ocs::ocs_not_found_response(&req),
         "index.php" | "apps" | "core" => return HttpResponse::NotFound().finish(),
@@ -343,9 +347,13 @@ async fn run(
     }
     let username = username.unwrap_or(&user.username);
 
-    let rel = storage::percent_decode(rel_path_raw)
-        .trim_matches('/')
-        .to_string();
+    // `rel_path_raw` arrives already percent-decoded: every route-matched
+    // caller extracts it through actix's `web::Path`, which fully decodes
+    // dynamic segments. Decoding again here double-decoded names carrying a
+    // literal `%` (`e%2512.dat` → `e\x12.dat` instead of `e%12.dat`); the
+    // one raw caller (`path_fallback`, which reads `req.path()` directly)
+    // decodes explicitly before dispatching.
+    let rel = rel_path_raw.trim_matches('/').to_string();
     let root = match tree {
         DavTree::Files => storage::user_root(config, username),
         DavTree::Staging => storage::user_uploads_root(config, username),
@@ -662,10 +670,17 @@ async fn propstat(
         .unwrap_or(abs)
         .to_string_lossy()
         .to_string();
+    // Percent-encode each path segment (RFC 3986 unreserved set) so a
+    // literal `%` in a name survives the client's decode → re-encode →
+    // request round trip (`e%12.dat` must emit as `e%2512.dat`; the IRL
+    // test of 2026-12-25 showed a bare `%` href 404ing on the follow-up
+    // GET). xml_escape afterwards is a no-op on the encoded output but
+    // keeps the multistatus template safe regardless.
     let href = if rel.is_empty() {
         format!("{prefix}/")
     } else {
-        format!("{prefix}/{}", xml_escape(&rel))
+        let encoded: Vec<String> = rel.split('/').map(storage::percent_encode_segment).collect();
+        format!("{prefix}/{}", xml_escape(&encoded.join("/")))
     };
 
     let meta = std::fs::metadata(abs).map_err(|e| fs_error(e, abs))?;

@@ -1435,8 +1435,93 @@ pub async fn thumb(
     .await
 }
 
+/// Parse a jcloud-media `Duration` metadata value ("H:MM:SS" or "M:SS")
+/// into seconds. `None` on anything unparseable.
+fn parse_duration_secs(value: &str) -> Option<f64> {
+    let nums: Vec<f64> = value
+        .split(':')
+        .filter_map(|p| p.trim().parse().ok())
+        .collect();
+    match nums.len() {
+        3 => Some(nums[0] * 3600.0 + nums[1] * 60.0 + nums[2]),
+        2 => Some(nums[0] * 60.0 + nums[1]),
+        1 => Some(nums[0]),
+        _ => None,
+    }
+}
+
+/// One representative video frame as JPEG via the system `ffmpeg`
+/// (debian/control Recommends; absent ffmpeg → the caller's error
+/// mapping degrades the grid to a placeholder, as before). Seeks to ~10%
+/// of the container duration (jcloud-media metadata) so the frame skips
+/// the fade-in; 1s when the duration is unknown or unparseable.
+fn video_frame_jpeg(abs: &Path, width: u32) -> Result<Vec<u8>, AppError> {
+    let seek = gather(abs)
+        .iter()
+        .find(|e| e.label == "Duration")
+        .and_then(|e| parse_duration_secs(&e.value))
+        .map(|d| (d * 0.1).clamp(0.5, 30.0))
+        .unwrap_or(1.0);
+    let out = std::process::Command::new("ffmpeg")
+        .args(["-hide_banner", "-loglevel", "error", "-ss", &format!("{seek:.2}"), "-i"])
+        .arg(abs)
+        .args([
+            "-frames:v",
+            "1",
+            "-vf",
+            &format!("scale={width}:-2"),
+            "-q:v",
+            "5",
+            "-f",
+            "image2pipe",
+            "-vcodec",
+            "mjpeg",
+            "-",
+        ])
+        .output()
+        .map_err(|e| AppError::Internal(format!("ffmpeg spawn failed: {e}")))?;
+    if out.stdout.is_empty() {
+        return Err(AppError::NotFound("no video frame extracted".to_string()));
+    }
+    Ok(out.stdout)
+}
+
+/// Rasterize an SVG source at `width` px (aspect preserved) and
+/// JPEG-encode it, so SVG entries get grid thumbnails like real
+/// Nextcloud. resvg is pure Rust; render failures map through the
+/// caller's error mapping (400/404) exactly like undecodable images.
+fn svg_to_jpeg(source: &[u8], width: u32) -> Result<Vec<u8>, AppError> {
+    let opt = resvg::usvg::Options::default();
+    let tree = resvg::usvg::Tree::from_data(source, &opt, &resvg::usvg::Resolvers::default())
+        .map_err(|e| AppError::BadRequest(format!("could not decode: {e}")))?;
+    let size = tree.size();
+    let tree_w = size.width().max(1.0);
+    let tree_h = size.height().max(1.0);
+    let scale = width as f32 / tree_w;
+    let out_h = (tree_h * scale).round().clamp(1.0, 8192.0) as u32;
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(width, out_h)
+        .ok_or_else(|| AppError::BadRequest("svg render surface too large".to_string()))?;
+    resvg::render(
+        &tree,
+        resvg::tiny_skia::Transform::from_scale(scale, scale),
+        &mut pixmap.as_mut(),
+    );
+    let rgba = image::RgbaImage::from_raw(width, out_h, pixmap.data().to_vec())
+        .ok_or_else(|| AppError::Internal("svg raster buffer mismatch".to_string()))?;
+    // The JPEG encoder takes RGB8, not RGBA8.
+    let img = image::DynamicImage::from(rgba).to_rgb8();
+    let mut jpeg: Vec<u8> = Vec::new();
+    img.write_to(
+        &mut std::io::Cursor::new(&mut jpeg),
+        image::ImageFormat::Jpeg,
+    )
+    .map_err(|e| AppError::Internal(format!("jpeg encode failed: {e}")))?;
+    Ok(jpeg)
+}
+
 /// Serve a JPEG thumbnail for `rel` at `width`, from the shared cache.
-/// Image files render directly; audio files render embedded cover art.
+/// Images render directly; audio renders embedded cover art; video
+/// renders one frame via the system ffmpeg; SVG rasterizes via resvg.
 async fn serve_thumb(
     req: HttpRequest,
     pool: web::Data<sqlx::SqlitePool>,
@@ -1496,20 +1581,29 @@ async fn serve_thumb(
         // picture for audio that carries cover art. Validated here so a
         // non-media type costs no I/O; the read itself moves into the
         // blocking task below (a large image is heavy I/O on the worker).
-        match media_kind(&name, &mime) {
-            Some("image") | Some("audio") => {}
+        let kind = media_kind(&name, &mime);
+        match kind {
+            Some("image") | Some("audio") | Some("video") => {}
             _ => {
                 return Err(AppError::NotFound(
                     "no thumbnail for this file type".to_string(),
                 ));
             }
         }
-        let want_cover = media_kind(&name, &mime) == Some("audio");
+        let want_cover = kind == Some("audio");
+        let is_video = kind == Some("video");
 
         // Read source, check dimensions, decode, downscale (never upscale),
         // JPEG-encode — all on a blocking thread: decoding a multi-megapixel
         // photo is milliseconds of CPU and a large image read is heavy I/O.
         let jpeg: Vec<u8> = tokio::task::spawn_blocking(move || -> Result<Vec<u8>, AppError> {
+            // Video: one representative frame via the system ffmpeg
+            // (Recommends in debian/control). Absent ffmpeg or an
+            // undecodable frame maps to the caller's 404/400 — the grid
+            // degrades to a placeholder exactly as before.
+            if is_video {
+                return video_frame_jpeg(&abs, width);
+            }
             let source: Vec<u8> = if want_cover {
                 cover_art(&abs)
                     .map(|(_, bytes)| bytes)
@@ -1517,6 +1611,11 @@ async fn serve_thumb(
             } else {
                 std::fs::read(&abs).map_err(AppError::Io)?
             };
+            // SVG: the `image` crate has no SVG decoder; rasterize with
+            // resvg so SVG entries get grid thumbnails too.
+            if mime == "image/svg+xml" {
+                return svg_to_jpeg(&source, width);
+            }
             let reader = image::ImageReader::new(std::io::Cursor::new(&source))
                 .with_guessed_format()
                 .map_err(|err| AppError::BadRequest(format!("could not decode: {err}")))?;
@@ -1613,8 +1712,9 @@ pub struct PreviewQuery {
 
 /// `GET /index.php/core/preview?fileId=…&x=…&y=…` — JPEG preview for
 /// the iOS Photos grid. Resolves the file id against the index, then
-/// serves through the shared thumbnail cache. Only image/audio files
-/// (cover art) can be previewed; anything else answers 404, matching
+/// serves through the shared thumbnail cache. Images, audio (cover art),
+/// SVG (rasterized via resvg) and video (one frame via the system
+/// ffmpeg) can be previewed; anything else answers 404, matching
 /// Nextcloud when no preview provider exists for the type.
 pub async fn preview(
     req: HttpRequest,

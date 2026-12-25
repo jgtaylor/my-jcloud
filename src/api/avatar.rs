@@ -246,12 +246,30 @@ pub async fn avatar_legacy(
     serve(req, pool, path.into_inner()).await
 }
 
+/// `GET /remote.php/dav/avatars/{user}/{size}` — the shape the iOS share
+/// sheet probes; may carry a file extension (`128.png`), stripped in
+/// [`serve`].
+#[actix_web::get("/remote.php/dav/avatars/{user}/{size}")]
+pub async fn avatar_dav(
+    req: HttpRequest,
+    pool: web::Data<sqlx::SqlitePool>,
+    path: web::Path<(String, String)>,
+) -> HttpResponse {
+    serve(req, pool, path.into_inner()).await
+}
+
 async fn serve(
     req: HttpRequest,
     pool: web::Data<sqlx::SqlitePool>,
     (username, size_str): (String, String),
 ) -> HttpResponse {
-    let Ok(parsed) = size_str.parse::<u32>() else {
+    // Tolerate a trailing file extension (`128.png` — the shape the iOS
+    // share sheet probes); the numeric stem is what the renderer consumes.
+    let stem = size_str
+        .rsplit_once('.')
+        .filter(|&(_, ext)| matches!(ext, "png" | "jpg" | "jpeg" | "gif" | "webp"))
+        .map_or(size_str.as_str(), |(stem, _)| stem);
+    let Ok(parsed) = stem.parse::<u32>() else {
         return HttpResponse::BadRequest().finish();
     };
     let size = parsed.clamp(MIN_SIZE, MAX_SIZE);

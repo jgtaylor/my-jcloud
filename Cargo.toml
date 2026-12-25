@@ -80,6 +80,11 @@ mime_guess = "2.0"
 # [workspace.dependencies] (see above).
 image = { workspace = true }
 jcloud-media = { path = "crates/jcloud-media" }
+# SVG rasterization for thumbnails (the iOS grid previews .svg entries).
+# Pure Rust (usvg + tiny-skia + fontdb), no system libraries. Video
+# thumbnails deliberately go through the system ffmpeg instead of a crate
+# (debian/control: Recommends ffmpeg).
+resvg = "0.51"
 
 # Database (SQLite)
 sqlx = { version = "0.9.1", features = ["runtime-tokio", "sqlite", "uuid", "chrono", "migrate"] }

@@ -119,6 +119,7 @@ async fn spawn_server_with(data_dir: PathBuf, version: Option<&str>) -> TestServ
             )
             .service(my_jcloud::api::avatar::avatar_index_php)
             .service(my_jcloud::api::avatar::avatar_legacy)
+            .service(my_jcloud::api::avatar::avatar_dav)
             .service(my_jcloud::api::apps::dashboard::widgets)
             .service(my_jcloud::api::apps::dashboard::widget_items)
             .service(my_jcloud::api::apps::search_providers::providers)
@@ -134,11 +135,11 @@ async fn spawn_server_with(data_dir: PathBuf, version: Option<&str>) -> TestServ
             )
             .service(
                 web::resource("/ocs/v2.php/apps/{tail:.*}")
-                    .route(web::get().to(my_jcloud::api::apps::unknown_app)),
+                    .route(web::route().to(my_jcloud::api::apps::unknown_app)),
             )
             .service(
                 web::resource("/ocs/v1.php/apps/{tail:.*}")
-                    .route(web::get().to(my_jcloud::api::apps::unknown_app)),
+                    .route(web::route().to(my_jcloud::api::apps::unknown_app)),
             )
             .service(
                 web::resource("/remote.php/dav/files/{username}")
@@ -3590,6 +3591,254 @@ async fn search_paginate_headers_page_through() {
         1,
         "page 2 has 1 row"
     );
+    server._handle.abort();
+    std::fs::remove_dir_all(&data_dir).ok();
+}
+
+/// IRL test 2026-12-25: PROPFIND hrefs must percent-encode reserved
+/// characters so a name carrying a literal `%` survives the client's
+/// decode → re-encode → GET round trip (the bare `e%12.dat` href 404'd
+/// on the follow-up GET).
+#[actix_web::test]
+async fn propfind_href_percent_encoding() {
+    let data_dir = temp_data_dir("href-encoding");
+    let server = spawn_server(data_dir.clone()).await;
+    let (username, password, _user_id) = seed_user(&server, "walter").await;
+    let auth = basic(&username, &password);
+    let auth_slice: [(String, String); 1] = [(auth.0.clone(), auth.1.clone())];
+
+    // PUT two awkward names: a literal `%` and a space.
+    let (status, _) = http(
+        server.addr,
+        "PUT",
+        "/remote.php/dav/files/walter/e%2512.dat",
+        &auth_slice,
+        b"x",
+    )
+    .await;
+    assert_eq!(status, 201, "PUT e%2512.dat");
+    let (status, _) = http(
+        server.addr,
+        "PUT",
+        "/remote.php/dav/files/walter/two%20words.txt",
+        &auth_slice,
+        b"y",
+    )
+    .await;
+    assert_eq!(status, 201, "PUT two words");
+
+    // PROPFIND the parent: the hrefs must be fully encoded.
+    let (status, body) = http(
+        server.addr,
+        "PROPFIND",
+        "/remote.php/dav/files/walter",
+        &[("Depth", "1"), (auth.0.as_str(), auth.1.as_str())],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 207, "PROPFIND");
+    let xml = String::from_utf8_lossy(&body);
+    assert!(
+        xml.contains("e%2512.dat"),
+        "literal % stays double-encoded in the href: {xml}"
+    );
+    assert!(
+        xml.contains("two%20words.txt"),
+        "space encoded in the href: {xml}"
+    );
+
+    // The encoded hrefs resolve on GET.
+    let (status, body) = http(
+        server.addr,
+        "GET",
+        "/remote.php/dav/files/walter/e%2512.dat",
+        &auth_slice,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200, "GET encoded href");
+    assert_eq!(body, b"x");
+    let (status, _) = http(
+        server.addr,
+        "GET",
+        "/remote.php/dav/files/walter/two%20words.txt",
+        &auth_slice,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200, "GET space href");
+
+    server._handle.abort();
+    std::fs::remove_dir_all(&data_dir).ok();
+}
+
+/// IRL test 2026-12-25: the unknown-app OCS catch-all answers probes of
+/// ANY method with the OCS 404 envelope — the iOS client's POST to
+/// `apps/dav/api/v1/direct` previously got actix's bare 405.
+#[actix_web::test]
+async fn ocs_unknown_app_envelope_for_all_methods() {
+    let data_dir = temp_data_dir("ocs-envelope");
+    let server = spawn_server(data_dir.clone()).await;
+    let (username, password, _user_id) = seed_user(&server, "ocsprobe").await;
+    let auth = basic(&username, &password);
+
+    for method in ["POST", "PUT", "DELETE"] {
+        let (status, body) = http(
+            server.addr,
+            method,
+            "/ocs/v2.php/apps/dav/api/v1/direct",
+            &[(auth.0.as_str(), auth.1.as_str())],
+            b"{}",
+        )
+        .await;
+        assert_eq!(status, 404, "{method} → OCS envelope 404");
+        let text = String::from_utf8_lossy(&body);
+        assert!(
+            text.contains("404"),
+            "{method} body carries the OCS status: {text}"
+        );
+    }
+
+    server._handle.abort();
+    std::fs::remove_dir_all(&data_dir).ok();
+}
+
+/// The iOS share sheet probes `/remote.php/dav/avatars/{user}/{size}`
+/// and `{size}.png`; both shapes render the avatar.
+#[actix_web::test]
+async fn avatar_dav_alias() {
+    let data_dir = temp_data_dir("avatar-dav");
+    let server = spawn_server(data_dir.clone()).await;
+    let (username, password, _user_id) = seed_user(&server, "walter").await;
+    let auth = basic(&username, &password);
+    let auth_slice: [(String, String); 1] = [(auth.0.clone(), auth.1.clone())];
+
+    // The avatar renders from the username even when display_name is NULL.
+    let (status, body) = http(
+        server.addr,
+        "GET",
+        "/remote.php/dav/avatars/walter/128.png",
+        &auth_slice,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200, "dav avatar shape with .png");
+    assert_eq!(&body[..4], b"\x89PNG", "PNG payload");
+
+    let (status, body) = http(
+        server.addr,
+        "GET",
+        "/remote.php/dav/avatars/walter/64",
+        &auth_slice,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200, "dav avatar shape without extension");
+    assert_eq!(&body[..4], b"\x89PNG", "PNG payload");
+
+    server._handle.abort();
+    std::fs::remove_dir_all(&data_dir).ok();
+}
+
+/// 0.1.0-10: `core/preview` renders SVG (resvg) and video (system
+/// ffmpeg) — previously .svg answered 400 and .mov 404, so the iOS
+/// media grid showed placeholders. The video half is skipped when
+/// ffmpeg is absent from the test host.
+#[actix_web::test]
+async fn svg_and_video_previews() {
+    let data_dir = temp_data_dir("svg-video-preview");
+    let server = spawn_server(data_dir.clone()).await;
+    let (username, password, user_id) = seed_user(&server, "walter").await;
+    let auth = basic(&username, &password);
+    let auth_slice: [(String, String); 1] = [(auth.0.clone(), auth.1.clone())];
+    let pool = db::init_pool(&server.data_dir).await.expect("pool");
+
+    // SVG → rasterized JPEG.
+    let svg = b"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"100\" height=\"50\"><rect width=\"100\" height=\"50\" fill=\"#3366cc\"/></svg>";
+    let (status, _) = http(
+        server.addr,
+        "PUT",
+        "/remote.php/dav/files/walter/logo.svg",
+        &auth_slice,
+        svg,
+    )
+    .await;
+    assert_eq!(status, 201, "PUT svg");
+    let svg_id: i64 = sqlx::query_scalar::<_, i64>(
+        "SELECT file_id FROM files_metadata WHERE user_id = ? AND rel_path = ?",
+    )
+    .bind(user_id.clone())
+    .bind("logo.svg")
+    .fetch_one(&pool)
+    .await
+    .expect("svg file_id");
+    let (status, body) = http(
+        server.addr,
+        "GET",
+        &format!("/index.php/core/preview?fileId={svg_id}&x=64"),
+        &auth_slice,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200, "svg preview body: {}", String::from_utf8_lossy(&body));
+    assert_eq!(&body[..2], &[0xFF, 0xD8], "JPEG magic");
+
+    // Video → one frame via ffmpeg (skip the half when absent).
+    let has_ffmpeg = std::process::Command::new("ffmpeg")
+        .args(["-version"])
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+    if !has_ffmpeg {
+        eprintln!("ffmpeg absent — video preview half untested");
+        server._handle.abort();
+        std::fs::remove_dir_all(&data_dir).ok();
+        return;
+    }
+    let clip = data_dir.join("clip.mp4");
+    let gen_out = std::process::Command::new("ffmpeg")
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=duration=2:size=320x240:rate=10",
+            "-y",
+        ])
+        .arg(&clip)
+        .output()
+        .expect("spawn ffmpeg");
+    assert!(gen_out.status.success(), "clip generation: {gen_out:?}");
+    let (status, _) = http(
+        server.addr,
+        "PUT",
+        "/remote.php/dav/files/walter/clip.mp4",
+        &auth_slice,
+        &std::fs::read(&clip).expect("clip bytes"),
+    )
+    .await;
+    assert_eq!(status, 201, "PUT mp4");
+    let vid_id: i64 = sqlx::query_scalar::<_, i64>(
+        "SELECT file_id FROM files_metadata WHERE user_id = ? AND rel_path = ?",
+    )
+    .bind(user_id.clone())
+    .bind("clip.mp4")
+    .fetch_one(&pool)
+    .await
+    .expect("clip file_id");
+    let (status, body) = http(
+        server.addr,
+        "GET",
+        &format!("/index.php/core/preview?fileId={vid_id}&x=64"),
+        &auth_slice,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200, "video preview body: {}", String::from_utf8_lossy(&body));
+    assert_eq!(&body[..2], &[0xFF, 0xD8], "JPEG magic");
+
     server._handle.abort();
     std::fs::remove_dir_all(&data_dir).ok();
 }

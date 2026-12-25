@@ -109,6 +109,7 @@ async fn run() -> anyhow::Result<()> {
             .service(api::status::status_php)
             .service(api::avatar::avatar_index_php)
             .service(api::avatar::avatar_legacy)
+            .service(api::avatar::avatar_dav)
             .service(auth::login_flow::login_v2_start)
             .service(auth::login_flow::login_v2_browser)
             .service(auth::login_flow::login_v2_browser_path)
@@ -220,6 +221,10 @@ async fn run() -> anyhow::Result<()> {
             )
             // OCS apps (CS4): dashboard stub + unified-search providers,
             // push/activity stubs, then the unknown-app OCS 404 catch-all.
+            // All methods: a POST/PUT/DELETE probe at an unimplemented app
+            // path must answer the OCS 404 envelope, not actix's bare 405
+            // (IRL test 2026-12-25 — the iOS client probes
+            // `apps/dav/api/v1/direct` with POST).
             .service(api::apps::dashboard::widgets)
             .service(api::apps::dashboard::widget_items)
             .service(api::apps::search_providers::providers)
@@ -264,11 +269,11 @@ async fn run() -> anyhow::Result<()> {
             )
             .service(
                 web::resource("/ocs/v2.php/apps/{tail:.*}")
-                    .route(web::get().to(api::apps::unknown_app)),
+                    .route(web::route().to(api::apps::unknown_app)),
             )
             .service(
                 web::resource("/ocs/v1.php/apps/{tail:.*}")
-                    .route(web::get().to(api::apps::unknown_app)),
+                    .route(web::route().to(api::apps::unknown_app)),
             )
             // Web UI (HTMX + askama)
             .service(
