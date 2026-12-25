@@ -355,10 +355,11 @@ async fn refresh_dir_etag(
             let now = now_utc();
             sqlx::query(
                 "INSERT INTO files_metadata (user_id, rel_path, parent_path, etag, mime_type, \
-                 size_bytes, is_dir, updated_at) \
-                 VALUES (?, ?, ?, ?, 'httpd/unix-directory', 0, 1, ?) \
+                 size_bytes, is_dir, updated_at, mtime) \
+                 VALUES (?, ?, ?, ?, 'httpd/unix-directory', 0, 1, ?, 0) \
                  ON CONFLICT(user_id, rel_path) DO UPDATE SET \
-                 etag = excluded.etag, updated_at = excluded.updated_at",
+                 etag = excluded.etag, updated_at = excluded.updated_at, \
+                 mtime = excluded.mtime",
             )
             .bind(user_id)
             .bind(dir_rel)
@@ -453,15 +454,17 @@ pub async fn sync_entry_row(
         mime_for(abs_path)
     };
     let now = now_utc();
+    let mtime = mtime_epoch(&meta);
 
     sqlx::query(
         "INSERT INTO files_metadata (user_id, rel_path, parent_path, etag, mime_type, \
-         size_bytes, is_dir, updated_at) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?) \
+         size_bytes, is_dir, updated_at, mtime) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) \
          ON CONFLICT(user_id, rel_path) DO UPDATE SET \
          parent_path = excluded.parent_path, etag = excluded.etag, \
          mime_type = excluded.mime_type, size_bytes = excluded.size_bytes, \
-         is_dir = excluded.is_dir, updated_at = excluded.updated_at",
+         is_dir = excluded.is_dir, updated_at = excluded.updated_at, \
+         mtime = excluded.mtime",
     )
     .bind(user_id)
     .bind(&rel_path)
@@ -471,6 +474,7 @@ pub async fn sync_entry_row(
     .bind(size)
     .bind(is_dir)
     .bind(&now)
+    .bind(mtime)
     .execute(pool)
     .await?;
 
@@ -546,14 +550,16 @@ pub async fn sync_subtree(
                 mime_for(&entry)
             };
             let now = now_utc();
+            let mtime = mtime_epoch(&meta);
             sqlx::query(
                 "INSERT INTO files_metadata (user_id, rel_path, parent_path, etag, mime_type, \
-                 size_bytes, is_dir, updated_at) \
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?) \
+                 size_bytes, is_dir, updated_at, mtime) \
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) \
                  ON CONFLICT(user_id, rel_path) DO UPDATE SET \
                  parent_path = excluded.parent_path, etag = excluded.etag, \
                  mime_type = excluded.mime_type, size_bytes = excluded.size_bytes, \
-                 is_dir = excluded.is_dir, updated_at = excluded.updated_at",
+                 is_dir = excluded.is_dir, updated_at = excluded.updated_at, \
+                 mtime = excluded.mtime",
             )
             .bind(user_id)
             .bind(&rel)
@@ -563,6 +569,7 @@ pub async fn sync_subtree(
             .bind(size)
             .bind(is_dir)
             .bind(&now)
+            .bind(mtime)
             .execute(pool)
             .await?;
             if meta.is_dir() {
@@ -597,6 +604,17 @@ pub async fn sync_tree(pool: &SqlitePool, user_id: &str, root: &Path) -> Result<
 }
 
 /// Remove the `files_metadata` rows for one entry (recursive for dirs).
+/// Epoch seconds of a filesystem entry's modification time (0 if
+/// unavailable). Stored in `files_metadata.mtime` so SEARCH date
+/// bounds compare against the file's real mtime.
+fn mtime_epoch(meta: &std::fs::Metadata) -> i64 {
+    meta.modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::SystemTime::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
 pub async fn remove_metadata(
     pool: &SqlitePool,
     user_id: &str,

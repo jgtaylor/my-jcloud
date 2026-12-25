@@ -5,6 +5,7 @@ node_modules/
 .vscode/
 .env
 target/
+cache/
 data-dev/
 data-*/
 design/

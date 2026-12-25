@@ -59,10 +59,10 @@ pub(crate) struct FileQuery {
     /// `d:like` on `d:getcontenttype` (media search): MIME prefixes
     /// such as `"image/"`; OR-ed.
     pub mime_prefixes: Vec<String>,
-    /// `d:gt` date bound on `d:getlastmodified` (`updated_at > value`).
-    pub updated_after: Option<String>,
-    /// `d:lt` date bound on `d:getlastmodified` (`updated_at < value`).
-    pub updated_before: Option<String>,
+    /// `d:gt` date bound on `d:getlastmodified`, epoch seconds.
+    pub updated_after: Option<i64>,
+    /// `d:lt` date bound on `d:getlastmodified`, epoch seconds.
+    pub updated_before: Option<i64>,
     /// Maximum rows to return.
     pub limit: i64,
     /// Rows to skip (for `oc:offset` paging).
@@ -118,15 +118,37 @@ pub(crate) async fn query_files(
             qb.push(")");
         }
         if let Some(after) = &q.updated_after {
-            qb.push(" AND updated_at > ").push_bind(after.as_str());
+            // `mtime` is epoch seconds; rows indexed before it existed
+            // (mtime = 0) fall back to the `updated_at` stamp.
+            qb.push(
+                " AND COALESCE(NULLIF(mtime, 0), CAST(strftime('%s', updated_at) AS INTEGER)) > ",
+            )
+            .push_bind(after);
         }
         if let Some(before) = &q.updated_before {
-            qb.push(" AND updated_at < ").push_bind(before.as_str());
+            qb.push(
+                " AND COALESCE(NULLIF(mtime, 0), CAST(strftime('%s', updated_at) AS INTEGER)) < ",
+            )
+            .push_bind(before);
         }
     }
-    qb.push(" ORDER BY rel_path LIMIT ").push_bind(limit);
+    // Newest-first with a stable tie-breaker so X-NC-Paginate offset
+    // paging cannot repeat or skip rows.
+    qb.push(" ORDER BY updated_at DESC, file_id DESC LIMIT ")
+        .push_bind(limit);
     qb.push(" OFFSET ").push_bind(q.offset.max(0));
     Ok(qb.build_query_as::<SearchHit>().fetch_all(pool).await?)
+}
+
+/// Parse a `d:lt`/`d:gt` date literal (RFC 3339, e.g.
+/// `2021-01-01T00:00:00+01:00`) to epoch seconds.
+fn date_literal_to_epoch(lit: &str) -> Option<i64> {
+    if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(lit.trim()) {
+        return Some(dt.timestamp());
+    }
+    chrono::NaiveDateTime::parse_from_str(lit.trim(), "%Y-%m-%dT%H:%M:%SZ")
+        .ok()
+        .map(|dt| dt.and_utc().timestamp())
 }
 
 /// Escape `%`, `_` and `\` so a literal term matches literally in `LIKE`.
@@ -177,6 +199,12 @@ fn parse_request(body: &[u8]) -> Result<ParsedRequest, AppError> {
     }
     let mut reader = Reader::from_reader(std::io::Cursor::new(body));
     reader.config_mut().trim_text(true);
+    // NextcloudKit's media-search template leaves the inner property
+    // element unclosed (`<d:prop><d:getlastmodified></d:prop>`), which
+    // quick-xml's end-name check would reject outright. Accept
+    // mismatched end tags; the End handler below pops until it finds
+    // the matching element.
+    reader.config_mut().check_end_names = false;
     let mut buf: Vec<u8> = Vec::new();
     let mut stack: Vec<String> = Vec::new();
     let mut kind: Option<&'static str> = None;
@@ -222,8 +250,17 @@ fn parse_request(body: &[u8]) -> Result<ParsedRequest, AppError> {
             }
             Ok(Event::End(e)) => {
                 let local = local_name(e.name());
-                if stack.last().is_some_and(|s| s == &local) {
-                    stack.pop();
+                // NextcloudKit's media-search template emits
+                // `<d:prop><d:getlastmodified></d:prop>` — the inner
+                // element is never closed. Pop until the matching
+                // element is popped so the following `<d:literal>` is
+                // still attributed to its comparison instead of being
+                // silently dropped (which made date-bounded paging
+                // return the same first page forever).
+                while let Some(top) = stack.pop() {
+                    if top == local {
+                        break;
+                    }
                 }
                 if current_op.as_deref() == Some(local.as_str()) {
                     current_op = None;
@@ -285,6 +322,7 @@ pub(crate) async fn handle(
     pool: &sqlx::SqlitePool,
     user: &UserRow,
     username: &str,
+    headers: &actix_web::http::header::HeaderMap,
     body: &[u8],
 ) -> Result<HttpResponse, AppError> {
     let parsed = parse_request(body)?;
@@ -298,7 +336,24 @@ pub(crate) async fn handle(
         body_len = body.len(),
         "search request parsed"
     );
-    let hits = match parsed.kind {
+    // `X-NC-Paginate` paging (NextcloudKit media backfill): the client
+    // sends `X-NC-Paginate: true` + `X-NC-Paginate-Count` /
+    // `X-NC-Paginate-Offset` and continues while the response carries
+    // `X-NC-Paginate: true` + `X-NC-Paginate-Token`. The token is
+    // opaque to the client; the next offset is used as the token.
+    let paginate = headers
+        .get("x-nc-paginate")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.eq_ignore_ascii_case("true"));
+    let header_int = |name: &str| {
+        headers
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.parse::<i64>().ok())
+    };
+    let paginate_offset = header_int("x-nc-paginate-offset").unwrap_or(0).max(0);
+    let paginate_count = header_int("x-nc-paginate-count").unwrap_or(0);
+    let mut hits = match parsed.kind {
         "search" => {
             // `d:eq` on `oc:fileid` — a single file by id.
             let file_id = parsed.conditions.iter().find_map(|(op, prop, lit)| {
@@ -337,16 +392,26 @@ pub(crate) async fn handle(
                     .filter(|(op, prop, _)| op == "like" && prop == "getcontenttype")
                     .map(|(_, _, lit)| lit.trim_end_matches('%').to_string())
                     .collect();
+                // Convert the client's RFC 3339 literal to epoch
+                // seconds: `updated_at` stamps are UTC, so a naive
+                // string comparison against `+01:00`-style literals
+                // would bound on the wrong instant.
                 let updated_after = parsed
                     .conditions
                     .iter()
                     .find(|(op, _, _)| op == "gt")
-                    .map(|(_, _, lit)| lit.clone());
+                    .and_then(|(_, _, lit)| date_literal_to_epoch(lit));
                 let updated_before = parsed
                     .conditions
                     .iter()
                     .find(|(op, _, _)| op == "lt")
-                    .map(|(_, _, lit)| lit.clone());
+                    .and_then(|(_, _, lit)| date_literal_to_epoch(lit));
+                // Paginate: fetch one extra row to detect a next page.
+                let (limit, offset) = if paginate && paginate_count > 0 {
+                    (paginate_count + 1, paginate_offset)
+                } else {
+                    (parsed.limit.unwrap_or(DEFAULT_LIMIT), 0)
+                };
                 query_files(
                     pool,
                     &user.id,
@@ -357,7 +422,8 @@ pub(crate) async fn handle(
                         mime_prefixes,
                         updated_after,
                         updated_before,
-                        limit: parsed.limit.unwrap_or(DEFAULT_LIMIT),
+                        limit,
+                        offset,
                         ..Default::default()
                     },
                 )
@@ -399,11 +465,24 @@ pub(crate) async fn handle(
         _ => Vec::new(),
     };
     tracing::debug!(hits = hits.len(), "search query complete");
-    Ok(render_multistatus(&user.username, &hits))
+    let (mut builder, mut xml) = render_multistatus(&user.username, &hits);
+    if paginate && paginate_count > 0 && hits.len() > paginate_count as usize {
+        // A (paginate_count + 1)th row proves another page exists.
+        hits.truncate(paginate_count as usize);
+        let (_, x) = render_multistatus(&user.username, &hits);
+        xml = x;
+        let next_offset = paginate_offset + paginate_count;
+        builder.insert_header(("X-NC-Paginate", "true"));
+        builder.insert_header(("X-NC-Paginate-Token", next_offset.to_string()));
+    }
+    Ok(builder.body(xml))
 }
 
 /// Render search hits as a `207 Multi-Status` from index rows only.
-fn render_multistatus(username: &str, hits: &[SearchHit]) -> HttpResponse {
+fn render_multistatus(
+    username: &str,
+    hits: &[SearchHit],
+) -> (actix_web::HttpResponseBuilder, String) {
     let mut xml = String::from(
         "<?xml version=\"1.0\" encoding=\"utf-8\" ?>\n\
          <d:multistatus xmlns:d=\"DAV:\" xmlns:oc=\"http://owncloud.org/ns\">\n",
@@ -451,11 +530,10 @@ fn render_multistatus(username: &str, hits: &[SearchHit]) -> HttpResponse {
         ));
     }
     xml.push_str("</d:multistatus>");
-    let mut response = HttpResponse::Ok();
-    response.status(actix_web::http::StatusCode::MULTI_STATUS);
-    response
-        .content_type("application/xml; charset=utf-8")
-        .body(xml)
+    let mut builder = HttpResponse::Ok();
+    builder.status(actix_web::http::StatusCode::MULTI_STATUS);
+    builder.content_type("application/xml; charset=utf-8");
+    (builder, xml)
 }
 
 /// `"%Y-%m-%dT%H:%M:%SZ"` stamp → RFC 7231 HTTP date; falls back to the

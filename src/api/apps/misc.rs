@@ -3,7 +3,7 @@
 //! empty data so official clients stop logging failures instead of
 //! getting a bare 404/405 from the unknown-app catch-all.
 
-use actix_web::{HttpRequest, HttpResponse, web};
+use actix_web::{HttpRequest, HttpResponse};
 use serde_json::{Value, json};
 
 use crate::api::ocs::ocs_response;

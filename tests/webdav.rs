@@ -3491,3 +3491,105 @@ async fn push_and_activity_stubs_answer_ocs() {
     server._handle.abort();
     std::fs::remove_dir_all(&data_dir).ok();
 }
+
+/// NextcloudKit's media-search template emits
+/// `<d:prop><d:getlastmodified></d:prop>` — the inner element is
+/// never closed. The parser must still attribute the following
+/// `<d:literal>` to the comparison, or date-bounded paging drops
+/// the bounds and returns the same first page forever.
+#[actix_web::test]
+async fn search_media_malformed_unclosed_date_prop() {
+    let data_dir = temp_data_dir("search-malformed");
+    let server = spawn_server(data_dir.clone()).await;
+    let (username, password, _) = seed_user(&server, "malformed").await;
+    let auth = basic(&username, &password);
+    let auth_slice: [(String, String); 1] = [(auth.0.clone(), auth.1.clone())];
+    // old.jpg: mtime 2020; new.jpg: mtime 2024.
+    for (path, mtime) in [
+        ("/remote.php/dav/files/malformed/old.jpg", "1577836800"),
+        ("/remote.php/dav/files/malformed/new.jpg", "1704067200"),
+    ] {
+        let mut headers = auth_slice.to_vec();
+        headers.push(("X-OC-Mtime".to_string(), mtime.to_string()));
+        let (status, _) = http(server.addr, "PUT", path, &headers, b"bytes").await;
+        assert_eq!(status, 201, "PUT {path}");
+    }
+    // Byte-exact client shape: unclosed inner prop element in lt/gt.
+    let body = format!(
+        "<?xml version=\"1.0\"?>\n<d:searchrequest xmlns:d=\"DAV:\" xmlns:oc=\"http://owncloud.org/ns\" xmlns:nc=\"http://nextcloud.org/ns\">\n<d:basicsearch>\n<d:select><d:prop><d:getcontenttype/></d:prop></d:select>\n<d:from><d:scope><d:href>/files/{username}</d:href><d:depth>infinity</d:depth></d:scope></d:from>\n<d:where><d:and><d:or><d:like><d:prop><d:getcontenttype/></d:prop><d:literal>image/%</d:literal></d:like></d:or>\n<d:or><d:and><d:lt><d:prop><d:getlastmodified></d:prop><d:literal>2021-01-01T00:00:00+01:00</d:literal></d:lt>\n<d:gt><d:prop><d:getlastmodified></d:prop><d:literal>2019-01-01T00:00:00+01:00</d:literal></d:gt></d:and></d:or></d:and></d:where>\n<d:limit><d:nresults>50</d:nresults></d:limit>\n</d:basicsearch>\n</d:searchrequest>"
+    )
+    .into_bytes();
+    let (status, resp) = http(server.addr, "SEARCH", "/remote.php/dav", &auth_slice, &body).await;
+    assert_eq!(status, 207);
+    let xml = String::from_utf8_lossy(&resp).into_owned();
+    assert!(xml.contains("old.jpg"), "old hit: {xml}");
+    assert!(!xml.contains("new.jpg"), "gt/lt bound applied: {xml}");
+    server._handle.abort();
+    std::fs::remove_dir_all(&data_dir).ok();
+}
+
+/// `X-NC-Paginate` paging: page 1 sets `X-NC-Paginate: true` +
+/// token, page 2 (offset) returns only the remainder.
+#[actix_web::test]
+async fn search_paginate_headers_page_through() {
+    let data_dir = temp_data_dir("search-paginate");
+    let server = spawn_server(data_dir.clone()).await;
+    let (username, password, _) = seed_user(&server, "pager").await;
+    let auth = basic(&username, &password);
+    let auth_slice: [(String, String); 1] = [(auth.0.clone(), auth.1.clone())];
+    for name in ["a.jpg", "b.jpg", "c.jpg"] {
+        let (status, _) = http(
+            server.addr,
+            "PUT",
+            &format!("/remote.php/dav/files/pager/{name}"),
+            &auth_slice,
+            b"bytes",
+        )
+        .await;
+        assert_eq!(status, 201);
+    }
+    let body = format!(
+        "<?xml version=\"1.0\"?><d:searchrequest xmlns:d=\"DAV:\" xmlns:oc=\"http://owncloud.org/ns\"><d:basicsearch><d:select><d:prop><d:getcontenttype/></d:prop></d:select><d:from><d:scope><d:href>/files/{username}</d:href><d:depth>infinity</d:depth></d:scope></d:from><d:where><d:and><d:or><d:like><d:prop><d:getcontenttype/></d:prop><d:literal>image/%</d:literal></d:like></d:or></d:and></d:where><d:limit><d:nresults>10</d:nresults></d:limit></d:basicsearch></d:searchrequest>"
+    )
+    .into_bytes();
+    let mut headers = auth_slice.to_vec();
+    headers.push(("X-NC-Paginate".to_string(), "true".to_string()));
+    headers.push(("X-NC-Paginate-Count".to_string(), "2".to_string()));
+    headers.push(("X-NC-Paginate-Offset".to_string(), "0".to_string()));
+    let (status, head, body_out) =
+        http_with_headers(server.addr, "SEARCH", "/remote.php/dav", &headers, &body).await;
+    assert_eq!(status, 207);
+    let head_lower = head.to_lowercase();
+    assert!(
+        head_lower.contains("x-nc-paginate: true"),
+        "paginate header: {head}"
+    );
+    assert!(
+        head_lower.contains("x-nc-paginate-token: 2"),
+        "token: {head}"
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&body_out)
+            .matches("<d:response>")
+            .count(),
+        2,
+        "page 1 has 2 rows"
+    );
+    headers[3].1 = "2".to_string();
+    let (status, head, body_out) =
+        http_with_headers(server.addr, "SEARCH", "/remote.php/dav", &headers, &body).await;
+    assert_eq!(status, 207);
+    assert!(
+        !head.to_lowercase().contains("x-nc-paginate: true"),
+        "last page: {head}"
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&body_out)
+            .matches("<d:response>")
+            .count(),
+        1,
+        "page 2 has 1 row"
+    );
+    server._handle.abort();
+    std::fs::remove_dir_all(&data_dir).ok();
+}

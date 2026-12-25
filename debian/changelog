@@ -1,3 +1,18 @@
+my-jcloud (0.1.0-8) unstable; urgency=medium
+
+  * SEARCH date bounds: tolerate NextcloudKit's unclosed
+    `<d:prop><d:getlastmodified></d:prop>` in the media-search
+    template (previously the lt/gt bounds were silently dropped and
+    paging returned the same first page forever). Bounds now compare
+    against a new `files_metadata.mtime` column (epoch seconds,
+    migration 0006), with RFC 3339 literals converted to epoch.
+  * SEARCH `X-NC-Paginate` paging: honour `X-NC-Paginate-Count` /
+    `X-NC-Paginate-Offset` request headers and answer with
+    `X-NC-Paginate: true` + `X-NC-Paginate-Token` when more pages
+    remain; results are ordered newest-first for stable paging.
+
+ -- Joshua Taylor <sonicbphuct@gmail.com>  Fri, 25 Dec 2026 11:00:00 +0100
+
 my-jcloud (0.1.0-7) unstable; urgency=medium
 
   * OCS capabilities: include the `version` object (string/major/minor/

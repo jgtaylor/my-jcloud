@@ -383,7 +383,7 @@ async fn run(
         "OPTIONS" => Ok(options()),
         "SEARCH" | "REPORT" => {
             let body = read_body(payload).await?;
-            crate::webdav::reports::handle(pool, &user, username, &body).await
+            crate::webdav::reports::handle(pool, &user, username, req.headers(), &body).await
         }
         "PROPPATCH" => {
             let body = read_body(payload).await?;
