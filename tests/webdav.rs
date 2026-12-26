@@ -3695,6 +3695,125 @@ async fn photos_albums_collection_is_empty_207() {
     server._handle.abort();
 }
 
+/// F-2 + trashbin: trashing a member file deletes its files_metadata row
+/// (trashbin.rs move_to_trash), so the FK cascade removes the membership.
+/// Permanent delete keeps it gone. Restore re-indexes with a NEW file_id and
+/// does NOT re-add the member (documented decision, migration 0008).
+/// Directory trash cascades all descendant memberships.
+#[actix_web::test]
+async fn photos_album_membership_trashbin_cascade() {
+    let data_dir = temp_data_dir("albums-trashbin");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let (username, password, user_id) = seed_user(&server, "walter").await;
+    let auth = basic(&username, &password);
+    let auth_slice: [(String, String); 1] = [(auth.0.clone(), auth.1.clone())];
+
+    for name in ["a.jpg", "sub/b.jpg"] {
+        let (status, _) = http(
+            server.addr, "PUT", &format!("/remote.php/dav/files/walter/{name}"),
+            &auth_slice, b"jpeg",
+        )
+        .await;
+        assert_eq!(status, 201, "PUT {name}");
+    }
+    let (status, _) = http(
+        server.addr, "MKCOL", "/remote.php/dav/photos/walter/albums/Doggies/",
+        &auth_slice, &[],
+    )
+    .await;
+    assert_eq!(status, 201);
+
+    // Both files into the album (direct SQL — see Task 1 note).
+    let pool = db::init_pool(&server.data_dir).await.expect("pool");
+    for rel in ["a.jpg", "sub/b.jpg"] {
+        sqlx::query(
+            "INSERT INTO photos_album_members (album_id, file_id, added_at) \
+             SELECT a.id, f.file_id, strftime('%Y-%m-%dT%H:%M:%SZ','now') \
+             FROM photos_albums a, files_metadata f \
+             WHERE a.user_id = ? AND a.name = 'Doggies' AND f.user_id = ? AND f.rel_path = ?",
+        )
+        .bind(&user_id).bind(&user_id).bind(rel)
+        .execute(&pool).await.expect("insert membership");
+    }
+    let count = || async {
+        let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM photos_album_members")
+            .fetch_one(&pool).await.expect("count");
+        n
+    };
+    assert_eq!(count().await, 2);
+
+    // Trash one file via DAV -> move_to_trash deletes its files_metadata
+    // row -> cascade removes exactly that membership.
+    let (status, _) = http(
+        server.addr, "DELETE", "/remote.php/dav/files/walter/a.jpg", &auth_slice, &[],
+    )
+    .await;
+    assert_eq!(status, 204, "DELETE file -> 204 (trashed)");
+    assert_eq!(count().await, 1, "trashed file's membership cascaded");
+
+    // Restore FIRST, then empty: empty_trash deletes ALL of the user's
+    // trashbin rows, so emptying before restoring destroys the entry the
+    // restore needs. Restore is DAV-reachable: PUT on the trashbin entry.
+    let entry_id: i64 = sqlx::query_scalar(
+        "SELECT id FROM trashbin WHERE user_id = ? AND original_path = 'a.jpg'",
+    )
+    .bind(&user_id)
+    .fetch_one(&pool)
+    .await
+    .expect("trashbin row for a.jpg");
+    let (status, _) = http(
+        server.addr, "PUT", &format!("/remote.php/dav/trashbin/walter/{entry_id}"),
+        &auth_slice, &[],
+    )
+    .await;
+    assert_eq!(status, 204, "restore -> 204");
+    let (status, _) = http(
+        server.addr, "GET", "/remote.php/dav/files/walter/a.jpg", &auth_slice, &[],
+    )
+    .await;
+    assert_eq!(status, 200, "restored file is back in the files tree");
+    assert_eq!(count().await, 1, "restore does not re-add the member");
+
+    // Re-trash the restored file (now a NON-member) so the empty-trash step
+    // actually purges something; permanent delete keeps the membership count
+    // unchanged (the row died at trash time, not purge time).
+    let (status, _) = http(
+        server.addr, "DELETE", "/remote.php/dav/files/walter/a.jpg", &auth_slice, &[],
+    )
+    .await;
+    assert_eq!(status, 204, "re-trash non-member -> 204");
+    assert_eq!(count().await, 1, "trashing a non-member changes nothing");
+
+    // Empty trash (permanent delete) -> count unchanged (row was already gone).
+    let (status, _) = http(
+        server.addr, "DELETE", "/remote.php/dav/trashbin/walter/trash/", &auth_slice, &[],
+    )
+    .await;
+    assert!(status == 204 || status == 200, "empty trash -> {status}");
+    assert_eq!(count().await, 1, "permanent delete keeps the member gone");
+
+    // Directory trash cascades every descendant membership. b.jpg's
+    // membership was never removed (only a.jpg was trashed), so the re-add
+    // is INSERT OR IGNORE — a plain INSERT would violate
+    // UNIQUE(album_id, file_id).
+    sqlx::query(
+        "INSERT OR IGNORE INTO photos_album_members (album_id, file_id, added_at) \
+         SELECT a.id, f.file_id, strftime('%Y-%m-%dT%H:%M:%SZ','now') \
+         FROM photos_albums a, files_metadata f \
+         WHERE a.user_id = ? AND a.name = 'Doggies' AND f.user_id = ? AND f.rel_path = 'sub/b.jpg'",
+    )
+    .bind(&user_id).bind(&user_id)
+    .execute(&pool).await.expect("re-add membership");
+    let (status, _) = http(
+        server.addr, "DELETE", "/remote.php/dav/files/walter/sub/", &auth_slice, &[],
+    )
+    .await;
+    assert_eq!(status, 204, "DELETE dir -> 204");
+    assert_eq!(count().await, 0, "dir trash cascaded all members");
+
+    server._handle.abort();
+}
+
 /// Push registration and the activity feed answer protocol-valid
 /// empty OCS data instead of 405/404.
 #[actix_web::test]
