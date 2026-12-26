@@ -1,3 +1,20 @@
+my-jcloud (0.1.0-16) unstable; urgency=medium
+
+  * RC-7 video-preview OOM fix (8a84f7c): the iOS grid's preview burst
+    OOM-killed the server (anon-rss 14.9 GB, global_oom) while generating
+    thumbnails for multi-GB phone .mov files — the preview path slurped
+    whole files via gather() just to read the duration. crates/jcloud-media
+    gains a bounded duration_secs(): 1 MiB head window (fast-start moov),
+    32 MiB backwards tail scan (camera-recorded moov-at-end — iPhone
+    writes mdat first, moov last), EBML head scan (Matroska/WebM); never
+    slurps the whole file. Both call sites migrated: video_frame_jpeg
+    seeks to duration x 0.1 (fallback 1 s), and the browser viewer's
+    metadata panel via gather(), which now degrades files > 64 MiB to a
+    duration-only entry. 11 regression tests (fixtures pin both container
+    layouts); suite 151 -> 162.
+
+ -- Joshua Taylor <sonicbphuct@gmail.com>  Sat, 26 Dec 2026 21:35:11 +0100
+
 my-jcloud (0.1.0-15) unstable; urgency=medium
 
   * Round 2 album-rendering fixes (post-deploy dogfood of 0.1.0-14):
