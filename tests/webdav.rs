@@ -3814,6 +3814,141 @@ async fn photos_album_membership_trashbin_cascade() {
     server._handle.abort();
 }
 
+/// F-2: a full re-index deletes and recreates every files_metadata row;
+/// album memberships survive via snapshot/restore keyed on rel_path
+/// (the public_shares pattern). Files that vanished stay gone.
+#[actix_web::test]
+async fn photos_album_memberships_survive_reindex() {
+    let data_dir = temp_data_dir("albums-reindex");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let (username, password, user_id) = seed_user(&server, "walter").await;
+    let auth = basic(&username, &password);
+    let auth_slice: [(String, String); 1] = [(auth.0.clone(), auth.1.clone())];
+
+    let (status, _) = http(
+        server.addr, "PUT", "/remote.php/dav/files/walter/pic.jpg", &auth_slice, b"jpeg",
+    )
+    .await;
+    assert_eq!(status, 201);
+    let (status, _) = http(
+        server.addr, "MKCOL", "/remote.php/dav/photos/walter/albums/Doggies/",
+        &auth_slice, &[],
+    )
+    .await;
+    assert_eq!(status, 201);
+
+    let pool = db::init_pool(&server.data_dir).await.expect("pool");
+    let file_id: i64 = sqlx::query_scalar(
+        "SELECT file_id FROM files_metadata WHERE user_id = ? AND rel_path = 'pic.jpg'",
+    )
+    .bind(&user_id).fetch_one(&pool).await.expect("file id");
+    sqlx::query(
+        "INSERT INTO photos_album_members (album_id, file_id, added_at) \
+         VALUES ((SELECT id FROM photos_albums WHERE user_id = ? AND name = 'Doggies'), \
+                 ?, strftime('%Y-%m-%dT%H:%M:%SZ','now'))",
+    )
+    .bind(&user_id).bind(file_id)
+    .execute(&pool).await.expect("insert membership");
+
+    // Simulate the admin/rsync full re-index cycle at the storage layer:
+    // snapshot -> remove all -> sync_tree -> restore.
+    let snaps = webdav::albums::snapshot_memberships(&pool, &user_id).await.expect("snapshot");
+    assert_eq!(snaps.len(), 1);
+    webdav::storage::remove_metadata(&pool, &user_id, "").await.expect("remove all");
+    let after_wipe: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM photos_album_members")
+        .fetch_one(&pool).await.expect("count");
+    assert_eq!(after_wipe, 0, "cascade wiped memberships (expected)");
+    let root = data_dir.path().join("users").join("walter").join("files");
+    webdav::storage::sync_tree(&pool, &user_id, &root).await.expect("sync_tree");
+    let restored = webdav::albums::restore_memberships(&pool, &user_id, &snaps).await.expect("restore");
+    assert_eq!(restored, 1);
+
+    // And through the real admin endpoint if it is test-reachable
+    // (check how admin reindex is authenticated — session cookie vs header;
+    // if cheap, hit it here and assert the count is still 1; otherwise the
+    // post-deploy checklist covers it with curl).
+
+    server._handle.abort();
+}
+
+/// F-2: the rename remap prefix-rewrites snapshot rel_paths
+/// (`old_rel` → `new_rel`, `old_rel/...` → `new_rel/...`) and re-inserts
+/// against the renamed file's new row. Unaffected memberships survive as
+/// INSERT-OR-IGNORE no-ops; the rewritten member points at the new path.
+#[actix_web::test]
+async fn photos_album_membership_rename_remap() {
+    let data_dir = temp_data_dir("albums-rename-remap");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let (username, password, user_id) = seed_user(&server, "walter").await;
+    let auth = basic(&username, &password);
+    let auth_slice: [(String, String); 1] = [(auth.0.clone(), auth.1.clone())];
+
+    let (status, _) = http(
+        server.addr, "PUT", "/remote.php/dav/files/walter/sub/a.jpg", &auth_slice, b"jpeg",
+    )
+    .await;
+    assert_eq!(status, 201);
+    let (status, _) = http(
+        server.addr, "PUT", "/remote.php/dav/files/walter/other.jpg", &auth_slice, b"jpeg",
+    )
+    .await;
+    assert_eq!(status, 201);
+    let (status, _) = http(
+        server.addr, "MKCOL", "/remote.php/dav/photos/walter/albums/Doggies/",
+        &auth_slice, &[],
+    )
+    .await;
+    assert_eq!(status, 201);
+
+    let pool = db::init_pool(&server.data_dir).await.expect("pool");
+    let album_id: i64 = sqlx::query_scalar(
+        "SELECT id FROM photos_albums WHERE user_id = ? AND name = 'Doggies'",
+    )
+    .bind(&user_id).fetch_one(&pool).await.expect("album id");
+    for rel in ["sub/a.jpg", "other.jpg"] {
+        sqlx::query(
+            "INSERT INTO photos_album_members (album_id, file_id, added_at) \
+             SELECT ?, f.file_id, strftime('%Y-%m-%dT%H:%M:%SZ','now') \
+             FROM files_metadata f WHERE f.user_id = ? AND f.rel_path = ?",
+        )
+        .bind(album_id).bind(&user_id).bind(rel)
+        .execute(&pool).await.expect("insert membership");
+    }
+
+    // Snapshot, then run the actions.rs rename sequence: the old row
+    // cascade-deletes its membership, the file is re-indexed under the new
+    // path with a fresh file_id, and the remap re-points the snapshot.
+    let snaps = webdav::albums::snapshot_memberships(&pool, &user_id).await.expect("snapshot");
+    assert_eq!(snaps.len(), 2);
+    webdav::storage::remove_metadata(&pool, &user_id, "sub").await.expect("remove old");
+    let root = data_dir.path().join("users").join("walter").join("files");
+    std::fs::rename(root.join("sub"), root.join("folder")).expect("fs rename");
+    webdav::storage::sync_tree(&pool, &user_id, &root).await.expect("sync_tree");
+    let remapped = webdav::albums::restore_memberships_renamed(
+        &pool, &user_id, &snaps, "sub", "folder",
+    )
+    .await
+    .expect("remap");
+    assert_eq!(
+        remapped, 1,
+        "only the renamed member was re-inserted; the unaffected one is a no-op"
+    );
+
+    let member_paths: Vec<String> = sqlx::query_scalar(
+        "SELECT f.rel_path FROM photos_album_members m \
+         JOIN files_metadata f ON f.file_id = m.file_id \
+         WHERE f.user_id = ? ORDER BY f.rel_path",
+    )
+    .bind(&user_id).fetch_all(&pool).await.expect("member paths");
+    assert_eq!(
+        member_paths,
+        vec!["folder/a.jpg".to_string(), "other.jpg".to_string()],
+        "prefix rewrite re-pointed the renamed member; the other is untouched"
+    );
+
+    server._handle.abort();
+}
+
 /// Push registration and the activity feed answer protocol-valid
 /// empty OCS data instead of 405/404.
 #[actix_web::test]

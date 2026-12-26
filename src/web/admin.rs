@@ -430,6 +430,11 @@ pub async fn reindex(
             let shares = crate::webdav::storage::snapshot_shares(pool.get_ref(), &user_id, "")
                 .await
                 .unwrap_or_default();
+            // Album memberships die with the same cascade — snapshot them
+            // alongside the shares and re-insert after the re-index.
+            let members = crate::webdav::albums::snapshot_memberships(pool.get_ref(), &user_id)
+                .await
+                .unwrap_or_default();
             if crate::webdav::storage::remove_metadata(pool.get_ref(), &user_id, "")
                 .await
                 .is_ok()
@@ -449,6 +454,14 @@ pub async fn reindex(
                 .await
                 {
                     tracing::warn!(%err, %user_id, "share restore after offboard re-index failed");
+                }
+                // triage #10: fire-and-forget context — log the failure
+                // instead of swallowing it silently.
+                if let Err(err) =
+                    crate::webdav::albums::restore_memberships(pool.get_ref(), &user_id, &members)
+                        .await
+                {
+                    tracing::warn!(%err, %user_id, "album membership restore after offboard re-index failed");
                 }
                 let _ =
                     crate::webdav::storage::recompute_used_bytes(pool.get_ref(), &user_id).await;

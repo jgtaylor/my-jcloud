@@ -146,6 +146,12 @@ pub async fn rename(
                 // rename) would cascade-delete with the old index rows;
                 // re-insert them against the new paths after the re-sync.
                 let shares = storage::snapshot_shares(pool.get_ref(), &user.id, &old_rel).await?;
+                // Album memberships die with the same cascade — snapshot them
+                // before the old index rows go, and re-point them at the new
+                // paths after the re-index (whole-user snapshot; unaffected
+                // memberships re-insert as no-ops).
+                let members =
+                    crate::webdav::albums::snapshot_memberships(pool.get_ref(), &user.id).await?;
                 storage::remove_metadata(pool.get_ref(), &user.id, &old_rel).await?;
                 if dest.is_dir() {
                     // A directory rename moves every descendant's path;
@@ -161,6 +167,17 @@ pub async fn rename(
                 // the caller must learn the public link is gone.
                 storage::restore_shares(pool.get_ref(), &user.id, &shares, &old_rel, &new_rel)
                     .await?;
+                // The membership rows died with the old index rows; re-point
+                // the snapshot at the renamed paths (files that vanished stay
+                // gone — their members died with them).
+                crate::webdav::albums::restore_memberships_renamed(
+                    pool.get_ref(),
+                    &user.id,
+                    &members,
+                    &old_rel,
+                    &new_rel,
+                )
+                .await?;
                 storage::propagate_etags(pool.get_ref(), &user.id, &root, &old_rel).await?;
                 Ok(new_rel)
             }

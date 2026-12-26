@@ -253,6 +253,11 @@ impl Drop for RsyncHandler {
                 let shares = crate::webdav::storage::snapshot_shares(&pool, &user_id, "")
                     .await
                     .unwrap_or_default();
+                // Album memberships die with the same cascade — snapshot them
+                // alongside the shares and re-insert after the re-index.
+                let members = crate::webdav::albums::snapshot_memberships(&pool, &user_id)
+                    .await
+                    .unwrap_or_default();
                 // Drop stale rows first: rsync may have deleted files on disk,
                 // and the re-index below only adds/updates what exists now.
                 if let Err(err) =
@@ -271,6 +276,14 @@ impl Drop for RsyncHandler {
                         .await
                         {
                             tracing::warn!(%err, %user_id, "share restore after rsync re-index failed");
+                        }
+                        // triage #10: fire-and-forget context — log the
+                        // failure instead of swallowing it silently.
+                        if let Err(err) =
+                            crate::webdav::albums::restore_memberships(&pool, &user_id, &members)
+                                .await
+                        {
+                            tracing::warn!(%err, %user_id, "album membership restore after rsync re-index failed");
                         }
                         if let Err(err) =
                             crate::webdav::storage::recompute_used_bytes(&pool, &user_id).await

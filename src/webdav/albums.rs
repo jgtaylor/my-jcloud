@@ -207,6 +207,45 @@ pub async fn restore_memberships(
     Ok(restored)
 }
 
+/// Re-insert memberships after a rename: prefix-rewrite each snapshot
+/// rel_path (`old_rel` → `new_rel`, and `old_rel/...` → `new_rel/...` for
+/// directory renames), then re-insert using the same INSERT OR IGNORE /
+/// rel_path-lookup body as [`restore_memberships`]. Files that vanished stay
+/// gone (their members died with them — correct). Unaffected memberships
+/// re-insert as no-ops. Mirrors `restore_shares`' old/new prefix semantics.
+pub async fn restore_memberships_renamed(
+    pool: &SqlitePool,
+    user_id: &str,
+    snapshots: &[MembershipSnapshot],
+    old_rel: &str,
+    new_rel: &str,
+) -> Result<usize, AppError> {
+    let old_prefix = format!("{old_rel}/");
+    let mut restored = 0usize;
+    for snap in snapshots {
+        let rel_path = if snap.rel_path == old_rel {
+            new_rel.to_string()
+        } else if let Some(rest) = snap.rel_path.strip_prefix(&old_prefix) {
+            format!("{new_rel}/{rest}")
+        } else {
+            snap.rel_path.clone()
+        };
+        let res = sqlx::query(
+            "INSERT OR IGNORE INTO photos_album_members (album_id, file_id, added_at) \
+             SELECT ?, f.file_id, strftime('%Y-%m-%dT%H:%M:%SZ','now') \
+             FROM files_metadata f \
+             WHERE f.user_id = ? AND f.rel_path = ?",
+        )
+        .bind(snap.album_id)
+        .bind(user_id)
+        .bind(&rel_path)
+        .execute(pool)
+        .await?;
+        restored += res.rows_affected() as usize;
+    }
+    Ok(restored)
+}
+
 // ---- handlers ----------------------------------------------------------
 
 /// Shared auth + ownership check for the albums subtree (mirrors
