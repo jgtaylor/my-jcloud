@@ -117,6 +117,159 @@ pub async fn delete_album(pool: &SqlitePool, user_id: &str, name: &str) -> Resul
     Ok(res.rows_affected() > 0)
 }
 
+/// Rename one album (`MOVE` on the album collection — the iOS client's
+/// rename; dogfood 2026-12-26 answered 405 and the rename never
+/// persisted). Memberships reference `album_id`, so they survive a rename
+/// untouched. A duplicate `(user_id, name)` is [`AppError::Conflict`]
+/// (409). Returns whether the row was renamed.
+pub async fn rename_album(
+    pool: &SqlitePool,
+    user_id: &str,
+    old_name: &str,
+    new_name: &str,
+) -> Result<bool, AppError> {
+    let res = sqlx::query("UPDATE photos_albums SET name = ? WHERE user_id = ? AND name = ?")
+        .bind(new_name)
+        .bind(user_id)
+        .bind(old_name)
+        .execute(pool)
+        .await
+        .map_err(|e| match e {
+            sqlx::error::Error::Database(db) if db.is_unique_violation() => {
+                AppError::Conflict("album already exists".into())
+            }
+            other => AppError::from(other),
+        })?;
+    Ok(res.rows_affected() > 0)
+}
+
+/// Overwrite rename (DAV `Overwrite: T` onto an existing album): the source
+/// album's memberships merge into the target album and the source row is
+/// removed. The target keeps its name, id and memberships; nothing is lost.
+/// Membership rows are keyed on `album_id`, so this is the only place a
+/// rename touches `photos_album_members`.
+pub async fn merge_album(
+    pool: &SqlitePool,
+    src_album_id: i64,
+    target_album_id: i64,
+) -> Result<(), AppError> {
+    sqlx::query(
+        "INSERT OR IGNORE INTO photos_album_members (album_id, file_id, added_at) \
+         SELECT ?, file_id, added_at FROM photos_album_members WHERE album_id = ?",
+    )
+    .bind(target_album_id)
+    .bind(src_album_id)
+    .execute(pool)
+    .await?;
+    sqlx::query("DELETE FROM photos_album_members WHERE album_id = ?")
+        .bind(src_album_id)
+        .execute(pool)
+        .await?;
+    sqlx::query("DELETE FROM photos_albums WHERE id = ?")
+        .bind(src_album_id)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// Membership insert behind the iOS client's add-to-album wire format:
+/// `COPY`/`MOVE` a files-tree file onto
+/// `photos/<user>/albums/<album>/<name>` (dogfood 2026-12-26: every such
+/// COPY answered 404 because the photos destination resolved against the
+/// files root). `dest_rel` is the photos-destination remainder after
+/// `parse_destination` stripped `/remote.php/dav/photos/<user>/` — i.e.
+/// `albums/<album>/<name>...`. The source must be an indexed file of the
+/// requesting user; the album must exist. Idempotent via
+/// `UNIQUE(album_id, file_id)` — the client re-copies the same file
+/// freely. The bytes stay in the files tree: albums are views, not copies.
+///
+/// Returns whether the membership was newly created — callers answer
+/// `201 Created` for a new member and `204 No Content` when the file was
+/// already in the album (the skill-documented Nextcloud semantics).
+pub async fn add_album_member(
+    pool: &SqlitePool,
+    user: &UserRow,
+    src_rel: &str,
+    dest_rel: &str,
+) -> Result<bool, AppError> {
+    // `dest_rel` is percent-decoded already (parse_destination).
+    let parts: Vec<&str> = dest_rel.split('/').collect();
+    let album_name = if parts.len() >= 2 && parts[0] == "albums" {
+        parts[1]
+    } else {
+        return Err(AppError::BadRequest(
+            "malformed photos destination".to_string(),
+        ));
+    };
+    let album = find_album(pool, &user.id, album_name)
+        .await?
+        .ok_or_else(|| AppError::NotFound(format!("no such album '{album_name}'")))?;
+    let row: Option<(i64, i64)> = sqlx::query_as(
+        "SELECT file_id, is_dir FROM files_metadata WHERE user_id = ? AND rel_path = ?",
+    )
+    .bind(&user.id)
+    .bind(src_rel)
+    .fetch_optional(pool)
+    .await?;
+    let (file_id, is_dir) =
+        row.ok_or_else(|| AppError::NotFound(format!("source '{src_rel}' is not indexed")))?;
+    if is_dir != 0 {
+        return Err(AppError::Conflict(
+            "albums hold files, not directories".to_string(),
+        ));
+    }
+    let result = sqlx::query(
+        "INSERT OR IGNORE INTO photos_album_members (album_id, file_id, added_at) \
+         VALUES (?, ?, ?)",
+    )
+    .bind(album.id)
+    .bind(file_id)
+    .bind(crate::auth::users::now_utc())
+    .execute(pool)
+    .await?;
+    Ok(result.rows_affected() > 0)
+}
+
+/// Parse an album rename's Destination header: must be
+/// `/remote.php/dav/photos/<user>/albums/<name>` (exactly one segment
+/// after `albums/`); the new name is percent-decoded and validated like
+/// [`album_name_from_path`].
+fn album_rename_destination(dest: &str) -> Result<String, AppError> {
+    let path = if let Some(idx) = dest.find("://") {
+        dest[idx + 3..]
+            .find('/')
+            .map(|slash| dest[idx + 3 + slash..].to_string())
+            .unwrap_or_default()
+    } else {
+        dest.to_string()
+    };
+    let rest = path
+        .strip_prefix("/remote.php/dav/photos/")
+        .ok_or_else(|| {
+            AppError::BadRequest("MOVE destination outside the photos tree".to_string())
+        })?;
+    let mut parts = rest.splitn(4, '/');
+    let _owner = parts.next().unwrap_or("");
+    let albums = parts.next().unwrap_or("");
+    let raw_name = parts.next().unwrap_or("");
+    let tail = parts.next().unwrap_or("");
+    if albums != "albums" || raw_name.is_empty() || !tail.is_empty() {
+        return Err(AppError::BadRequest(
+            "MOVE destination must be an album collection".to_string(),
+        ));
+    }
+    let decoded = percent_decode(raw_name);
+    let new_name = decoded.trim().trim_end_matches('/');
+    if new_name.is_empty()
+        || new_name.chars().count() > 255
+        || new_name.contains(['/', '\\'])
+        || new_name.chars().any(|c| c.is_control())
+    {
+        return Err(AppError::BadRequest("invalid album name".to_string()));
+    }
+    Ok(new_name.to_string())
+}
+
 /// All memberships of one album joined with live `files_metadata` rows
 /// (members whose file was deleted/trashed are gone by FK cascade).
 pub async fn list_members(
@@ -393,7 +546,8 @@ pub async fn albums_collection(
     }
 }
 
-/// `PROPFIND` / `MKCOL` / `DELETE` on `/photos/<user>/albums/<name>[/]`.
+/// `PROPFIND` / `MKCOL` / `MOVE` / `DELETE` on
+/// `/photos/<user>/albums/<name>[/]`.
 pub async fn album_entry(
     req: HttpRequest,
     pool: web::Data<SqlitePool>,
@@ -470,6 +624,45 @@ pub async fn album_entry(
                     })?;
                 Ok(HttpResponse::Created().finish())
             }
+            "MOVE" => {
+                // Album rename (the iOS client's wire format; dogfood
+                // 2026-12-26 answered 405 and the rename never persisted).
+                // Memberships reference album_id, so they survive a rename
+                // untouched. Collision follows the DAV `Overwrite` header
+                // (nextcloud-ios-albums skill): `Overwrite: F` → 412;
+                // overwrite (the default) merges the source album's
+                // memberships into the target and answers 204.
+                let album = find_album(pool.get_ref(), &user.id, &name)
+                    .await?
+                    .ok_or_else(|| AppError::NotFound(format!("no such album '{name}'")))?;
+                let dest = req
+                    .headers()
+                    .get("Destination")
+                    .and_then(|v| v.to_str().ok())
+                    .ok_or_else(|| {
+                        AppError::BadRequest("MOVE requires a Destination header".to_string())
+                    })?;
+                let new_name = album_rename_destination(dest)?;
+                let overwrite = req
+                    .headers()
+                    .get("Overwrite")
+                    .and_then(|v| v.to_str().ok())
+                    .map(|v| !v.eq_ignore_ascii_case("F"))
+                    .unwrap_or(true);
+                match find_album(pool.get_ref(), &user.id, &new_name).await? {
+                    Some(target) if overwrite => {
+                        merge_album(pool.get_ref(), album.id, target.id).await?;
+                        Ok(HttpResponse::NoContent().finish())
+                    }
+                    Some(_) => Err(AppError::PreconditionFailed(format!(
+                        "album '{new_name}' already exists"
+                    ))),
+                    None => {
+                        rename_album(pool.get_ref(), &user.id, &album.name, &new_name).await?;
+                        Ok(HttpResponse::Created().finish())
+                    }
+                }
+            }
             "DELETE" => {
                 let deleted = delete_album(pool.get_ref(), &user.id, &name).await?;
                 if deleted {
@@ -490,24 +683,69 @@ pub async fn album_entry(
     }
 }
 
-/// Member-level ops under `/photos/<user>/albums/<name>/<tail>`.
-/// The client's add/remove-member wire format is NOT yet observed
-/// (Client-log.txt has none — MKCOL itself returns 201 since 0.1.0-14,
-/// so the album step succeeds; the member ops simply never appeared in
-/// the log). Answer 501 and log, so the next dogfood session captures
-/// the real ops in the journal.
+/// Member-level ops under `/photos/<user>/albums/<album>/<member-rel>`.
+/// Wire format captured 2026-12-26 and confirmed by the
+/// nextcloud-ios-albums skill: removing a file from an album DELETEs the
+/// member URL and answers 204 with the bytes untouched in the files tree
+/// (albums are views — the file stays in the files tree, only the
+/// membership row goes). DELETE only; anything else 405s.
 pub async fn member_entry(
     req: HttpRequest,
     pool: web::Data<SqlitePool>,
     config: web::Data<AppConfig>,
 ) -> HttpResponse {
-    let method = req.method().as_str().to_string();
-    let path = req.path().to_string();
-    tracing::warn!("photos album member op (wire format TBD): {method} {path}");
-    // Auth first, so unauthenticated/foreign requests get 401/403, not 501:
-    if let Err(err) = authed_albums_user(&req, pool.get_ref(), &config).await {
-        return err.error_response();
+    let result: Result<HttpResponse, AppError> = async {
+        let (user, _) = authed_albums_user(&req, pool.get_ref(), &config).await?;
+        // `/remote.php/dav/photos/<user>/albums/<album>/<member-rel>`
+        let rest = req
+            .path()
+            .strip_prefix("/remote.php/dav/photos/")
+            .ok_or_else(|| AppError::NotFound("no such album member".to_string()))?;
+        let mut parts = rest.splitn(3, '/');
+        let _owner = parts.next().unwrap_or("");
+        let _albums = parts.next().unwrap_or("");
+        let raw_tail = parts.next().unwrap_or("");
+        let (raw_album, raw_member) = raw_tail
+            .split_once('/')
+            .ok_or_else(|| AppError::NotFound("no such album member".to_string()))?;
+        let album_name = percent_decode(raw_album);
+        let member_rel = percent_decode(raw_member);
+        let album = find_album(pool.get_ref(), &user.id, &album_name)
+            .await?
+            .ok_or_else(|| AppError::NotFound(format!("no such album '{album_name}'")))?;
+        let row: Option<(i64,)> =
+            sqlx::query_as("SELECT file_id FROM files_metadata WHERE user_id = ? AND rel_path = ?")
+                .bind(&user.id)
+                .bind(&member_rel)
+                .fetch_optional(pool.get_ref())
+                .await?;
+        let (file_id,) = row
+            .ok_or_else(|| AppError::NotFound(format!("'{member_rel}' is not an indexed file")))?;
+        match req.method().as_str() {
+            "DELETE" => {
+                let res = sqlx::query(
+                    "DELETE FROM photos_album_members WHERE album_id = ? AND file_id = ?",
+                )
+                .bind(album.id)
+                .bind(file_id)
+                .execute(pool.get_ref())
+                .await?;
+                if res.rows_affected() > 0 {
+                    Ok(HttpResponse::NoContent().finish())
+                } else {
+                    Err(AppError::NotFound(format!(
+                        "'{member_rel}' is not in album '{album_name}'"
+                    )))
+                }
+            }
+            other => Err(AppError::MethodNotAllowed(format!(
+                "{other} not supported on an album member"
+            ))),
+        }
     }
-    AppError::NotImplemented("album member operations not implemented yet".to_string())
-        .error_response()
+    .await;
+    match result {
+        Ok(response) => response,
+        Err(err) => err.error_response(),
+    }
 }

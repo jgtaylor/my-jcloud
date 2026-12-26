@@ -4621,6 +4621,451 @@ async fn svg_and_video_previews() {
     server._handle.abort();
 }
 
+/// PROPFIND helper for the Round-5 album tests (the existing album tests
+/// carry a local `propfind` closure; these share one): Depth 0, raw body
+/// for XML substring assertions.
+async fn propfind_body(
+    server: &TestServer,
+    auth_slice: &[(String, String)],
+    path: &str,
+) -> (u16, String) {
+    let mut headers: Vec<(String, String)> = vec![(
+        "Depth".to_string(),
+        "1".to_string(), // member listing needs Depth != 0
+    )];
+    headers.extend(auth_slice.iter().cloned());
+    let (status, _, body) = http_with_headers(server.addr, "PROPFIND", path, &headers, &[]).await;
+    (status, String::from_utf8_lossy(&body).into_owned())
+}
+
+/// Round 5 (F-2d): the iOS client adds photos to an album with
+/// `COPY <files-tree source>` + `Destination: <photos album path>`
+/// (live dogfood 2026-12-26: all 13 such COPYs answered 404 — the
+/// photos destination resolved against the files root, whose `photos/…`
+/// parent does not exist). Albums are pure metadata, so the wire format
+/// maps to a membership insert; the bytes stay in the files tree.
+/// Idempotent via UNIQUE(album_id, file_id).
+#[actix_web::test]
+async fn photos_album_copy_adds_membership() {
+    let data_dir = temp_data_dir("albums-copy-member");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let (username, password, _user_id) = seed_user(&server, "walter").await;
+    let auth = basic(&username, &password);
+    let auth_slice: [(String, String); 1] = [(auth.0.clone(), auth.1.clone())];
+
+    let (status, _) = http(
+        server.addr,
+        "PUT",
+        "/remote.php/dav/files/walter/pic.jpg",
+        &auth_slice,
+        b"jpeg",
+    )
+    .await;
+    assert_eq!(status, 201, "PUT pic.jpg");
+    let (status, _) = http(
+        server.addr,
+        "PUT",
+        "/remote.php/dav/files/walter/sub/dir.jpg",
+        &auth_slice,
+        b"jpeg",
+    )
+    .await;
+    assert_eq!(status, 201, "PUT sub/dir.jpg (creates sub/)");
+    let (status, _) = http(
+        server.addr,
+        "MKCOL",
+        "/remote.php/dav/photos/walter/albums/Doggies/",
+        &auth_slice,
+        &[],
+    )
+    .await;
+    assert_eq!(status, 201, "MKCOL Doggies");
+
+    let copy_to_album = |dest: String, src: &'static str| {
+        let auth_slice: [(String, String); 1] = [(auth.0.clone(), auth.1.clone())];
+        let addr = server.addr;
+        async move {
+            let mut headers: Vec<(String, String)> = vec![("Destination".to_string(), dest)];
+            headers.extend(auth_slice.iter().cloned());
+            http_with_headers(addr, "COPY", src, &headers, &[]).await
+        }
+    };
+
+    // The client's exact wire format: COPY a files-tree photo onto an
+    // album destination.
+    let (status, _, body) = copy_to_album(
+        format!(
+            "http://{}/remote.php/dav/photos/walter/albums/Doggies/pic.jpg",
+            server.addr
+        ),
+        "/remote.php/dav/files/walter/pic.jpg",
+    )
+    .await;
+    assert_eq!(
+        status,
+        201,
+        "COPY into album: {}",
+        String::from_utf8_lossy(&body)
+    );
+
+    // The member shows up in the album listing with the files-tree href.
+    let (status, body) = propfind_body(
+        &server,
+        &auth_slice,
+        "/remote.php/dav/photos/walter/albums/Doggies/",
+    )
+    .await;
+    assert_eq!(status, 207);
+    assert!(body.contains("pic.jpg"), "member listed: {body}");
+    assert!(
+        body.contains("<nc:nbItems>1</nc:nbItems>"),
+        "nbItems counts the member: {body}"
+    );
+
+    // Idempotent: re-copying the same file keeps exactly one member and
+    // answers 204 (Nextcloud semantics for an already-present member).
+    let (status, _, body) = copy_to_album(
+        format!(
+            "http://{}/remote.php/dav/photos/walter/albums/Doggies/pic.jpg",
+            server.addr
+        ),
+        "/remote.php/dav/files/walter/pic.jpg",
+    )
+    .await;
+    assert_eq!(status, 204, "re-COPY: {}", String::from_utf8_lossy(&body));
+    let (status, body) = propfind_body(
+        &server,
+        &auth_slice,
+        "/remote.php/dav/photos/walter/albums/Doggies/",
+    )
+    .await;
+    assert_eq!(status, 207);
+    assert!(
+        body.contains("<nc:nbItems>1</nc:nbItems>"),
+        "still one member: {body}"
+    );
+
+    // A directory destination is rejected (albums hold files only).
+    let (status, _, body) = copy_to_album(
+        format!(
+            "http://{}/remote.php/dav/photos/walter/albums/Doggies/sub",
+            server.addr
+        ),
+        "/remote.php/dav/files/walter/sub",
+    )
+    .await;
+    assert_eq!(
+        status,
+        409,
+        "directory COPY into album: {}",
+        String::from_utf8_lossy(&body)
+    );
+
+    // An unknown album is a 404.
+    let (status, _, body) = copy_to_album(
+        format!(
+            "http://{}/remote.php/dav/photos/walter/albums/None/pic.jpg",
+            server.addr
+        ),
+        "/remote.php/dav/files/walter/pic.jpg",
+    )
+    .await;
+    assert_eq!(
+        status,
+        404,
+        "unknown album: {}",
+        String::from_utf8_lossy(&body)
+    );
+
+    // MOVE into an album is the same membership add — and the source
+    // file stays in the files tree (albums are views, not copies).
+    let (status, _, body) = {
+        let mut headers: Vec<(String, String)> = vec![(
+            "Destination".to_string(),
+            format!(
+                "http://{}/remote.php/dav/photos/walter/albums/Doggies/dir.jpg",
+                server.addr
+            ),
+        )];
+        headers.extend(auth_slice.iter().cloned());
+        http_with_headers(
+            server.addr,
+            "MOVE",
+            "/remote.php/dav/files/walter/sub/dir.jpg",
+            &headers,
+            &[],
+        )
+        .await
+    };
+    assert_eq!(
+        status,
+        201,
+        "MOVE into album: {}",
+        String::from_utf8_lossy(&body)
+    );
+    let (status, _) = http(
+        server.addr,
+        "GET",
+        "/remote.php/dav/files/walter/sub/dir.jpg",
+        &auth_slice,
+        b"",
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "MOVE-into-album leaves the file in the files tree"
+    );
+    let (status, body) = propfind_body(
+        &server,
+        &auth_slice,
+        "/remote.php/dav/photos/walter/albums/Doggies/",
+    )
+    .await;
+    assert_eq!(status, 207);
+    assert!(body.contains("dir.jpg"), "moved file is a member: {body}");
+    assert!(
+        body.contains("<nc:nbItems>2</nc:nbItems>"),
+        "two members: {body}"
+    );
+
+    server._handle.abort();
+}
+
+/// Round 5 (F-2d): the iOS client renames an album with MOVE on the
+/// album collection (live dogfood: "Doggies" → "Puppies!" answered 405
+/// and the rename never persisted). Members reference album_id, so they
+/// survive a rename untouched.
+#[actix_web::test]
+async fn photos_album_move_renames() {
+    let data_dir = temp_data_dir("albums-move-rename");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let (username, password, _user_id) = seed_user(&server, "walter").await;
+    let auth = basic(&username, &password);
+    let auth_slice: [(String, String); 1] = [(auth.0.clone(), auth.1.clone())];
+
+    let (status, _) = http(
+        server.addr,
+        "PUT",
+        "/remote.php/dav/files/walter/seed.jpg",
+        &auth_slice,
+        b"jpeg",
+    )
+    .await;
+    assert_eq!(status, 201, "PUT seed.jpg");
+    let (status, _) = http(
+        server.addr,
+        "MKCOL",
+        "/remote.php/dav/photos/walter/albums/Doggies/",
+        &auth_slice,
+        &[],
+    )
+    .await;
+    assert_eq!(status, 201, "MKCOL Doggies");
+
+    // A member via direct SQL — the COPY wire format is covered by
+    // photos_album_copy_adds_membership.
+    let pool = db::init_pool(&server.data_dir).await.expect("pool");
+    sqlx::query(
+        "INSERT INTO photos_album_members (album_id, file_id, added_at) \
+         SELECT a.id, f.file_id, ? FROM photos_albums a \
+         JOIN files_metadata f ON f.user_id = a.user_id \
+         WHERE a.name = 'Doggies' AND f.rel_path = 'seed.jpg'",
+    )
+    .bind(auth::users::now_utc())
+    .execute(&pool)
+    .await
+    .expect("insert member");
+
+    let rename = |from: &'static str, to: String| {
+        let auth_slice: [(String, String); 1] = [(auth.0.clone(), auth.1.clone())];
+        let addr = server.addr;
+        let dest = format!("http://{addr}/remote.php/dav/photos/walter/albums/{to}");
+        async move {
+            let mut headers: Vec<(String, String)> = vec![("Destination".to_string(), dest)];
+            headers.extend(auth_slice.iter().cloned());
+            http_with_headers(addr, "MOVE", from, &headers, &[]).await
+        }
+    };
+
+    // Rename Doggies → Puppies! — the client's MOVE with a Destination.
+    let (status, _, body) = rename(
+        "/remote.php/dav/photos/walter/albums/Doggies/",
+        "Puppies!".to_string(),
+    )
+    .await;
+    assert_eq!(
+        status,
+        201,
+        "MOVE rename: {}",
+        String::from_utf8_lossy(&body)
+    );
+
+    // The listing shows the new name; the old one is gone.
+    let (status, body) = propfind_body(
+        &server,
+        &auth_slice,
+        "/remote.php/dav/photos/walter/albums/",
+    )
+    .await;
+    assert_eq!(status, 207);
+    assert!(body.contains(">Puppies!<"), "renamed listing: {body}");
+    assert!(!body.contains(">Doggies<"), "old name gone: {body}");
+
+    // Members survived the rename (they reference album_id).
+    let (status, body) = propfind_body(
+        &server,
+        &auth_slice,
+        "/remote.php/dav/photos/walter/albums/Puppies!/",
+    )
+    .await;
+    assert_eq!(status, 207);
+    assert!(body.contains("seed.jpg"), "member survived: {body}");
+    assert!(
+        body.contains("<nc:nbItems>1</nc:nbItems>"),
+        "nbItems: {body}"
+    );
+
+    // Percent-encoded destination names decode on store.
+    let (status, _, body) = rename(
+        "/remote.php/dav/photos/walter/albums/Puppies!/",
+        "New%20Name".to_string(),
+    )
+    .await;
+    assert_eq!(
+        status,
+        201,
+        "percent-encoded rename: {}",
+        String::from_utf8_lossy(&body)
+    );
+    let (status, body) = propfind_body(
+        &server,
+        &auth_slice,
+        "/remote.php/dav/photos/walter/albums/",
+    )
+    .await;
+    assert_eq!(status, 207);
+    assert!(body.contains(">New Name<"), "decoded name: {body}");
+
+    // Renaming onto an existing album honours the DAV `Overwrite`
+    // header (nextcloud-ios-albums skill): `Overwrite: F` → 412;
+    // overwrite (the default) merges the source memberships into the
+    // target and answers 204.
+    let (status, _) = http(
+        server.addr,
+        "MKCOL",
+        "/remote.php/dav/photos/walter/albums/Selfies/",
+        &auth_slice,
+        &[],
+    )
+    .await;
+    assert_eq!(status, 201, "MKCOL Selfies");
+    let (status, _, body) = {
+        let mut headers: Vec<(String, String)> = vec![
+            (
+                "Destination".to_string(),
+                format!(
+                    "http://{}/remote.php/dav/photos/walter/albums/Selfies",
+                    server.addr
+                ),
+            ),
+            ("Overwrite".to_string(), "F".to_string()),
+        ];
+        headers.extend(auth_slice.iter().cloned());
+        http_with_headers(
+            server.addr,
+            "MOVE",
+            "/remote.php/dav/photos/walter/albums/New%20Name/",
+            &headers,
+            &[],
+        )
+        .await
+    };
+    assert_eq!(
+        status,
+        412,
+        "rename onto existing with Overwrite:F: {}",
+        String::from_utf8_lossy(&body)
+    );
+    // Default (no Overwrite header) merges instead: 204.
+    let (status, _, body) = rename(
+        "/remote.php/dav/photos/walter/albums/New%20Name/",
+        "Selfies".to_string(),
+    )
+    .await;
+    assert_eq!(
+        status,
+        204,
+        "merge rename: {}",
+        String::from_utf8_lossy(&body)
+    );
+    // The merged album keeps the target name and the member.
+    let (status, body) = propfind_body(
+        &server,
+        &auth_slice,
+        "/remote.php/dav/photos/walter/albums/Selfies/",
+    )
+    .await;
+    assert_eq!(status, 207);
+    assert!(body.contains("seed.jpg"), "merged member: {body}");
+    assert!(
+        body.contains("<nc:nbItems>1</nc:nbItems>"),
+        "merged nbItems: {body}"
+    );
+    let (status, body) = propfind_body(
+        &server,
+        &auth_slice,
+        "/remote.php/dav/photos/walter/albums/",
+    )
+    .await;
+    assert_eq!(status, 207);
+    assert!(
+        !body.contains(">New Name<"),
+        "source album gone after merge: {body}"
+    );
+
+    // Renaming a non-existent album is a 404.
+    let (status, _, body) = rename(
+        "/remote.php/dav/photos/walter/albums/Nonexistent/",
+        "Whatever".to_string(),
+    )
+    .await;
+    assert_eq!(
+        status,
+        404,
+        "rename non-existent: {}",
+        String::from_utf8_lossy(&body)
+    );
+
+    // A destination outside the albums tree is a 400 (uses an album that
+    // still exists — the merge above consumed `New Name`).
+    let (status, _, body) = {
+        let mut headers: Vec<(String, String)> = vec![(
+            "Destination".to_string(),
+            format!(
+                "http://{}/remote.php/dav/files/walter/elsewhere",
+                server.addr
+            ),
+        )];
+        headers.extend(auth_slice.iter().cloned());
+        http_with_headers(
+            server.addr,
+            "MOVE",
+            "/remote.php/dav/photos/walter/albums/Selfies/",
+            &headers,
+            &[],
+        )
+        .await
+    };
+    assert_eq!(
+        status,
+        400,
+        "destination outside albums tree: {}",
+        String::from_utf8_lossy(&body)
+    );
+
+    server._handle.abort();
+}
+
 /// Round 5 (F-2d): clips shorter than the frame-seek point (10% of
 /// duration, clamped to >= 0.5 s; 1.0 s when duration is unknown) made
 /// ffmpeg emit nothing → 404 (live dogfood: a 0.3 s .mov and a 1 s .MPG
@@ -4695,6 +5140,117 @@ async fn short_video_preview_falls_back_to_frame_zero() {
         String::from_utf8_lossy(&body)
     );
     assert_eq!(&body[..2], &[0xFF, 0xD8], "JPEG magic");
+
+    server._handle.abort();
+}
+
+/// Round 5 (nextcloud-ios-albums skill): removing a file from an album
+/// DELETEs the member URL under the photos tree; the membership row goes,
+/// the bytes stay in the files tree, and the album answers 204. A second
+/// DELETE (no longer a member) is a 404.
+#[actix_web::test]
+async fn photos_album_member_delete_removes_membership() {
+    let data_dir = temp_data_dir("albums-member-delete");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let (username, password, _user_id) = seed_user(&server, "walter").await;
+    let auth = basic(&username, &password);
+    let auth_slice: [(String, String); 1] = [(auth.0.clone(), auth.1.clone())];
+
+    let (status, _) = http(
+        server.addr,
+        "PUT",
+        "/remote.php/dav/files/walter/pic.jpg",
+        &auth_slice,
+        b"jpeg",
+    )
+    .await;
+    assert_eq!(status, 201, "PUT pic.jpg");
+    let (status, _) = http(
+        server.addr,
+        "MKCOL",
+        "/remote.php/dav/photos/walter/albums/Doggies/",
+        &auth_slice,
+        &[],
+    )
+    .await;
+    assert_eq!(status, 201, "MKCOL Doggies");
+
+    // Add the member via the client's COPY wire format.
+    let (status, _, _) = {
+        let mut headers: Vec<(String, String)> = vec![(
+            "Destination".to_string(),
+            format!(
+                "http://{}/remote.php/dav/photos/walter/albums/Doggies/pic.jpg",
+                server.addr
+            ),
+        )];
+        headers.extend(auth_slice.iter().cloned());
+        http_with_headers(
+            server.addr,
+            "COPY",
+            "/remote.php/dav/files/walter/pic.jpg",
+            &headers,
+            &[],
+        )
+        .await
+    };
+    assert_eq!(status, 201, "COPY into album");
+
+    // Remove the member: DELETE the photos-tree member URL -> 204.
+    let (status, body) = http(
+        server.addr,
+        "DELETE",
+        "/remote.php/dav/photos/walter/albums/Doggies/pic.jpg",
+        &auth_slice,
+        b"",
+    )
+    .await;
+    assert_eq!(
+        status,
+        204,
+        "member DELETE: {}",
+        String::from_utf8_lossy(&body)
+    );
+
+    // The bytes stay in the files tree (albums are views).
+    let (status, _) = http(
+        server.addr,
+        "GET",
+        "/remote.php/dav/files/walter/pic.jpg",
+        &auth_slice,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200, "file survives the member removal");
+
+    // The album is empty again.
+    let (status, body) = propfind_body(
+        &server,
+        &auth_slice,
+        "/remote.php/dav/photos/walter/albums/Doggies/",
+    )
+    .await;
+    assert_eq!(status, 207);
+    assert!(
+        body.contains("<nc:nbItems>0</nc:nbItems>"),
+        "nbItems back to 0: {body}"
+    );
+
+    // Removing again is a 404 (no membership row left to delete).
+    let (status, body) = http(
+        server.addr,
+        "DELETE",
+        "/remote.php/dav/photos/walter/albums/Doggies/pic.jpg",
+        &auth_slice,
+        b"",
+    )
+    .await;
+    assert_eq!(
+        status,
+        404,
+        "second member DELETE: {}",
+        String::from_utf8_lossy(&body)
+    );
 
     server._handle.abort();
 }

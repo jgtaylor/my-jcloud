@@ -1094,7 +1094,11 @@ fn parse_destination(req: &HttpRequest, username: &str) -> Result<(String, Strin
         dest.to_string()
     };
 
-    for prefix in ["/remote.php/dav/files/", "/remote.php/dav/uploads/"] {
+    for prefix in [
+        "/remote.php/dav/files/",
+        "/remote.php/dav/uploads/",
+        "/remote.php/dav/photos/",
+    ] {
         if let Some(idx) = path.find(prefix) {
             let remainder = &path[idx + prefix.len()..];
             let mut parts = remainder.splitn(2, '/');
@@ -1128,6 +1132,27 @@ async fn move_resource(
         return Err(AppError::Forbidden(format!(
             "cannot move across users (target: {target_user})"
         )));
+    }
+    // Photos destinations (the iOS client's drag-into-album MOVE): albums
+    // are pure metadata under the photos tree, so the move becomes a
+    // membership add and the bytes stay in the files tree (albums are
+    // views, not copies). `parse_destination` strips the photos prefix, so
+    // the destination arrives as `albums/<name>/<file>`.
+    if dest_rel.starts_with("albums/") {
+        let meta = std::fs::metadata(abs).map_err(|e| fs_error(e, abs))?;
+        if meta.is_dir() {
+            return Err(AppError::Conflict(
+                "albums hold files, not directories".to_string(),
+            ));
+        }
+        // 201 for a new membership, 204 when the file was already in the
+        // album (Nextcloud semantics — the client re-copies freely).
+        let created = crate::webdav::albums::add_album_member(pool, user, rel, &dest_rel).await?;
+        return Ok(if created {
+            HttpResponse::Created().finish()
+        } else {
+            HttpResponse::NoContent().finish()
+        });
     }
     let mtime = parse_oc_mtime(req.headers())?;
 
@@ -1322,6 +1347,28 @@ async fn copy_resource(
         return Err(AppError::Forbidden(format!(
             "cannot copy across users (target: {target_user})"
         )));
+    }
+    // Photos destinations (the iOS client's add-to-album COPY): albums are
+    // pure metadata under the photos tree, so the copy becomes a membership
+    // insert and the bytes stay in the files tree (dogfood 2026-12-26:
+    // resolving `photos/...` against the files root answered 404 for every
+    // member-add). `parse_destination` strips the photos prefix, so the
+    // destination arrives as `albums/<name>/<file>`.
+    if dest_rel.starts_with("albums/") {
+        let meta = std::fs::metadata(abs).map_err(|e| fs_error(e, abs))?;
+        if meta.is_dir() {
+            return Err(AppError::Conflict(
+                "albums hold files, not directories".to_string(),
+            ));
+        }
+        // 201 for a new membership, 204 when the file was already in the
+        // album (Nextcloud semantics — the client re-copies freely).
+        let created = crate::webdav::albums::add_album_member(pool, user, rel, &dest_rel).await?;
+        return Ok(if created {
+            HttpResponse::Created().finish()
+        } else {
+            HttpResponse::NoContent().finish()
+        });
     }
     let meta = std::fs::metadata(abs).map_err(|e| fs_error(e, abs))?;
     let is_dir = meta.is_dir();
