@@ -1,9 +1,9 @@
 # CLIENT_REFERENCE — Nextcloud client dogfood (iOS Photos/Media focus)
 
-**Last verified:** 2026-12-26 @ `154c60d` (0.1.0-16 deployed on cloud1
-21:51 CET and production-proven — OOM averted; album pipeline verified
-end-to-end server-side, Round 3 addendum under §7 F-2 — on-device album
-confirmation + member wire-format capture still open)
+**Last verified:** 2026-12-26 @ `e3c65ec` (Round 4: album root cause found —
+shipped NextcloudKit 7.8.2 cannot parse multi-propstat responses; server now
+emits a single 200 propstat per album; gate 162/162. Deploy + on-device
+confirmation pending. 0.1.0-16 remains what runs on cloud1.)
 **Status:** living investigation log + memory for client-compat work. This doc
 is the working record of the 2026-12-26 dogfood session: what the clients did,
 what the server answered, why the iOS Photos experience is wrong, and the fix
@@ -244,13 +244,57 @@ confirmation remains.
   the Album tab is unconditional in `Main.storyboard`; no filtering —
   `parseAlbumsXML` skips only the collection itself (pathComponents
   equality) and reads the first 200 propstat, ignoring 404s; album id is
-  derived from account+href, so `oc:id` is not required.
+  derived from account+href, so `oc:id` is not required. **[Round 4
+  correction: this audit ran against client *main*; the shipping 35.3.1
+  bundles NextcloudKit **7.8.2**, whose parser lacks the "first 200
+  propstat" logic — see the Round 4 addendum.]**
 - `sharedalbums/` and `places/` collections answer 207 with an empty
   collection — graceful; the client keeps its cached shared list on failure.
 
 **Still open (supersedes the Round 2 note):** on-device confirmation that
 the album grid renders — every server-observable link of the chain is now
 proven; and the member add/remove wire format (501 + journal, unchanged).
+
+**Round 4 addendum (2026-12-26, `e3c65ec`): album root cause FOUND — the
+shipped parser cannot read multi-propstat responses.** The screenshot of the
+empty Albums tab (22:25 CET, ~10 min after the two MKCOLs) plus a version
+audit of what 35.3.1 *actually ships* (not client main — the Round 3 audit
+error) closes the case:
+
+- 35.3.1's `Package.resolved` pins **NextcloudKit 7.8.2** (not main) and
+  SwiftyXMLParser 5.6.0. NK 7.8.2 `parseAlbumsXML` reads
+  `element["d:propstat"]["d:prop"]` and `element["d:propstat"]["d:status"]`
+  **once, unconditionally** — no "first 200 propstat" loop (that fix exists
+  only on NK main).
+- SwiftyXMLParser 5.6.0 (verified at the pinned revision `d7a1d23`): a
+  subscript matching ≥2 same-name children yields an `.sequence` accessor;
+  any further subscript on a sequence hits the `default` branch →
+  `accessError("cannot access …, because of multiple elements")` →
+  `.element` is **nil** → `status` becomes `""` → `"".contains("200")` is
+  false → **the response is silently skipped**.
+- Our F-2b wire shape emitted TWO propstats per album (200 group + grouped
+  404 group) — so every album response was parse-poison: 7 albums in the
+  DB, 7 in the 207 body, **0 parsed**, `AlbumsListViewModel` gets an empty
+  array, `NoAlbumsEmptyView` renders. Exactly the screenshot.
+- Corroboration: real Nextcloud must answer these PROPFINDs with a SINGLE
+  200 propstat (otherwise the shipped client would show no albums against
+  real NC either); NK main's later `first(where: 200)` fix is the same bug
+  class.
+- **Fix (F-2c, `e3c65ec`):** `album_propstat` (`src/webdav/albums.rs`) now
+  emits exactly ONE 200 propstat per response; value-less properties
+  (`nc:location`, `nc:collaborators`, and `nc:last-photo`/`nc:dateRange` on
+  empty albums) go in as EMPTY elements inside it. TDD: the F-2b test
+  assertions were flipped RED first (no 404 propstat; exactly one
+  `<d:propstat>` per response), then GREEN. Gate 162/162, clippy 0, fmt
+  clean.
+- Also settled this round: 35.3.1's `AlbumsManager` never fetches
+  `sharedalbums` (that fetch is main-only) — consistent with the journal
+  showing zero `sharedalbums` traffic; our empty-collection 207 for
+  `sharedalbums/`/`places/` is harmless either way.
+
+**Still open:** package 0.1.0-17 + deploy + on-device confirmation that the
+album grid renders (the whole chain is now proven except this last hop);
+member add/remove wire format (501 + journal, unchanged).
 
 ### RC-4 (data hygiene): 3 `jpg~` conflict leftovers, server-only
 
