@@ -1,3 +1,11 @@
+my-jcloud (0.1.0-13) unstable; urgency=medium
+
+  * debian/my-jcloud.8: manual page documenting the CLI, configuration
+    sections, endpoints, data layout and service; installed to
+    /usr/share/man/man8. Clears lintian's no-manual-page tag.
+
+ -- Joshua Taylor <sonicbphuct@gmail.com>  Sat, 26 Dec 2026 09:55:00 +0100
+
 my-jcloud (0.1.0-12) unstable; urgency=medium
 
   * Per-user thumbnail cache (`f03b76e`): thumbnails and gather

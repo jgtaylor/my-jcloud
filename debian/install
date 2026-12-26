@@ -1,1 +1,2 @@
 debian/config.toml etc/my-jcloud
+debian/my-jcloud.8 usr/share/man/man8

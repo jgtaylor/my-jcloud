@@ -1,0 +1,171 @@
+.TH MY-JCLOUD 8 "December 2026" "my-jcloud 0.1.0-13" "System Administration"
+.SH NAME
+my-jcloud \- lightweight Nextcloud-compatible cloud storage server
+.SH SYNOPSIS
+.B my-jcloud
+[\-\-config <path>]
+.SH DESCRIPTION
+.B my-jcloud
+is a lightweight, high-performance cloud storage server that speaks the
+Nextcloud protocols. The filesystem is the source of truth: user files live
+under the data directory and SQLite indexes metadata (ETags, file ids,
+shares, quotas). A single static binary embeds all static assets, HTML
+templates and database migrations, so there is nothing to install besides
+the package itself.
+.PP
+One instance serves all of the following on a single HTTP port (8080 by
+default):
+.IP \(bu 2
+a browser file manager and admin UI (HTMX-based, server-rendered);
+.IP \(bu 2
+WebDAV at /remote.php/dav (files, uploads, trashbin, photos), compatible
+with the official Nextcloud desktop and mobile clients;
+.IP \(bu 2
+the Nextcloud client API surface: OCS discovery (capabilities, user
+endpoints), Login Flow v2 for per-device app passwords, status.php,
+avatars, direct editing and sharing endpoints;
+.IP \(bu 2
+an embedded SSH server (port 2222 by default) exposing rsync-over-SSH,
+so
+.B rsync
+and
+.BR ssh (1)
+work without a system sshd.
+.PP
+Authentication is either reverse-proxy header trust
+(Remote-User/Remote-Groups/Remote-Email, for the Caddy + Authelia
+deployment) or the built-in login form with session cookies; WebDAV and
+SSH clients authenticate with per-device app passwords or SSH keys.
+.SH OPTIONS
+.TP
+.BR \-\-config " " <path>, " " \-\-config=<path>
+Load configuration from
+.IR path .
+When the flag is omitted, /config/config.toml is used if it exists (the
+container layout); otherwise the built-in defaults apply and only
+environment variables shape the configuration. The Debian package passes
+/etc/my-jcloud/config.toml through the systemd unit. An explicitly
+requested file that does not exist is an error; the implicit /config
+fallback is allowed to be missing.
+.PP
+Environment overrides take precedence over the config file. Every setting
+maps to a MYJCLOUD_* variable with double underscores for nesting, e.g.
+.PP
+.RS
+.nf
+MYJCLOUD_SERVER__PORT=8443
+MYJCLOUD_SSH_RSYNC__PORT=2223
+.fi
+.RE
+.PP
+RUST_LOG, when set, overrides the [tracing] level without touching the
+config file (use
+.BR systemctl (1) " " edit
+my-jcloud for a quick verbosity bump).
+.SH CONFIGURATION
+The TOML file has five sections; the Debian default file
+(/etc/my-jcloud/config.toml) documents every key inline. The operationally
+important ones:
+.TP
+.B [server]
+.BR bind_address ", " port
+\- HTTP listen address (default 0.0.0.0:8080). Put a reverse proxy in
+front for TLS.
+.BR external_url
+\- public URL clients use (advertised in discovery responses).
+.BR data_dir
+\- all persistent state (default /var/lib/my-jcloud).
+.BR version
+\- version string reported to Nextcloud clients via status.php and OCS
+capabilities; the default mimics Nextcloud 30 rather than the package
+version.
+.TP
+.B [auth]
+.BR proxy_mode
+\- trust Remote-User/Remote-Groups/Remote-Email headers (default false;
+they are only trustworthy behind a proxy that overwrites them).
+.BR auto_create_users
+\- provision a user row on first header-authenticated login (default
+true).
+.BR default_quota_gb
+\- quota for new users (default 25).
+.BR admin_group
+\- group whose members become administrators when proxy_mode is on.
+.TP
+.B [ssh_rsync]
+.BR enabled ", " bind_address ", " port
+\- the rsync-over-SSH server (default enabled on 0.0.0.0:2222).
+.BR host_key_path
+\- persistent Ed25519 host key, auto-generated on first start.
+.TP
+.B [retention]
+.BR default_archive_days ", " trashbin_retention_days
+\- purge horizons for offboard archives and the trashbin.
+.TP
+.B [tracing]
+.BR level ", " format ", " log_file
+\- RUST_LOG-style filter, pretty/json output, optional log file in
+addition to stdout.
+.SH ENDPOINTS
+Web UI: /login, /logout, /files (browse, upload, download, rename,
+delete, mkdir), /files/thumb (thumbnails), /files/trash, /files/edit,
+/settings (profile, password, app passwords, SSH keys), /admin, and
+public share links at /s/<token>.
+.PP
+WebDAV: /remote.php/dav/files/<user>/..., /remote.php/dav/uploads/<user>,
+/remote.php/dav/trashbin/<user>, /remote.php/dav/photos/<user>.
+.PP
+Client API: /status.php, /healthz, /ocs/v1.php and /ocs/v2.php
+(capabilities, user, dashboard, search, notifications, direct editing,
+files sharing), /index.php/login/v2 and /index.php/login/v2/poll (Login
+Flow v2 app-password issuance), avatars at /index.php/avatar/<user>/<size>,
+/avatar/<user>/<size> and /remote.php/dav/avatars/<user>/<size>.
+.PP
+SSH/rsync: port 2222 by default, e.g.
+.PP
+.RS
+.nf
+rsync \-av \-e 'ssh \-p 2222 \-i ~/.ssh/my_jcloud_key' \\
+    ./local-dir/ user@host:remote-dir/
+.fi
+.RE
+.SH FILES
+.TP
+.I /etc/my-jcloud/config.toml
+Configuration (dpkg conffile; preserved on upgrade).
+.TP
+.I /var/lib/my-jcloud
+All persistent state: db/jcloud.db (SQLite, WAL mode), users/<name>/
+with files/, uploads/, trashbin/ and thumbs/ (per-user thumbnail and
+media-metadata cache), db/session_secret (mode 0600), the SSH host key
+and archives/.
+.TP
+.I /usr/share/doc/my-jcloud/README.Debian
+Packaging notes: layout, first-run instructions, upgrade behaviour.
+.TP
+.I /usr/lib/systemd/system/my-jcloud.service
+The systemd unit.
+.SH SERVICE
+.BR my-jcloud (8)
+runs as the dedicated
+.B my-jcloud
+system user (created by the package postinst) under
+.BR my-jcloud.service
+with ProtectSystem=full, ProtectHome, PrivateTmp and NoNewPrivileges;
+state lives in StateDirectory=my-jcloud. Logs go to the journal:
+.PP
+.RS
+.nf
+journalctl \-u my-jcloud \-f
+.fi
+.RE
+.SH SEE ALSO
+.BR rsync (1),
+.BR systemctl (1),
+the Nextcloud documentation for the client protocols implemented here,
+and /usr/share/doc/my-jcloud/README.Debian.
+.SH AUTHOR
+Joshua Taylor <sonicbphuct@gmail.com>
+.PP
+Source, issue tracker and planning documents:
+<https://github.com/jgtaylor/my-jcloud>
