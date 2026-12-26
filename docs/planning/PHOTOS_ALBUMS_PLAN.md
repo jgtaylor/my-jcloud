@@ -126,10 +126,16 @@ async fn photos_albums_crud_and_membership() {
     assert_eq!(status, 405, "duplicate MKCOL -> 405");
 
     // PROPFIND the albums collection: the album is listed with nc:nbItems.
+    // NOTE: the real http_with_headers takes ONE header slice and returns a
+    // 3-tuple (u16, String, Vec<u8>) — combine Depth + Basic auth into a
+    // single slice and take the body from element [2] (copy the existing
+    // Depth-test call shape at tests/webdav.rs:338).
     let propfind = |path: &'static str, depth: &'static str| async {
-        let (status, resp) = http_with_headers(
-            server.addr, "PROPFIND", path, &auth_slice, &[],
-            &[("Depth", depth)],
+        let mut headers: Vec<(String, String)> =
+            vec![("Depth".to_string(), depth.to_string())];
+        headers.extend(auth_slice.iter().cloned());
+        let (status, _text, resp) = http_with_headers(
+            server.addr, "PROPFIND", path, &headers, &[],
         )
         .await;
         assert_eq!(status, 207, "PROPFIND {path} -> 207");
@@ -140,8 +146,10 @@ async fn photos_albums_crud_and_membership() {
     assert!(list.contains("<nc:nbItems>0</nc:nbItems>"), "nbItems: {list}");
 
     // Add a membership directly (DB side; wire format discovered post-deploy).
+    // NOTE: sqlx 0.9.1 — an INSERT...SELECT yields no row, so query_scalar
+    // + fetch_one() returns Err(RowNotFound); use execute + rows_affected.
     let pool = db::init_pool(&server.data_dir).await.expect("pool");
-    let added: i64 = sqlx::query_scalar(
+    let res = sqlx::query(
         "INSERT INTO photos_album_members (album_id, file_id, added_at) \
          SELECT a.id, f.file_id, strftime('%Y-%m-%dT%H:%M:%SZ','now') \
          FROM photos_albums a, files_metadata f \
@@ -149,8 +157,8 @@ async fn photos_albums_crud_and_membership() {
            AND f.user_id = ? AND f.rel_path = 'pic.jpg'",
     )
     .bind(&user_id).bind(&user_id)
-    .fetch_one(&pool).await.expect("insert membership");
-    assert!(added > 0);
+    .execute(&pool).await.expect("insert membership");
+    assert_eq!(res.rows_affected(), 1);
 
     // Album PROPFIND now lists the member with its file id.
     let album = propfind("/remote.php/dav/photos/walter/albums/Doggies/", "1").await;
@@ -181,9 +189,14 @@ async fn photos_albums_crud_and_membership() {
 }
 ```
 
-Note: `http_with_headers` signature is `(addr, method, path, auth, body, extra_headers)`
-— check `tests/webdav.rs:28` for the exact extra-headers type and adapt the call if it
-differs (it is used by existing Depth-based tests; copy their call shape exactly).
+Note (verified 2026-12-26 against tests/webdav.rs:28 and the sqlx-sqlite 0.9.1 source):
+`http_with_headers(addr, method, path, headers, body) -> (u16, String, Vec<u8>)` — one
+combined header slice, body is element [2]; and an `INSERT ... SELECT` yields no row, so
+use `.execute(&pool)` + `rows_affected()`, never `query_scalar(...).fetch_one()`.
+`AppError` has no `Created` variant — the MKCOL handler builds `HttpResponse::Created()`
+directly. Also: the existing test `photos_albums_collection_is_empty_207`
+(tests/webdav.rs:3553) asserts the old empty-stub behavior for the `albums` collection —
+when the real handlers land (Task 5), update or retire that test in the same commit.
 
 Run:
 
