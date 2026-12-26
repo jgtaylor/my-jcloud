@@ -2,9 +2,11 @@
 
 > **Status:** REFERENCE · edit in place, keep in sync with code.
 > **Authoritative for:** the SQLite schema — tables, indexes, migration order.
-> **Last verified:** 2026-12-26 · commit `3eb82f1` (main; SEARCH timestamp
-> contract — `mtime` backs `d:getlastmodified`/ordering/date bounds,
-> `updated_at` is emitted as `nc:upload_time`).
+> **Last verified:** 2026-12-26 · commit `adee3a5` (main; F-2 photos
+> albums — `photos_albums` / `photos_album_members`, FK cascades, reindex
+> snapshot/restore). Previous: `3eb82f1` (SEARCH timestamp contract —
+> `mtime` backs `d:getlastmodified`/ordering/date bounds, `updated_at` is
+> emitted as `nc:upload_time`).
 
 ## 1. Connection & Engine Configuration
 `my-jcloud` uses **SQLite** via **`sqlx` `0.9.1`** with embedded migrations (`sqlx::migrate!("./migrations")`).
@@ -172,6 +174,56 @@ on the index row: PROPPATCH `<oc:favorite>` toggles it and REPORT
 `oc:filter-files` with `<oc:favorite>1</oc:favorite>` filters on it. The
 partial index `idx_files_user_favorite` keeps that filter cheap — only
 favorite rows are ever scanned.
+
+### `photos_albums` / `photos_album_members`
+
+Albums on the photos DAV tree (F-2, migration `0008_photos_albums.sql`;
+`f7343c7`, `adee3a5`). Albums are pure metadata: the media bytes stay in
+the files tree (source of truth); membership references
+`files_metadata.file_id`. The photos DAV tree
+(`/remote.php/dav/photos/<user>/albums/<name>/`) is backed entirely by
+these tables — MKCOL creates an album row, PROPFIND lists albums (with
+`nc:nbItems`), DELETE removes it.
+
+```sql
+CREATE TABLE photos_albums (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    UNIQUE(user_id, name)
+);
+
+CREATE INDEX idx_photos_albums_user ON photos_albums(user_id);
+
+CREATE TABLE photos_album_members (
+    album_id INTEGER NOT NULL REFERENCES photos_albums(id) ON DELETE CASCADE,
+    file_id INTEGER NOT NULL REFERENCES files_metadata(file_id) ON DELETE CASCADE,
+    added_at TEXT NOT NULL,
+    UNIQUE(album_id, file_id)
+);
+
+CREATE INDEX idx_photos_album_members_file ON photos_album_members(file_id);
+```
+
+**Cascade semantics:** deleting the file's `files_metadata` row cascades
+the membership away (filesystem is source of truth); deleting the album
+cascades its members. Removing a member never touches the file. Album
+names are case-sensitive (SQLite BINARY collation on
+`UNIQUE(user_id, name)`).
+
+**Trash/restore:** trashing a file deletes its `files_metadata` row
+(`trashbin.rs` `move_to_trash`), so the member cascades away with it;
+restore assigns a NEW `file_id` and does NOT re-add the member
+(documented decision, pinned by a test).
+
+**Re-index survival:** a full re-index (admin `POST /admin/reindex`,
+rsync `Drop` re-index) deletes and recreates every `files_metadata` row,
+so the cascade wipes all memberships. Callers snapshot/restore
+memberships keyed on `rel_path` around it (`albums::snapshot_memberships`
+/ `restore_memberships` — the `public_shares` pattern); rename uses
+`restore_memberships_renamed`, which prefix-rewrites `old_rel` → `new_rel`
+before re-inserting.
 
 ### `public_shares`
 Supports Nextcloud-compatible read-only public link sharing (`/s/<token>`) for files and folders.

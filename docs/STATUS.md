@@ -3,8 +3,9 @@
 > **Status:** STATUS — current snapshot only. Rewrite wholesale; the full
 > work log lives in `docs/history/PROJECT_STATUS.md` (append-only).
 > **Authoritative for:** where the project stands right now.
-> **Last verified:** 2026-12-26 · commit `f03b76e` (main; per-user
-> thumbnail cache; docs re-synced in the same pass) · clean tree
+> **Last verified:** 2026-12-26 · commit `adee3a5` (main; F-2 photos
+> albums — code complete, deploy + member wire-format capture pending) ·
+> clean tree
 
 ## Commit-hash convention (new, 2026-12-23)
 
@@ -49,6 +50,7 @@ user sign-off; see "Bottom line".**
 | Deployment (Caddy/Authelia/Podman) | ~100% | Templates + Containerfile + compose + dev-pod stack (`ca46b12`) + Debian package (`c4f8271`, feature D26 — produced on every build); production runs **`0.1.0-9`** (installed 2026-12-25) behind an **Apache2 reverse proxy** (Caddy + Authelia configured in-repo, not yet deployed); no known gaps |
 | Protocol hardening (D1–D15) | ~60% | D1–D3, D5–D8, D11, D15 done; M8 done (`6b8b64c`, flipped 2026-12-25); 6 low-impact items remain |
 | Product features (D16–D26) | ~40% | D18 favorites (`028fdf2`), D24/D25 (`c255f5a`, `d8fdd2c`), D26 Debian package (`c4f8271`) done; D20 partial; rest optional |
+| iOS Photos albums (F-2) | code done | MKCOL/PROPFIND/DELETE on the photos DAV tree + DB-backed album membership with FK cascades (`503e0a3`, `800a007`, `f7343c7`, `974cb24`, `adee3a5`); member add/remove wire format open (501 + journal) — capture post-deploy; on-device confirmation rides the V5 gate |
 | Verification plan | V1+V2 done | V1 desktop sync (2026-12-23 sign-off); V2 mobile Login Flow v2 (2026-12-24 sign-off); V4 pending — re-verify after the Caddy + Authelia cutover; V5 pending — on-device iOS confirmation of the 0.1.0-10 parity surface |
 
 Detail and rationale: `docs/history/PROJECT_STATUS.md` §§3–4.
@@ -120,21 +122,20 @@ Detail and rationale: `docs/history/PROJECT_STATUS.md` §§3–4.
 
 ## Verified state (latest)
 
-- **Tests:** 140/140 green on `main` at `f03b76e` — `cargo test
-  --workspace` re-run 2026-12-26 (my-jcloud 115: lib unit 34,
+- **Tests:** 145/145 green on `main` at `adee3a5` — `cargo test
+  --workspace` re-run 2026-12-26 (my-jcloud 120: lib unit 34,
   `auth_flow` 6, `discovery` 3, `ssh_rsync` 4, `web_ui` 31, `webdav`
-  37; plus `crates/jcloud-media` 25, incl. the `parse_duration_secs`
-  round-trip tests). web_ui 29→31: per-user thumbnail cache
-  (`f03b76e`) — new `thumb_cache_migrates_legacy_partition` +
-  `sweep_thumb_cache_walks_per_user_trees`; thumbnails and gather
-  sidecars now live under `<data>/users/<username>/thumbs/` instead of
-  the shared `<data>/thumbs/` tree. Breakdown:
+  42; plus `crates/jcloud-media` 25). webdav 37→42: five F-2 photos-
+  album tests (`503e0a3`, `f7343c7`, `974cb24`, `adee3a5`) — album CRUD,
+  empty-collection 207, trashbin cascade, reindex survival, rename remap.
+  Previous: 140/140 at `f03b76e` (per-user thumbnail cache). Breakdown:
   `docs/history/PROJECT_STATUS.md` §3 + the 2026-12-26 work-log entry.
 - **Clippy:** `--workspace --all-targets` clean — 0 warnings (re-run
   2026-12-25 after the restructure). `cargo fmt --check` clean for the
   whole tree; `cargo doc -p jcloud-media` zero warnings.
-- **Working tree:** clean at `f03b76e` (per-user thumbnail cache) + the
-  docs re-sync riding in the next commit; `origin/main` at `2d34adc`.
+- **Working tree:** clean at `adee3a5` (F-2 album membership survival) +
+  the docs sync riding in the same pass; push is a user decision (the F-2
+  commits are local-only for now).
 - **Production `0.1.0-9` (2026-12-25):** installed on `cloud1` behind the
   Apache2 proxy; migrations 0005–0007 applied (`success=1`); server-side
   curl verification of the iOS-parity surface — `files_sharing`

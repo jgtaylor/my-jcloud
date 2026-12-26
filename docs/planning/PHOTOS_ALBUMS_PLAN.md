@@ -1,7 +1,9 @@
 # F-2: Photos albums on the DAV photos tree (DB-backed)
 
-> **Status:** PLANNING · edit in place until execution starts; mark DONE in
-> place once implemented.
+> **Status:** DONE · implemented 2026-12-26 — Tasks 1–8 complete; code at
+> `503e0a3`, `800a007`, `f7343c7`, `974cb24`, `adee3a5` (145/145 green);
+> plan fix `b5afe0e`. Member add/remove wire format + deploy verification
+> ride the post-deploy checklist below.
 > **Authoritative for:** the F-2 implementation sequence (DB-backed photos
 > albums). Created 2026-12-26 from the RC-3 investigation
 > (`docs/reference/CLIENT_REFERENCE.md` @ `51c2c5a`).

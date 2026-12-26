@@ -1,6 +1,7 @@
 # CLIENT_REFERENCE — Nextcloud client dogfood (iOS Photos/Media focus)
 
-**Last verified:** 2026-12-26 @ `3eb82f1`
+**Last verified:** 2026-12-26 @ `adee3a5` (F-2 album CRUD fixed; member
+add/remove wire format still open — see §6 RC-3 + §7)
 **Status:** living investigation log + memory for client-compat work. This doc
 is the working record of the 2026-12-26 dogfood session: what the clients did,
 what the server answered, why the iOS Photos experience is wrong, and the fix
@@ -171,6 +172,16 @@ root returns an empty collection → the Albums tab shows nothing. Verified by
 direct replay: `PROPFIND /remote.php/dav/photos/jgtaylor` → empty multistatus.
 (Parked feature-triage item; see `planning/FEATURE_TRIAGE.md`.)
 
+**Resolution (2026-12-26, F-2):** fixed — `503e0a3` (RED test), `800a007`
+(migration 0008), `f7343c7` (MKCOL/PROPFIND/DELETE handlers), `974cb24`
+(trashbin cascade test), `adee3a5` (membership survival across re-index +
+rename). MKCOL now returns 201; albums are DB-backed
+(`photos_albums`/`photos_album_members`, see DATABASE_SCHEMA.md) and list
+via PROPFIND with `nc:nbItems`. **Still open:** the member add/remove wire
+format is unobserved — member ops answer 501 and journal the request
+(`member_entry`); capture it from the iOS client log after the next deploy
+(post-deploy checklist step 4, `planning/PHOTOS_ALBUMS_PLAN.md`).
+
 ### RC-4 (data hygiene): 3 `jpg~` conflict leftovers, server-only
 
 `Photos/2023/23-08-08 23-34-39 3890.jpg~`,
@@ -199,9 +210,12 @@ parser also copes with NextcloudKit's unclosed
    in `tests/webdav.rs`. Remaining: build/deploy to cloud1 and re-run the
    replay recipe (§8) — after deploy `getlastmodified` must equal the file's
    on-disk mtime, and a same-day window query must return that day's files.
-2. **F-2 — albums on the photos tree** (MKCOL/PUT/DELETE/PROPFIND), or at
-   minimum return 201/501 instead of 404 so album creation stops erroring.
-   Tracked in `planning/FEATURE_TRIAGE.md`.
+2. **F-2 — albums on the photos tree — done, `f7343c7` (+ `adee3a5`):**
+   MKCOL/PROPFIND/DELETE on `/remote.php/dav/photos/<user>/albums/` backed
+   by SQLite (migration `0008`, `800a007`); membership survives re-index and
+   rename (`adee3a5`). Album creation no longer errors (201, was 404).
+   Remaining: member add/remove wire format — ops answer 501 + journal;
+   capture post-deploy (checklist step 4, `planning/PHOTOS_ALBUMS_PLAN.md`).
 3. **F-3 — reindex semantics.** After F-1 the timeline no longer depends on
    `updated_at`; decide whether `/admin/reindex` should preserve it anyway
    (or document the reset).
