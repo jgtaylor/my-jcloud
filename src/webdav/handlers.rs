@@ -1293,9 +1293,14 @@ async fn move_resource(
         std::fs::File::open(&dest_abs)?.set_times(FileTimes::new().set_modified(st))?;
     }
 
-    // Shares on the moved item would cascade-delete with the old index row;
-    // re-insert them against the destination path after the re-sync.
+    // Shares and album memberships on the moved item would cascade-delete
+    // with the old index row; re-insert them against the destination path
+    // after the re-sync. The membership half is the F-3 bug class: without
+    // it a sync-client rename silently dropped album members (`adee3a5`
+    // fixed the re-index and web-UI rename paths; this is the WebDAV MOVE
+    // path the desktop client uses for renames).
     let shares = storage::snapshot_shares(pool, &user.id, rel).await?;
+    let members = crate::webdav::albums::snapshot_memberships(pool, &user.id).await?;
     storage::remove_metadata(pool, &user.id, rel).await?;
     // Propagate the source-side parents (their child sets changed); a rename
     // changes no bytes, so quota stays put.
@@ -1315,6 +1320,12 @@ async fn move_resource(
     // triage #10: propagate — the source-side share rows are already
     // cascade-deleted, so a failed re-insertion silently dropped the share.
     storage::restore_shares(pool, &user.id, &shares, rel, &dest_rel).await?;
+    // Same treatment for memberships: prefix-rewrite the snapshot rel_paths
+    // (`old_rel` → `dest_rel`, descendants included), so a directory move
+    // remaps every member inside it; unaffected memberships re-insert as
+    // INSERT-OR-IGNORE no-ops and vanished files stay gone.
+    crate::webdav::albums::restore_memberships_renamed(pool, &user.id, &members, rel, &dest_rel)
+        .await?;
     storage::propagate_etags(pool, &user.id, &files_root, &dest_rel).await?;
     Ok(moved_response(mtime))
 }

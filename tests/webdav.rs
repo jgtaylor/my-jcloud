@@ -4139,6 +4139,86 @@ async fn photos_album_memberships_survive_reindex() {
     server._handle.abort();
 }
 
+/// F-3 follow-up: the WebDAV MOVE handler deletes the old
+/// `files_metadata` row — whose cascade also wipes album memberships — and
+/// re-syncs under the new path. Without snapshot/restore around it,
+/// renaming an album member through a sync client (mirall MOVE) silently
+/// drops it from the album: the same bug class `adee3a5` fixed for the
+/// re-index and web-UI rename paths.
+#[actix_web::test]
+async fn photos_album_member_survives_webdav_move() {
+    let data_dir = temp_data_dir("albums-move");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let (username, password, user_id) = seed_user(&server, "walter").await;
+    let auth = basic(&username, &password);
+    let auth_slice: [(String, String); 1] = [(auth.0.clone(), auth.1.clone())];
+
+    let (status, _) = http(
+        server.addr,
+        "PUT",
+        "/remote.php/dav/files/walter/pic.jpg",
+        &auth_slice,
+        b"jpeg",
+    )
+    .await;
+    assert_eq!(status, 201);
+    let (status, _) = http(
+        server.addr,
+        "MKCOL",
+        "/remote.php/dav/photos/walter/albums/Doggies/",
+        &auth_slice,
+        &[],
+    )
+    .await;
+    assert_eq!(status, 201);
+
+    let pool = db::init_pool(&server.data_dir).await.expect("pool");
+    let file_id: i64 = sqlx::query_scalar(
+        "SELECT file_id FROM files_metadata WHERE user_id = ? AND rel_path = 'pic.jpg'",
+    )
+    .bind(&user_id)
+    .fetch_one(&pool)
+    .await
+    .expect("file id");
+    sqlx::query(
+        "INSERT INTO photos_album_members (album_id, file_id, added_at) \
+         VALUES ((SELECT id FROM photos_albums WHERE user_id = ? AND name = 'Doggies'), \
+                 ?, strftime('%Y-%m-%dT%H:%M:%SZ','now'))",
+    )
+    .bind(&user_id)
+    .bind(file_id)
+    .execute(&pool)
+    .await
+    .expect("insert membership");
+
+    // Rename the member through the sync client's MOVE path.
+    let (status, _) = http(
+        server.addr,
+        "MOVE",
+        "/remote.php/dav/files/walter/pic.jpg",
+        &[
+            (auth.0.as_str(), auth.1.as_str()),
+            ("Destination", "/remote.php/dav/files/walter/renamed.jpg"),
+        ],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 201, "MOVE");
+
+    // The membership must survive, re-pointed at the renamed file's new row.
+    let members: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT m.album_id, f.rel_path FROM photos_album_members m \
+         JOIN files_metadata f ON f.file_id = m.file_id",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("members");
+    assert_eq!(members.len(), 1, "membership survived the MOVE");
+    assert_eq!(members[0].1, "renamed.jpg");
+
+    server._handle.abort();
+}
+
 /// F-2: the rename remap prefix-rewrites snapshot rel_paths
 /// (`old_rel` → `new_rel`, `old_rel/...` → `new_rel/...`) and re-inserts
 /// against the renamed file's new row. Unaffected memberships survive as
