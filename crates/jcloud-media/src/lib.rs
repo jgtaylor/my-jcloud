@@ -4,6 +4,9 @@
 //! - **Images**: EXIF (JPEG APP1 / PNG eXIf / WebP RIFF EXIF / raw TIFF /
 //!   HEIF fallback), including camera, lens, exposure, GPS and orientation;
 //!   dimensions come from the `image` crate's header-only reader.
+//! - **Decoding**: [`decode_image`] rasterises image bytes for the
+//!   thumbnail/preview endpoints — `image`-crate formats first, then
+//!   HEIF/HEIC via `heic-rs` (the `image` tree carries no HEVC decoder).
 //! - **Audio**: ID3v2 + ID3v1 (MP3), FLAC STREAMINFO/VORBIS_COMMENT/PICTURE,
 //!   Ogg Vorbis + OpusTags comments, RIFF/WAVE INFO + BEXT chunks.
 //! - **Video/containers**: ISO BMFF (MP4/M4A/MOV) box walk (brands,
@@ -174,6 +177,46 @@ pub fn cover_art(path: &Path) -> Option<(String, Vec<u8>)> {
         "mp3" => id3::id3v2_parse(&data).1,
         "flac" => audio::flac_picture(&data),
         "mp4" | "m4a" | "m4v" | "mov" => mp4::mp4_cover(&data),
+        _ => None,
+    }
+}
+
+/// Decode `data` into a raster image for the thumbnail/preview endpoints.
+///
+/// Tries the `image` crate's formats first (jpeg/png/gif/webp/bmp/tiff/ico),
+/// then falls back to `heic-rs` for HEIF/HEIC still pictures — the
+/// `image` 0.25 tree this repo links carries no HEVC decoder, so iPhone
+/// HEIC photos were undecodable (preview 400s). `None` when no decoder
+/// recognises the bytes: callers map that to a 404 "no preview available"
+/// — the client renders a placeholder — never a 500.
+///
+/// The HEIC path bounds its output allocation with
+/// [`heic_rs::DecodeOptions::max_pixels`] (400 MP, above the pre-decode
+/// dimension guard the image-crate formats use), so an oversized or
+/// malformed HEIC answers `None` like any other undecodable input.
+pub fn decode_image(data: &[u8]) -> Option<image::DynamicImage> {
+    // Preferred path: everything the `image` crate decodes.
+    if let Ok(reader) = image::ImageReader::new(std::io::Cursor::new(data)).with_guessed_format()
+    {
+        if let Ok(img) = reader.decode() {
+            return Some(img);
+        }
+    }
+    // HEIF/HEIC fallback. Requesting Rgba8 directly avoids a second
+    // conversion; `max_pixels` refuses oversized images inside the decoder
+    // instead of allocating first (a 1 Gpx HEIC would be a 4 GB RGBA
+    // buffer). Any failure — including oversized — maps to None.
+    let options = heic_rs::DecodeOptions {
+        layout: heic_rs::PixelLayout::Rgba8,
+        max_pixels: Some(400_000_000),
+        ..Default::default()
+    };
+    let decoded = heic_rs::decode(data, &options).ok()?;
+    match decoded.layout {
+        heic_rs::PixelLayout::Rgba8 => {
+            image::RgbaImage::from_raw(decoded.width, decoded.height, decoded.data)
+                .map(image::DynamicImage::ImageRgba8)
+        }
         _ => None,
     }
 }

@@ -11,7 +11,7 @@
 use std::path::Path;
 
 use actix_web::{HttpRequest, HttpResponse, ResponseError, web};
-use jcloud_media::{cover_art, gather, media_kind, parse_duration_secs};
+use jcloud_media::{cover_art, decode_image, gather, media_kind, parse_duration_secs};
 
 use crate::{config::AppConfig, error::AppError, web::web_context, webdav::storage};
 
@@ -195,7 +195,7 @@ fn video_frame_jpeg(abs: &Path, width: u32) -> Result<Vec<u8>, AppError> {
 fn svg_to_jpeg(source: &[u8], width: u32) -> Result<Vec<u8>, AppError> {
     let opt = resvg::usvg::Options::default();
     let tree = resvg::usvg::Tree::from_data(source, &opt, &resvg::usvg::Resolvers::default())
-        .map_err(|e| AppError::BadRequest(format!("could not decode: {e}")))?;
+        .map_err(|e| AppError::NotFound(format!("could not decode: {e}")))?;
     let size = tree.size();
     let tree_w = size.width().max(1.0);
     let tree_h = size.height().max(1.0);
@@ -319,25 +319,30 @@ async fn serve_thumb(
             if mime == "image/svg+xml" {
                 return svg_to_jpeg(&source, width);
             }
-            let reader = image::ImageReader::new(std::io::Cursor::new(&source))
+            // Header-only dimensions for image-crate formats: reject absurd
+            // sizes up front instead of allocating a multi-gigabyte RGBA
+            // buffer inside decode(). Formats the image crate cannot probe
+            // (HEIC/HEIF — image 0.25 carries no HEVC decoder) fall through
+            // to decode_image below, which bounds HEIC allocation via
+            // heic-rs max_pixels instead (oversized HEIC -> 404).
+            if let Ok(reader) = image::ImageReader::new(std::io::Cursor::new(&source))
                 .with_guessed_format()
-                .map_err(|err| AppError::BadRequest(format!("could not decode: {err}")))?;
-            // Header-only dimensions: reject absurd sizes up front instead
-            // of allocating a multi-gigabyte RGBA buffer inside decode().
-            let (src_w, src_h) = reader
-                .into_dimensions()
-                .map_err(|err| AppError::BadRequest(format!("could not decode: {err}")))?;
-            if src_w as u64 * src_h as u64 > 400_000_000 {
-                return Err(AppError::BadRequest(format!(
-                    "image too large to thumbnail ({src_w}x{src_h})"
-                )));
+            {
+                if let Ok((src_w, src_h)) = reader.into_dimensions() {
+                    if src_w as u64 * src_h as u64 > 400_000_000 {
+                        return Err(AppError::BadRequest(format!(
+                            "image too large to thumbnail ({src_w}x{src_h})"
+                        )));
+                    }
+                }
             }
-            let reader = image::ImageReader::new(std::io::Cursor::new(&source))
-                .with_guessed_format()
-                .map_err(|err| AppError::BadRequest(format!("could not decode: {err}")))?;
-            let img = reader
-                .decode()
-                .map_err(|err| AppError::BadRequest(format!("could not decode: {err}")))?;
+            // Decode: image-crate formats first, HEIF/HEIC via heic-rs
+            // inside jcloud_media::decode_image. Nothing recognises the
+            // bytes -> 404 "no preview available" (the client renders a
+            // placeholder); a 400 would surface as a failed request.
+            let Some(img) = decode_image(&source) else {
+                return Err(AppError::NotFound("no preview available".to_string()));
+            };
             let img = if img.width() > width {
                 let height =
                     ((img.height() as f64) * (width as f64) / (img.width() as f64)).max(1.0) as u32;

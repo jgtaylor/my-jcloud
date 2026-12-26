@@ -507,3 +507,94 @@ async fn search_date_cursor_lte_returns_only_older_files() {
     );
     server._handle.abort();
 }
+
+/// B3: a real production HEIC (42 KB, HEVC Main Still Picture) previews as
+/// JPEG. The `image` 0.25 tree cannot decode HEIF, so this failed with
+/// 400 before jcloud-media gained the heic-rs fallback; it now returns
+/// 200 image/jpeg.
+#[actix_web::test]
+async fn preview_heic_fixture_returns_jpeg() {
+    let data_dir = temp_data_dir("media-heic-preview");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let (username, password, user_id) = seed_user(&server, "heic").await;
+    let auth = basic(&username, &password);
+    let auth_slice: [(String, String); 1] = [(auth.0.clone(), auth.1.clone())];
+    let heic = include_bytes!("fixtures/heic_sample.heic");
+    let (status, _) = http(
+        server.addr,
+        "PUT",
+        &format!("/remote.php/dav/files/{username}/photo.heic"),
+        &auth_slice,
+        heic,
+    )
+    .await;
+    assert_eq!(status, 201, "PUT heic");
+    let pool = db::init_pool(&server.data_dir).await.expect("pool");
+    let file_id: i64 = sqlx::query_scalar::<_, i64>(
+        "SELECT file_id FROM files_metadata WHERE user_id = ? AND rel_path = ?",
+    )
+    .bind(user_id)
+    .bind("photo.heic")
+    .fetch_one(&pool)
+    .await
+    .expect("heic file_id");
+    let (status, head, body) = http_with_headers(
+        server.addr,
+        "GET",
+        &format!("/index.php/core/preview?fileId={file_id}&x=256&y=256"),
+        &auth_slice,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200, "HEIC preview failed: {head}");
+    assert!(
+        head.to_lowercase().contains("content-type: image/jpeg"),
+        "preview content type: {head}"
+    );
+    assert_eq!(&body[..2], &[0xFF, 0xD8], "JPEG magic");
+    server._handle.abort();
+}
+
+/// B3: bytes no decoder recognises -> 404 "no preview available" (the
+/// client renders a placeholder). Was 400 BadRequest before B3, which
+/// surfaced as a failed request in the iOS app.
+#[actix_web::test]
+async fn preview_undecodable_bytes_returns_404() {
+    let data_dir = temp_data_dir("media-garbage-preview");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let (username, password, user_id) = seed_user(&server, "garbage").await;
+    let auth = basic(&username, &password);
+    let auth_slice: [(String, String); 1] = [(auth.0.clone(), auth.1.clone())];
+    let (status, _) = http(
+        server.addr,
+        "PUT",
+        &format!("/remote.php/dav/files/{username}/garbage.jpg"),
+        &auth_slice,
+        b"definitely not an image, just bytes",
+    )
+    .await;
+    assert_eq!(status, 201, "PUT garbage");
+    let pool = db::init_pool(&server.data_dir).await.expect("pool");
+    let file_id: i64 = sqlx::query_scalar::<_, i64>(
+        "SELECT file_id FROM files_metadata WHERE user_id = ? AND rel_path = ?",
+    )
+    .bind(user_id)
+    .bind("garbage.jpg")
+    .fetch_one(&pool)
+    .await
+    .expect("garbage file_id");
+    let (status, _, body) = http_with_headers(
+        server.addr,
+        "GET",
+        &format!("/index.php/core/preview?fileId={file_id}&x=256&y=256"),
+        &auth_slice,
+        b"",
+    )
+    .await;
+    assert_eq!(
+        status, 404,
+        "undecodable bytes -> 404 placeholder, body: {}",
+        String::from_utf8_lossy(&body)
+    );
+    server._handle.abort();
+}

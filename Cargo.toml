@@ -24,6 +24,12 @@ image = { version = "0.25", default-features = false, features = [
     "ico",
 ] }
 
+# HEIF/HEIC decoding for jcloud-media's decode_image (B3): iPhone photos
+# are HEIC (HEVC still picture), which the `image` tree above cannot
+# decode — it carries no HEVC decoder. heic-rs is pure Rust (libheif
+# bindings would break the single-binary story), statically linked.
+heic-rs = "0.1.5"
+
 [package]
 name = "my-jcloud"
 version = "0.1.0"
