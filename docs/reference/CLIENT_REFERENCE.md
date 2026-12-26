@@ -524,3 +524,54 @@ Reference artefacts on cloud1: `/tmp/search1.xml` (client's first SEARCH body),
 - Repeated per-file PROPFINDs (329 distinct files, 185 of them ≥4×) were
   observed in the earlier analysis; with RC-1 fixed, re-check whether they
   persist before treating them as a separate defect.
+
+## 10. V5 on-device checklist (added 2026-12-27, target: 0.1.0-19)
+
+The V5 gate (`planning/FEATURE_TRIAGE.md` item 5) is the on-device
+observation, not the deploy — deploy is done. Run Parts A and B, then
+tell me what broke; I verify server-side from the journal and the
+uploaded log (remember: watch `log*.txt`, not `Client-log.txt` —
+midnight rotation, §9).
+
+**Part A — iOS app (Nextcloud Matheria 35.3.1), ~5 minutes:**
+
+1. Open the app with the existing session. Avatar/identity must load
+   (CS1 — was 404). If logged out, log in via Login Flow v2.
+2. Use search for a known photo/file name: results must come back
+   (CS2 — was 404). Also check the web UI dashboard at
+   `https://papertigerautomatons.ch` loads (CS3).
+3. Photos timeline: renders; HEIC photos show real thumbnails, no gray
+   tiles (RC-6/`e18164b`).
+4. Date jump: scroll to the bottom once, then jump — must work after a
+   short scroll (~10 page loads, not ~47; RC-5/`e091d6f`).
+5. Play a video (any .mp4/.mov in the library): it must start playing —
+   short clips exercise the frame-0 preview retry (`cb9aca4`) and the
+   `direct` endpoint (`a4db4ae`).
+6. Albums:
+   - create a new album (e.g. "V5 Test") → appears as a tile, no error;
+   - add 2–3 photos → they appear inside the album;
+   - rename the album → renames cleanly (no 405/412);
+   - remove one photo from the album → gone from the album, still in
+     Photos (membership row only — bytes stay in the files tree);
+   - album cover/tile thumbnail renders, including when the newest
+     member is HEIC (preview path fixed in `e18164b`).
+7. Settings → Advanced → Logs → Share → Nextcloud, so the session's
+   wire trace reaches us for capture (member wire-format confirmation,
+   plan checklist step 4).
+
+**Part B — desktop client rename (the `f7a1e69` MOVE fix), ~2 minutes:**
+
+1. On nala, wait for the Part A album/photos to sync into
+   `~/Nextcloud` (30 s ETag poll).
+2. Pick one photo that is a member of the "V5 Test" album and rename it
+   (rename the file in `~/Nextcloud` directly, or via the client UI —
+   either way mirall issues a WebDAV MOVE).
+3. Report the old and new names. Server-side check (mine): the renamed
+   file must still be listed in the album — PROPFIND the album and join
+   `photos_album_members` → `files_metadata`; pre-`f7a1e69` the
+   membership was cascade-dropped by the MOVE.
+
+**Pass criteria:** every step above behaves as stated; then record user
+sign-off in STATUS.md and close V5. Any deviation: note the step, the
+expected vs observed behaviour, and the approximate time — the journal
+grep + uploaded log pin it down.
