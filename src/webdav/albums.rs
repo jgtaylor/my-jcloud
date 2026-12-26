@@ -15,8 +15,7 @@ use crate::{
     webdav::{handlers::xml_escape, reports::http_date_from_epoch, storage::percent_encode_segment},
 };
 
-const XML_PROLOG: &str = "<?xml version=\"1.0\" encoding=\"utf-8\" ?>\n\\\
-     <d:multistatus xmlns:d=\"DAV:\" xmlns:oc=\"http://owncloud.org/ns\" xmlns:nc=\"http://nextcloud.org/ns\">\n";
+const XML_PROLOG: &str = "<?xml version=\"1.0\" encoding=\"utf-8\" ?>\n<d:multistatus xmlns:d=\"DAV:\" xmlns:oc=\"http://owncloud.org/ns\" xmlns:nc=\"http://nextcloud.org/ns\">\n";
 
 // ---- storage helpers -------------------------------------------------
 
