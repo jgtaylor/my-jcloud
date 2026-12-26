@@ -1,3 +1,23 @@
+my-jcloud (0.1.0-19) unstable; urgency=medium
+
+  * Album membership survives WebDAV MOVE (f7a1e69): the MOVE handler
+    snapshot/restored shares around its remove-and-resync but not album
+    memberships, so the migration-0008 FK cascade silently dropped a
+    file from its albums on every sync-client rename (mirall MOVE). The
+    handler now snapshots memberships before remove_metadata and
+    restores them with rel_path prefix rewriting afterwards — the same
+    pattern adee3a5 shipped for /admin/reindex, rsync re-index, and the
+    web-UI rename. Directory moves remap every member inside the moved
+    subtree; unaffected memberships re-insert as no-ops; cross-user
+    moves drop the membership like Nextcloud drops the share. Red test
+    photos_album_member_survives_webdav_move; gate 168/168, clippy and
+    fmt clean.
+  * Docs (94e8b60): CLIENT_REFERENCE records the F-3/F-4 outcomes and
+    the closed iOS log-rotation mystery (midnight device-local rotation;
+    watch log*.txt, not Client-log.txt).
+
+ -- Joshua Taylor <sonicbphuct@gmail.com>  Sun, 27 Dec 2026 00:51:11 +0100
+
 my-jcloud (0.1.0-18) unstable; urgency=medium
 
   * Round 5 photos write operations (4c43e67): the 22:40-22:44 dogfood
