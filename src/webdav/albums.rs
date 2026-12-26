@@ -13,7 +13,8 @@ use crate::{
     config::AppConfig,
     error::AppError,
     webdav::{
-        handlers::xml_escape, reports::http_date_from_epoch,
+        handlers::xml_escape,
+        reports::http_date_from_epoch,
         storage::{percent_decode, percent_encode_segment},
     },
 };
@@ -51,37 +52,33 @@ pub struct MemberRow {
 /// Create an album for `user_id`. A duplicate `(user_id, name)` pair is a
 /// unique violation, surfaced as [`AppError::Conflict`]; the MKCOL handler
 /// translates it to 405 (DAV: MKCOL on an existing collection).
-pub async fn create_album(
-    pool: &SqlitePool,
-    user_id: &str,
-    name: &str,
-) -> Result<(), AppError> {
-    sqlx::query(
-        "INSERT INTO photos_albums (user_id, name, created_at) VALUES (?, ?, ?)",
-    )
-    .bind(user_id)
-    .bind(name)
-    .bind(crate::auth::users::now_utc())
-    .execute(pool)
-    .await
-    .map_err(|e| match e {
-        sqlx::error::Error::Database(db) if db.is_unique_violation() => {
-            AppError::Conflict("album already exists".into())
-        }
-        other => AppError::from(other),
-    })?;
+pub async fn create_album(pool: &SqlitePool, user_id: &str, name: &str) -> Result<(), AppError> {
+    sqlx::query("INSERT INTO photos_albums (user_id, name, created_at) VALUES (?, ?, ?)")
+        .bind(user_id)
+        .bind(name)
+        .bind(crate::auth::users::now_utc())
+        .execute(pool)
+        .await
+        .map_err(|e| match e {
+            sqlx::error::Error::Database(db) if db.is_unique_violation() => {
+                AppError::Conflict("album already exists".into())
+            }
+            other => AppError::from(other),
+        })?;
     Ok(())
 }
 
 /// All albums of one user, ordered by name.
 pub async fn list_albums(pool: &SqlitePool, user_id: &str) -> Result<Vec<AlbumRow>, AppError> {
-    let rows: Vec<(i64, String)> = sqlx::query_as(
-        "SELECT id, name FROM photos_albums WHERE user_id = ? ORDER BY name",
-    )
-    .bind(user_id)
-    .fetch_all(pool)
-    .await?;
-    Ok(rows.into_iter().map(|(id, name)| AlbumRow { id, name }).collect())
+    let rows: Vec<(i64, String)> =
+        sqlx::query_as("SELECT id, name FROM photos_albums WHERE user_id = ? ORDER BY name")
+            .bind(user_id)
+            .fetch_all(pool)
+            .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(id, name)| AlbumRow { id, name })
+        .collect())
 }
 
 /// Look up one album by `(user_id, name)`; album names are case-sensitive
@@ -91,13 +88,12 @@ pub async fn find_album(
     user_id: &str,
     name: &str,
 ) -> Result<Option<AlbumRow>, AppError> {
-    let row: Option<(i64, String)> = sqlx::query_as(
-        "SELECT id, name FROM photos_albums WHERE user_id = ? AND name = ?",
-    )
-    .bind(user_id)
-    .bind(name)
-    .fetch_optional(pool)
-    .await?;
+    let row: Option<(i64, String)> =
+        sqlx::query_as("SELECT id, name FROM photos_albums WHERE user_id = ? AND name = ?")
+            .bind(user_id)
+            .bind(name)
+            .fetch_optional(pool)
+            .await?;
     Ok(row.map(|(id, name)| AlbumRow { id, name }))
 }
 
@@ -141,14 +137,16 @@ pub async fn list_members(
     .await?;
     Ok(rows
         .into_iter()
-        .map(|(rel_path, file_id, mtime, size_bytes, mime_type)| MemberRow {
-            display_name: rel_path.rsplit('/').next().unwrap_or(&rel_path).to_string(),
-            rel_path,
-            file_id,
-            mtime,
-            size_bytes,
-            mime_type,
-        })
+        .map(
+            |(rel_path, file_id, mtime, size_bytes, mime_type)| MemberRow {
+                display_name: rel_path.rsplit('/').next().unwrap_or(&rel_path).to_string(),
+                rel_path,
+                file_id,
+                mtime,
+                size_bytes,
+                mime_type,
+            },
+        )
         .collect())
 }
 

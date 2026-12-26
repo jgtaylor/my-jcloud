@@ -3305,9 +3305,7 @@ async fn search_getlastmodified_is_filesystem_mtime_not_index_time() {
             .write(true)
             .open(files_root.join(name))
             .expect("open for backdate")
-            .set_modified(
-                std::time::UNIX_EPOCH + std::time::Duration::from_secs(epoch as u64),
-            )
+            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(epoch as u64))
             .expect("set_modified");
     };
     backdate("older.jpg", 1_577_836_800); // 2020-01-01T00:00:00Z
@@ -3415,23 +3413,33 @@ async fn photos_albums_crud_and_membership() {
 
     // A photo in the library.
     let (status, _) = http(
-        server.addr, "PUT", "/remote.php/dav/files/walter/pic.jpg", &auth_slice, b"jpeg",
+        server.addr,
+        "PUT",
+        "/remote.php/dav/files/walter/pic.jpg",
+        &auth_slice,
+        b"jpeg",
     )
     .await;
     assert_eq!(status, 201);
 
     // MKCOL creates the album.
     let (status, _) = http(
-        server.addr, "MKCOL", "/remote.php/dav/photos/walter/albums/Doggies/",
-        &auth_slice, &[],
+        server.addr,
+        "MKCOL",
+        "/remote.php/dav/photos/walter/albums/Doggies/",
+        &auth_slice,
+        &[],
     )
     .await;
     assert_eq!(status, 201, "MKCOL album -> 201");
 
     // Duplicate MKCOL -> 405 (DAV: collection already exists).
     let (status, _) = http(
-        server.addr, "MKCOL", "/remote.php/dav/photos/walter/albums/Doggies/",
-        &auth_slice, &[],
+        server.addr,
+        "MKCOL",
+        "/remote.php/dav/photos/walter/albums/Doggies/",
+        &auth_slice,
+        &[],
     )
     .await;
     assert_eq!(status, 405, "duplicate MKCOL -> 405");
@@ -3446,20 +3454,20 @@ async fn photos_albums_crud_and_membership() {
     let propfind = |path: &'static str, depth: &'static str| {
         let auth_slice = auth_slice.clone();
         async move {
-            let mut headers: Vec<(String, String)> =
-                vec![("Depth".to_string(), depth.to_string())];
+            let mut headers: Vec<(String, String)> = vec![("Depth".to_string(), depth.to_string())];
             headers.extend(auth_slice.iter().cloned());
-            let (status, _text, resp) = http_with_headers(
-                addr, "PROPFIND", path, &headers, &[],
-            )
-            .await;
+            let (status, _text, resp) =
+                http_with_headers(addr, "PROPFIND", path, &headers, &[]).await;
             assert_eq!(status, 207, "PROPFIND {path} -> 207");
             String::from_utf8_lossy(&resp).into_owned()
         }
     };
     let list = propfind("/remote.php/dav/photos/walter/albums/", "1").await;
     assert!(list.contains("Doggies"), "album listed: {list}");
-    assert!(list.contains("<nc:nbItems>0</nc:nbItems>"), "nbItems: {list}");
+    assert!(
+        list.contains("<nc:nbItems>0</nc:nbItems>"),
+        "nbItems: {list}"
+    );
 
     // Round 2 (F-2a): the XML prolog must sit directly against the root
     // element. A stray character between `?>` and `<d:multistatus` is
@@ -3494,15 +3502,24 @@ async fn photos_albums_crud_and_membership() {
          WHERE a.user_id = ? AND a.name = 'Doggies' \
            AND f.user_id = ? AND f.rel_path = 'pic.jpg'",
     )
-    .bind(&user_id).bind(&user_id)
-    .execute(&pool).await.expect("insert membership");
+    .bind(&user_id)
+    .bind(&user_id)
+    .execute(&pool)
+    .await
+    .expect("insert membership");
     assert_eq!(res.rows_affected(), 1);
 
     // Album PROPFIND now lists the member with its file id.
     let album = propfind("/remote.php/dav/photos/walter/albums/Doggies/", "1").await;
     assert!(album.contains("pic.jpg"), "member listed: {album}");
-    assert!(album.contains("<oc:fileid>"), "member carries fileid: {album}");
-    assert!(album.contains("<nc:nbItems>1</nc:nbItems>"), "nbItems=1: {album}");
+    assert!(
+        album.contains("<oc:fileid>"),
+        "member carries fileid: {album}"
+    );
+    assert!(
+        album.contains("<nc:nbItems>1</nc:nbItems>"),
+        "nbItems=1: {album}"
+    );
 
     // Round 2 (F-2b): the client-requested album properties. nc:last-photo
     // is the newest member's FILE_ID (not a date); nc:dateRange is the real
@@ -3545,19 +3562,27 @@ async fn photos_albums_crud_and_membership() {
 
     // DELETE removes the album; members cascade.
     let (status, _) = http(
-        server.addr, "DELETE", "/remote.php/dav/photos/walter/albums/Doggies/",
-        &auth_slice, &[],
+        server.addr,
+        "DELETE",
+        "/remote.php/dav/photos/walter/albums/Doggies/",
+        &auth_slice,
+        &[],
     )
     .await;
     assert_eq!(status, 204, "DELETE album -> 204");
     let orphaned: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM photos_album_members")
-        .fetch_one(&pool).await.expect("count");
+        .fetch_one(&pool)
+        .await
+        .expect("count");
     assert_eq!(orphaned, 0, "members cascaded with the album");
 
     // DELETE a missing album -> 404.
     let (status, _) = http(
-        server.addr, "DELETE", "/remote.php/dav/photos/walter/albums/Doggies/",
-        &auth_slice, &[],
+        server.addr,
+        "DELETE",
+        "/remote.php/dav/photos/walter/albums/Doggies/",
+        &auth_slice,
+        &[],
     )
     .await;
     assert_eq!(status, 404);
@@ -3619,8 +3644,11 @@ async fn photos_albums_crud_and_membership() {
          WHERE a.user_id = ? AND a.name = 'Kitties' \
            AND f.user_id = ? AND f.rel_path = 'kitten.jpg'",
     )
-    .bind(&user_id).bind(&user_id)
-    .execute(&pool).await.expect("insert membership");
+    .bind(&user_id)
+    .bind(&user_id)
+    .execute(&pool)
+    .await
+    .expect("insert membership");
     assert_eq!(res.rows_affected(), 1);
     let kitten_id: i64 = sqlx::query_scalar(
         "SELECT file_id FROM files_metadata WHERE user_id = ? AND rel_path = 'kitten.jpg'",
@@ -3868,15 +3896,21 @@ async fn photos_album_membership_trashbin_cascade() {
 
     for name in ["a.jpg", "sub/b.jpg"] {
         let (status, _) = http(
-            server.addr, "PUT", &format!("/remote.php/dav/files/walter/{name}"),
-            &auth_slice, b"jpeg",
+            server.addr,
+            "PUT",
+            &format!("/remote.php/dav/files/walter/{name}"),
+            &auth_slice,
+            b"jpeg",
         )
         .await;
         assert_eq!(status, 201, "PUT {name}");
     }
     let (status, _) = http(
-        server.addr, "MKCOL", "/remote.php/dav/photos/walter/albums/Doggies/",
-        &auth_slice, &[],
+        server.addr,
+        "MKCOL",
+        "/remote.php/dav/photos/walter/albums/Doggies/",
+        &auth_slice,
+        &[],
     )
     .await;
     assert_eq!(status, 201);
@@ -3890,12 +3924,18 @@ async fn photos_album_membership_trashbin_cascade() {
              FROM photos_albums a, files_metadata f \
              WHERE a.user_id = ? AND a.name = 'Doggies' AND f.user_id = ? AND f.rel_path = ?",
         )
-        .bind(&user_id).bind(&user_id).bind(rel)
-        .execute(&pool).await.expect("insert membership");
+        .bind(&user_id)
+        .bind(&user_id)
+        .bind(rel)
+        .execute(&pool)
+        .await
+        .expect("insert membership");
     }
     let count = || async {
         let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM photos_album_members")
-            .fetch_one(&pool).await.expect("count");
+            .fetch_one(&pool)
+            .await
+            .expect("count");
         n
     };
     assert_eq!(count().await, 2);
@@ -3903,7 +3943,11 @@ async fn photos_album_membership_trashbin_cascade() {
     // Trash one file via DAV -> move_to_trash deletes its files_metadata
     // row -> cascade removes exactly that membership.
     let (status, _) = http(
-        server.addr, "DELETE", "/remote.php/dav/files/walter/a.jpg", &auth_slice, &[],
+        server.addr,
+        "DELETE",
+        "/remote.php/dav/files/walter/a.jpg",
+        &auth_slice,
+        &[],
     )
     .await;
     assert_eq!(status, 204, "DELETE file -> 204 (trashed)");
@@ -3912,21 +3956,27 @@ async fn photos_album_membership_trashbin_cascade() {
     // Restore FIRST, then empty: empty_trash deletes ALL of the user's
     // trashbin rows, so emptying before restoring destroys the entry the
     // restore needs. Restore is DAV-reachable: PUT on the trashbin entry.
-    let entry_id: i64 = sqlx::query_scalar(
-        "SELECT id FROM trashbin WHERE user_id = ? AND original_path = 'a.jpg'",
-    )
-    .bind(&user_id)
-    .fetch_one(&pool)
-    .await
-    .expect("trashbin row for a.jpg");
+    let entry_id: i64 =
+        sqlx::query_scalar("SELECT id FROM trashbin WHERE user_id = ? AND original_path = 'a.jpg'")
+            .bind(&user_id)
+            .fetch_one(&pool)
+            .await
+            .expect("trashbin row for a.jpg");
     let (status, _) = http(
-        server.addr, "PUT", &format!("/remote.php/dav/trashbin/walter/{entry_id}"),
-        &auth_slice, &[],
+        server.addr,
+        "PUT",
+        &format!("/remote.php/dav/trashbin/walter/{entry_id}"),
+        &auth_slice,
+        &[],
     )
     .await;
     assert_eq!(status, 204, "restore -> 204");
     let (status, _) = http(
-        server.addr, "GET", "/remote.php/dav/files/walter/a.jpg", &auth_slice, &[],
+        server.addr,
+        "GET",
+        "/remote.php/dav/files/walter/a.jpg",
+        &auth_slice,
+        &[],
     )
     .await;
     assert_eq!(status, 200, "restored file is back in the files tree");
@@ -3936,7 +3986,11 @@ async fn photos_album_membership_trashbin_cascade() {
     // actually purges something; permanent delete keeps the membership count
     // unchanged (the row died at trash time, not purge time).
     let (status, _) = http(
-        server.addr, "DELETE", "/remote.php/dav/files/walter/a.jpg", &auth_slice, &[],
+        server.addr,
+        "DELETE",
+        "/remote.php/dav/files/walter/a.jpg",
+        &auth_slice,
+        &[],
     )
     .await;
     assert_eq!(status, 204, "re-trash non-member -> 204");
@@ -3944,7 +3998,11 @@ async fn photos_album_membership_trashbin_cascade() {
 
     // Empty trash (permanent delete) -> count unchanged (row was already gone).
     let (status, _) = http(
-        server.addr, "DELETE", "/remote.php/dav/trashbin/walter/trash/", &auth_slice, &[],
+        server.addr,
+        "DELETE",
+        "/remote.php/dav/trashbin/walter/trash/",
+        &auth_slice,
+        &[],
     )
     .await;
     assert!(status == 204 || status == 200, "empty trash -> {status}");
@@ -3960,10 +4018,17 @@ async fn photos_album_membership_trashbin_cascade() {
          FROM photos_albums a, files_metadata f \
          WHERE a.user_id = ? AND a.name = 'Doggies' AND f.user_id = ? AND f.rel_path = 'sub/b.jpg'",
     )
-    .bind(&user_id).bind(&user_id)
-    .execute(&pool).await.expect("re-add membership");
+    .bind(&user_id)
+    .bind(&user_id)
+    .execute(&pool)
+    .await
+    .expect("re-add membership");
     let (status, _) = http(
-        server.addr, "DELETE", "/remote.php/dav/files/walter/sub/", &auth_slice, &[],
+        server.addr,
+        "DELETE",
+        "/remote.php/dav/files/walter/sub/",
+        &auth_slice,
+        &[],
     )
     .await;
     assert_eq!(status, 204, "DELETE dir -> 204");
@@ -3984,13 +4049,20 @@ async fn photos_album_memberships_survive_reindex() {
     let auth_slice: [(String, String); 1] = [(auth.0.clone(), auth.1.clone())];
 
     let (status, _) = http(
-        server.addr, "PUT", "/remote.php/dav/files/walter/pic.jpg", &auth_slice, b"jpeg",
+        server.addr,
+        "PUT",
+        "/remote.php/dav/files/walter/pic.jpg",
+        &auth_slice,
+        b"jpeg",
     )
     .await;
     assert_eq!(status, 201);
     let (status, _) = http(
-        server.addr, "MKCOL", "/remote.php/dav/photos/walter/albums/Doggies/",
-        &auth_slice, &[],
+        server.addr,
+        "MKCOL",
+        "/remote.php/dav/photos/walter/albums/Doggies/",
+        &auth_slice,
+        &[],
     )
     .await;
     assert_eq!(status, 201);
@@ -3999,26 +4071,42 @@ async fn photos_album_memberships_survive_reindex() {
     let file_id: i64 = sqlx::query_scalar(
         "SELECT file_id FROM files_metadata WHERE user_id = ? AND rel_path = 'pic.jpg'",
     )
-    .bind(&user_id).fetch_one(&pool).await.expect("file id");
+    .bind(&user_id)
+    .fetch_one(&pool)
+    .await
+    .expect("file id");
     sqlx::query(
         "INSERT INTO photos_album_members (album_id, file_id, added_at) \
          VALUES ((SELECT id FROM photos_albums WHERE user_id = ? AND name = 'Doggies'), \
                  ?, strftime('%Y-%m-%dT%H:%M:%SZ','now'))",
     )
-    .bind(&user_id).bind(file_id)
-    .execute(&pool).await.expect("insert membership");
+    .bind(&user_id)
+    .bind(file_id)
+    .execute(&pool)
+    .await
+    .expect("insert membership");
 
     // Simulate the admin/rsync full re-index cycle at the storage layer:
     // snapshot -> remove all -> sync_tree -> restore.
-    let snaps = webdav::albums::snapshot_memberships(&pool, &user_id).await.expect("snapshot");
+    let snaps = webdav::albums::snapshot_memberships(&pool, &user_id)
+        .await
+        .expect("snapshot");
     assert_eq!(snaps.len(), 1);
-    webdav::storage::remove_metadata(&pool, &user_id, "").await.expect("remove all");
+    webdav::storage::remove_metadata(&pool, &user_id, "")
+        .await
+        .expect("remove all");
     let after_wipe: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM photos_album_members")
-        .fetch_one(&pool).await.expect("count");
+        .fetch_one(&pool)
+        .await
+        .expect("count");
     assert_eq!(after_wipe, 0, "cascade wiped memberships (expected)");
     let root = data_dir.path().join("users").join("walter").join("files");
-    webdav::storage::sync_tree(&pool, &user_id, &root).await.expect("sync_tree");
-    let restored = webdav::albums::restore_memberships(&pool, &user_id, &snaps).await.expect("restore");
+    webdav::storage::sync_tree(&pool, &user_id, &root)
+        .await
+        .expect("sync_tree");
+    let restored = webdav::albums::restore_memberships(&pool, &user_id, &snaps)
+        .await
+        .expect("restore");
     assert_eq!(restored, 1);
 
     // And through the real admin endpoint if it is test-reachable
@@ -4042,51 +4130,73 @@ async fn photos_album_membership_rename_remap() {
     let auth_slice: [(String, String); 1] = [(auth.0.clone(), auth.1.clone())];
 
     let (status, _) = http(
-        server.addr, "PUT", "/remote.php/dav/files/walter/sub/a.jpg", &auth_slice, b"jpeg",
+        server.addr,
+        "PUT",
+        "/remote.php/dav/files/walter/sub/a.jpg",
+        &auth_slice,
+        b"jpeg",
     )
     .await;
     assert_eq!(status, 201);
     let (status, _) = http(
-        server.addr, "PUT", "/remote.php/dav/files/walter/other.jpg", &auth_slice, b"jpeg",
+        server.addr,
+        "PUT",
+        "/remote.php/dav/files/walter/other.jpg",
+        &auth_slice,
+        b"jpeg",
     )
     .await;
     assert_eq!(status, 201);
     let (status, _) = http(
-        server.addr, "MKCOL", "/remote.php/dav/photos/walter/albums/Doggies/",
-        &auth_slice, &[],
+        server.addr,
+        "MKCOL",
+        "/remote.php/dav/photos/walter/albums/Doggies/",
+        &auth_slice,
+        &[],
     )
     .await;
     assert_eq!(status, 201);
 
     let pool = db::init_pool(&server.data_dir).await.expect("pool");
-    let album_id: i64 = sqlx::query_scalar(
-        "SELECT id FROM photos_albums WHERE user_id = ? AND name = 'Doggies'",
-    )
-    .bind(&user_id).fetch_one(&pool).await.expect("album id");
+    let album_id: i64 =
+        sqlx::query_scalar("SELECT id FROM photos_albums WHERE user_id = ? AND name = 'Doggies'")
+            .bind(&user_id)
+            .fetch_one(&pool)
+            .await
+            .expect("album id");
     for rel in ["sub/a.jpg", "other.jpg"] {
         sqlx::query(
             "INSERT INTO photos_album_members (album_id, file_id, added_at) \
              SELECT ?, f.file_id, strftime('%Y-%m-%dT%H:%M:%SZ','now') \
              FROM files_metadata f WHERE f.user_id = ? AND f.rel_path = ?",
         )
-        .bind(album_id).bind(&user_id).bind(rel)
-        .execute(&pool).await.expect("insert membership");
+        .bind(album_id)
+        .bind(&user_id)
+        .bind(rel)
+        .execute(&pool)
+        .await
+        .expect("insert membership");
     }
 
     // Snapshot, then run the actions.rs rename sequence: the old row
     // cascade-deletes its membership, the file is re-indexed under the new
     // path with a fresh file_id, and the remap re-points the snapshot.
-    let snaps = webdav::albums::snapshot_memberships(&pool, &user_id).await.expect("snapshot");
+    let snaps = webdav::albums::snapshot_memberships(&pool, &user_id)
+        .await
+        .expect("snapshot");
     assert_eq!(snaps.len(), 2);
-    webdav::storage::remove_metadata(&pool, &user_id, "sub").await.expect("remove old");
+    webdav::storage::remove_metadata(&pool, &user_id, "sub")
+        .await
+        .expect("remove old");
     let root = data_dir.path().join("users").join("walter").join("files");
     std::fs::rename(root.join("sub"), root.join("folder")).expect("fs rename");
-    webdav::storage::sync_tree(&pool, &user_id, &root).await.expect("sync_tree");
-    let remapped = webdav::albums::restore_memberships_renamed(
-        &pool, &user_id, &snaps, "sub", "folder",
-    )
-    .await
-    .expect("remap");
+    webdav::storage::sync_tree(&pool, &user_id, &root)
+        .await
+        .expect("sync_tree");
+    let remapped =
+        webdav::albums::restore_memberships_renamed(&pool, &user_id, &snaps, "sub", "folder")
+            .await
+            .expect("remap");
     assert_eq!(
         remapped, 1,
         "only the renamed member was re-inserted; the unaffected one is a no-op"
@@ -4097,7 +4207,10 @@ async fn photos_album_membership_rename_remap() {
          JOIN files_metadata f ON f.file_id = m.file_id \
          WHERE f.user_id = ? ORDER BY f.rel_path",
     )
-    .bind(&user_id).fetch_all(&pool).await.expect("member paths");
+    .bind(&user_id)
+    .fetch_all(&pool)
+    .await
+    .expect("member paths");
     assert_eq!(
         member_paths,
         vec!["folder/a.jpg".to_string(), "other.jpg".to_string()],
