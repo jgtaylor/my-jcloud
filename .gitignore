@@ -21,3 +21,4 @@ debian/debhelper-build-stamp
 
 # local agent directives
 .hermes/
+AGENTS.override.md
