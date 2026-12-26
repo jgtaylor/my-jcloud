@@ -1,8 +1,8 @@
 # CLIENT_REFERENCE — Nextcloud client dogfood (iOS Photos/Media focus)
 
-**Last verified:** 2026-12-26 @ `b2e09c2` (F-2 album CRUD + Round 2
-rendering fixes committed; deploy + member wire-format capture pending —
-see §6 RC-3 + §7)
+**Last verified:** 2026-12-26 @ `e18164b` (F-2 album CRUD + Round 2
+rendering + SEARCH page-size + HEIC-preview fixes committed; deploy +
+member wire-format capture pending — see §6 RC-3/RC-5/RC-6 + §7)
 **Status:** living investigation log + memory for client-compat work. This doc
 is the working record of the 2026-12-26 dogfood session: what the clients did,
 what the server answered, why the iOS Photos experience is wrong, and the fix
@@ -227,6 +227,35 @@ confirmation of album rendering — rides the next dogfood session / V5 gate.
 to nala. This is the entire 8,936-vs-8,933 delta (verified by normalized path
 diff; client-only set is empty).
 
+### RC-5: SEARCH page size truncated to `X-NC-Paginate-Count` — fixed, `e091d6f`
+
+Every iOS SEARCH carries `X-NC-Paginate: true` + `X-NC-Paginate-Count: 200`
+with body `d:nresults` 1000 (24×) or 300; the server truncated each page to
+the header count (200 rows), so the 9,318-file library needed ~47 round trips
+before the timeline/index finished — the date-jump feature was unusable until
+the user scrolled to the bottom. The client never sends
+`X-NC-Paginate-Token` back (offset always 0; it advances via the body date
+cursor), so larger pages are strictly fewer round trips. Fixed — `b4baa8d`
+(red tests: page-size override rows + RC-1 date-cursor assertion, new
+`tests/media_backfill.rs`), `e091d6f` (effective page =
+`max(paginate_count, d:nresults)` at both coupled truncation/token sites;
+`MAX_LIMIT` 500 → 2000 so the client's nresults=1000 is not silently
+re-clamped — this also lifts the cap for non-paginate nresults>500 requests).
+~47 → ~10 round trips.
+
+### RC-6: HEIC previews answer 400 — fixed, `e18164b`
+
+183 preview requests in the session 400'd — all HEIC: the `image` crate
+cannot decode HEIF/HEVC (`The image format could not be determined`), and the
+handler answered 400, which the client treats as a failed request (no tile).
+Fixed — `e18164b`: `crates/jcloud-media` gains `decode_image` (image crate
+first, `heic-rs` 0.1.5 second; pure Rust — single-binary rule holds, no
+libheif); undecodable bytes now answer **404** so the client renders a
+placeholder tile. Oversized HEIC (>400 Mpx) also 404s (was a would-be 400) —
+noted behaviour change for the 0.1.0-15 changelog. Fixture
+`tests/fixtures/heic_sample.heic` (copied from cloud1) pinned with the tests;
+garbage bytes → 404.
+
 ### Parser note (not client-facing)
 
 The SEARCH parser (`reports.rs:270–400`) accepts comparison values only in
@@ -264,6 +293,11 @@ parser also copes with NextcloudKit's unclosed
    `crates/jcloud-media` already parses EXIF; a capture-time source would make
    the timeline truly accurate. Real Nextcloud also uses file mtime for the
    Photos timeline, so F-1 alone reaches Nextcloud parity.
+6. **Round 2b (2026-12-26) — SEARCH page-size override + HEIC previews —
+   done, `e091d6f` + `e18164b`** (RC-5/RC-6 above; plan Round 2 section).
+   Remaining: build/deploy `0.1.0-15` and confirm on device — date-jump must
+   no longer need a full scroll, and HEIC tiles must render instead of
+   failing.
 
 ## 8. Verification playbook (reusable)
 
