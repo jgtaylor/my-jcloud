@@ -3461,6 +3461,28 @@ async fn photos_albums_crud_and_membership() {
     assert!(list.contains("Doggies"), "album listed: {list}");
     assert!(list.contains("<nc:nbItems>0</nc:nbItems>"), "nbItems: {list}");
 
+    // Round 2 (F-2a): the XML prolog must sit directly against the root
+    // element. A stray character between `?>` and `<d:multistatus` is
+    // character data before the root — a well-formedness error that makes
+    // strict parsers reject the whole document (the iOS album list
+    // rendered empty because of exactly that).
+    assert!(
+        list.contains("?>\n<d:multistatus"),
+        "prolog adjacency to root element: {list}"
+    );
+
+    // Round 2 (F-2b): an empty album answers its value-less client
+    // properties with a grouped 404 propstat (clients parse those as
+    // null), not by omitting them.
+    assert!(
+        list.contains("<nc:last-photo/><nc:location/><nc:dateRange/><nc:collaborators/>"),
+        "empty album 404 propstat: {list}"
+    );
+    assert!(
+        list.contains("HTTP/1.1 404 Not Found"),
+        "404 propstat status line: {list}"
+    );
+
     // Add a membership directly (DB side; wire format discovered post-deploy).
     // NOTE: sqlx 0.9.1 — an INSERT...SELECT yields no row, so query_scalar
     // + fetch_one() returns Err(RowNotFound); use execute + rows_affected.
@@ -3482,6 +3504,45 @@ async fn photos_albums_crud_and_membership() {
     assert!(album.contains("<oc:fileid>"), "member carries fileid: {album}");
     assert!(album.contains("<nc:nbItems>1</nc:nbItems>"), "nbItems=1: {album}");
 
+    // Round 2 (F-2b): the client-requested album properties. nc:last-photo
+    // is the newest member's FILE_ID (not a date); nc:dateRange is the real
+    // Nextcloud serialisation — photos/lib/Sabre/PropFindPlugin.php does
+    // json_encode($node->getDateRange()) and AlbumRootBase::getDateRange()
+    // returns ['start' => earliest, 'end' => latest] over member mtimes,
+    // i.e. {"start":<epoch>,"end":<epoch>} — NOT RFC 3339.
+    let (pic_file_id, pic_mtime): (i64, i64) = sqlx::query_as(
+        "SELECT file_id, mtime FROM files_metadata WHERE user_id = ? AND rel_path = 'pic.jpg'",
+    )
+    .bind(&user_id)
+    .fetch_one(&pool)
+    .await
+    .expect("pic.jpg metadata");
+    assert!(
+        album.contains(&format!("<nc:last-photo>{pic_file_id}</nc:last-photo>")),
+        "nc:last-photo = newest member file_id: {album}"
+    );
+    let dr_tag = "<nc:dateRange>";
+    let dr_start = album.find(dr_tag).expect("dateRange tag") + dr_tag.len();
+    let dr_end = dr_start + album[dr_start..].find('<').expect("dateRange close");
+    let date_range: serde_json::Value =
+        serde_json::from_str(&album[dr_start..dr_end]).expect("dateRange JSON");
+    assert_eq!(
+        date_range["start"].as_i64(),
+        Some(pic_mtime),
+        "dateRange start = member mtime: {album}"
+    );
+    assert_eq!(
+        date_range["end"].as_i64(),
+        Some(pic_mtime),
+        "dateRange end = member mtime: {album}"
+    );
+    // Non-empty album: location/collaborators have no data source yet —
+    // they stay in the grouped 404 propstat.
+    assert!(
+        album.contains("<nc:location/><nc:collaborators/>"),
+        "non-empty album 404 propstat: {album}"
+    );
+
     // DELETE removes the album; members cascade.
     let (status, _) = http(
         server.addr, "DELETE", "/remote.php/dav/photos/walter/albums/Doggies/",
@@ -3500,6 +3561,103 @@ async fn photos_albums_crud_and_membership() {
     )
     .await;
     assert_eq!(status, 404);
+
+    // Round 2 (F-2c): MKCOL with a percent-encoded name — exactly what the
+    // iOS client sends (`Test%204ish`) — must store the DECODED name; the
+    // href then carries the single encoding, not the double one that left
+    // the live DB holding a literal `Test%204ish` row.
+    let (status, _) = http(
+        server.addr,
+        "MKCOL",
+        "/remote.php/dav/photos/walter/albums/Test%204ish/",
+        &auth_slice,
+        &[],
+    )
+    .await;
+    assert_eq!(status, 201, "MKCOL percent-encoded album name -> 201");
+    let listed = propfind("/remote.php/dav/photos/walter/albums/", "1").await;
+    assert!(
+        listed.contains("Test%204ish"),
+        "href single-encoded: {listed}"
+    );
+    assert!(
+        !listed.contains("Test%25204ish"),
+        "no double encoding in href: {listed}"
+    );
+    // The stored name is decoded: PROPFIND on the encoded path finds the
+    // album and the displayname carries the human name.
+    let found = propfind("/remote.php/dav/photos/walter/albums/Test%204ish/", "1").await;
+    assert!(
+        found.contains("<d:displayname>Test 4ish</d:displayname>"),
+        "decoded stored name: {found}"
+    );
+
+    // Round 2 (F-2b): an album WITH a member answers the full client
+    // property set — in the collection listing and in the album entry.
+    let (status, _) = http(
+        server.addr,
+        "MKCOL",
+        "/remote.php/dav/photos/walter/albums/Kitties/",
+        &auth_slice,
+        &[],
+    )
+    .await;
+    assert_eq!(status, 201, "MKCOL Kitties -> 201");
+    let (status, _) = http(
+        server.addr,
+        "PUT",
+        "/remote.php/dav/files/walter/kitten.jpg",
+        &auth_slice,
+        b"jpeg",
+    )
+    .await;
+    assert_eq!(status, 201, "PUT kitten.jpg");
+    let res = sqlx::query(
+        "INSERT INTO photos_album_members (album_id, file_id, added_at) \
+         SELECT a.id, f.file_id, strftime('%Y-%m-%dT%H:%M:%SZ','now') \
+         FROM photos_albums a, files_metadata f \
+         WHERE a.user_id = ? AND a.name = 'Kitties' \
+           AND f.user_id = ? AND f.rel_path = 'kitten.jpg'",
+    )
+    .bind(&user_id).bind(&user_id)
+    .execute(&pool).await.expect("insert membership");
+    assert_eq!(res.rows_affected(), 1);
+    let kitten_id: i64 = sqlx::query_scalar(
+        "SELECT file_id FROM files_metadata WHERE user_id = ? AND rel_path = 'kitten.jpg'",
+    )
+    .bind(&user_id)
+    .fetch_one(&pool)
+    .await
+    .expect("kitten.jpg file id");
+
+    let collection = propfind("/remote.php/dav/photos/walter/albums/", "1").await;
+    assert!(
+        collection.contains(&format!("<nc:last-photo>{kitten_id}</nc:last-photo>")),
+        "collection entry carries last-photo: {collection}"
+    );
+    assert!(
+        collection.contains("<nc:nbItems>1</nc:nbItems>"),
+        "collection entry nbItems=1: {collection}"
+    );
+
+    let kitties = propfind("/remote.php/dav/photos/walter/albums/Kitties/", "1").await;
+    assert!(
+        kitties.contains(&format!("<nc:last-photo>{kitten_id}</nc:last-photo>")),
+        "album entry carries last-photo: {kitties}"
+    );
+    assert!(
+        kitties.contains("<nc:nbItems>1</nc:nbItems>"),
+        "album entry nbItems=1: {kitties}"
+    );
+    let kdr_tag = "<nc:dateRange>";
+    let kdr_start = kitties.find(kdr_tag).expect("dateRange tag") + kdr_tag.len();
+    let kdr_end = kdr_start + kitties[kdr_start..].find('<').expect("dateRange close");
+    let kitties_range: serde_json::Value =
+        serde_json::from_str(&kitties[kdr_start..kdr_end]).expect("dateRange JSON");
+    assert!(
+        kitties_range["start"].as_i64().is_some() && kitties_range["end"].as_i64().is_some(),
+        "dateRange start/end present: {kitties_range}"
+    );
 
     server._handle.abort();
 }
