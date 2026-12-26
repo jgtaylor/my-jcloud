@@ -1090,7 +1090,9 @@ come from `nc:last-photo` → preview, so an HEIC cover would 400.
 - The date-jump UX itself is client-side (needs a fully loaded index);
   "automatically inform the client of files" (push) does not apply to a
   SEARCH-pulled photos index.
-- F-4's three `jpg~` files; member wire format (F-2d).
+- ~~F-4's three `jpg~` files~~ (deleted 2026-12-27, CLIENT_REFERENCE
+  RC-4); ~~member wire format (F-2d)~~ (round 5, `4c43e67`/`cb9aca4`/
+  `a4db4ae`).
 
 ## Ground rules (both subagents)
 

@@ -340,19 +340,22 @@ delta in it is now implemented. The album wire formats remain
 client-log-derived (the dogfood log shows no member DELETEs yet);
 on-device confirmation rides the next session.
 
-**Still open:** package 0.1.0-18 + deploy + on-device confirmation of
-album add/remove/rename and video playback; `/admin/reindex` must
-snapshot/restore memberships by rel_path around a full reindex (RC-2
-cascade caveat, migration 0008); F-4 (`jpg~` conflict leftovers);
-date-jump UX re-check.
+**Still open:** on-device confirmation of album add/remove/rename and
+video playback (0.1.0-18 deployed + live-verified 2026-12-26);
+date-jump UX re-check. **Closed since:** `/admin/reindex` membership
+snapshot/restore shipped (`adee3a5`); F-4 `jpg~` leftovers deleted
+(2026-12-27, RC-4); the WebDAV MOVE membership gap found during that
+audit fixed in `f7a1e69`.
 
-### RC-4 (data hygiene): 3 `jpg~` conflict leftovers, server-only
+### RC-4 (data hygiene): 3 `jpg~` conflict leftovers — resolved 2026-12-27
 
 `Photos/2023/23-08-08 23-34-39 3890.jpg~`,
 `Photos/2023/23-08-11 17-24-28 3908.jpg~`,
-`Photos/2023/23-08-11 17-25-30 3912.jpg~` exist on cloud1 but were never synced
-to nala. This is the entire 8,936-vs-8,933 delta (verified by normalized path
-diff; client-only set is empty).
+`Photos/2023/23-08-11 17-25-30 3912.jpg~` existed on cloud1 but were never
+synced to nala — the entire 8,936-vs-8,933 delta (verified by normalized
+path diff; client-only set is empty). All three deleted via WebDAV DELETE
+on 2026-12-27 (204 ×3, follow-up GET 404 ×3, `files_metadata` rows gone);
+the count delta is closed. No sync-side `~` handling needed.
 
 ### RC-5: SEARCH page size truncated to `X-NC-Paginate-Count` — fixed, `e091d6f`
 
@@ -441,12 +444,21 @@ parser also copes with NextcloudKit's unclosed
    rename (`adee3a5`). Album creation no longer errors (201, was 404).
    Round 2 rendering fixes (prolog `697f64d`, percent-decoded names
    `efb45a0`, client property set `f87066d`) — see §6 RC-3 addendum.
-   Remaining: member add/remove wire format — ops answer 501 + journal;
-   capture post-deploy (checklist step 4, `planning/PHOTOS_ALBUMS_PLAN.md`).
-3. **F-3 — reindex semantics.** After F-1 the timeline no longer depends on
-   `updated_at`; decide whether `/admin/reindex` should preserve it anyway
-   (or document the reset).
-4. **F-4 — clean up the 3 `jpg~` files** (or ignore `~` suffixes in sync).
+   Round 5 (2026-12-26) implemented the member wire format — album-tree
+   COPY/MOVE/DELETE-member, short-clip video preview, the NK `direct`
+   endpoint (`4c43e67`, `cb9aca4`, `a4db4ae`), packaged 0.1.0-18
+   (`66866f4`), deployed + live-verified on cloud1. Remaining: on-device
+   confirmation (checklist step 4, `planning/PHOTOS_ALBUMS_PLAN.md`).
+3. **F-3 — reindex semantics — done, `adee3a5` (+ `f7a1e69`).**
+   `/admin/reindex`, rsync re-index, and the web-UI rename now snapshot
+   and restore album memberships by rel_path (RC-2 cascade caveat);
+   the post-reindex `updated_at` reset is documented-harmless since F-1
+   decoupled the timeline from it. The remaining gap found 2026-12-27 —
+   the WebDAV MOVE path (mirall renames) dropped memberships through the
+   migration-0008 FK cascade — fixed in `f7a1e69` (red test
+   `photos_album_member_survives_webdav_move`).
+4. **F-4 — the 3 `jpg~` files — done 2026-12-27** (deleted via WebDAV
+   DELETE; see RC-4). No `~`-suffix sync handling needed.
 5. **F-5 (follow-up, optional) — EXIF-accurate dates.** Imported-library mtimes
    are copy dates, not capture dates (the 1999 file's mtime is 2000-01-28).
    `crates/jcloud-media` already parses EXIF; a capture-time source would make
@@ -500,6 +512,15 @@ Reference artefacts on cloud1: `/tmp/search1.xml` (client's first SEARCH body),
   Nextcloud-isms — harmless.
 - `Client-log.txt` / `server_log.txt` sync themselves fine (PUT 201) — the
   dogfood loop works end to end.
+- **The "5.6 MB log upload" mystery — closed 2026-12-27:** the iOS app
+  rotates its log at midnight device-local — `log-YYYY-MM-DD.txt` holds
+  yesterday's entries, `log.txt` today's. The "truncated" 470,939 B
+  `Client-log.txt` was a stale 173-second snapshot; the real push landed
+  `log-2026-12-26.txt` at its full 5,594,703 B (PUT 201, 0.96 s). Server
+  and proxy exonerated: `put()` streams uncapped and three 6 MiB replay
+  PUTs (direct, via Apache, chunked) all arrived complete. `"log (1).txt"`
+  is a collision-rename artefact. When verifying log sync, watch
+  `log*.txt`, not `Client-log.txt`.
 - Repeated per-file PROPFINDs (329 distinct files, 185 of them ≥4×) were
   observed in the earlier analysis; with RC-1 fixed, re-check whether they
   persist before treating them as a separate defect.
