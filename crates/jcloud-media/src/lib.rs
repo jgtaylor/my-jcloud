@@ -197,10 +197,9 @@ pub fn cover_art(path: &Path) -> Option<(String, Vec<u8>)> {
 pub fn decode_image(data: &[u8]) -> Option<image::DynamicImage> {
     // Preferred path: everything the `image` crate decodes.
     if let Ok(reader) = image::ImageReader::new(std::io::Cursor::new(data)).with_guessed_format()
+        && let Ok(img) = reader.decode()
     {
-        if let Ok(img) = reader.decode() {
-            return Some(img);
-        }
+        return Some(img);
     }
     // HEIF/HEIC fallback. Requesting Rgba8 directly avoids a second
     // conversion; `max_pixels` refuses oversized images inside the decoder

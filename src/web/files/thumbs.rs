@@ -325,16 +325,14 @@ async fn serve_thumb(
             // (HEIC/HEIF — image 0.25 carries no HEVC decoder) fall through
             // to decode_image below, which bounds HEIC allocation via
             // heic-rs max_pixels instead (oversized HEIC -> 404).
-            if let Ok(reader) = image::ImageReader::new(std::io::Cursor::new(&source))
-                .with_guessed_format()
+            if let Ok(reader) =
+                image::ImageReader::new(std::io::Cursor::new(&source)).with_guessed_format()
+                && let Ok((src_w, src_h)) = reader.into_dimensions()
+                && src_w as u64 * src_h as u64 > 400_000_000
             {
-                if let Ok((src_w, src_h)) = reader.into_dimensions() {
-                    if src_w as u64 * src_h as u64 > 400_000_000 {
-                        return Err(AppError::BadRequest(format!(
-                            "image too large to thumbnail ({src_w}x{src_h})"
-                        )));
-                    }
-                }
+                return Err(AppError::BadRequest(format!(
+                    "image too large to thumbnail ({src_w}x{src_h})"
+                )));
             }
             // Decode: image-crate formats first, HEIF/HEIC via heic-rs
             // inside jcloud_media::decode_image. Nothing recognises the

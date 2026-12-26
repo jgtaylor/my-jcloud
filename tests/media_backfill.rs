@@ -592,7 +592,8 @@ async fn preview_undecodable_bytes_returns_404() {
     )
     .await;
     assert_eq!(
-        status, 404,
+        status,
+        404,
         "undecodable bytes -> 404 placeholder, body: {}",
         String::from_utf8_lossy(&body)
     );
