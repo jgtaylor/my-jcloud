@@ -1,9 +1,10 @@
 # CLIENT_REFERENCE — Nextcloud client dogfood (iOS Photos/Media focus)
 
-**Last verified:** 2026-12-26 @ `e3c65ec` (Round 4: album root cause found —
-shipped NextcloudKit 7.8.2 cannot parse multi-propstat responses; server now
-emits a single 200 propstat per album; gate 162/162. Deploy + on-device
-confirmation pending. 0.1.0-16 remains what runs on cloud1.)
+**Last verified:** 2026-12-26 @ `a4db4ae` (Round 5: album write ops —
+COPY/MOVE/DELETE member — video-preview short-clip retry, and the NK
+`direct` endpoint all fixed per the client wire format; gate 167/167,
+clippy clean, fmt clean. Package 0.1.0-18 + deploy + on-device
+confirmation pending. 0.1.0-17 remains what runs on cloud1.)
 **Status:** living investigation log + memory for client-compat work. This doc
 is the working record of the 2026-12-26 dogfood session: what the clients did,
 what the server answered, why the iOS Photos experience is wrong, and the fix
@@ -292,9 +293,58 @@ error) closes the case:
   showing zero `sharedalbums` traffic; our empty-collection 207 for
   `sharedalbums/`/`places/` is harmless either way.
 
-**Still open:** package 0.1.0-17 + deploy + on-device confirmation that the
-album grid renders (the whole chain is now proven except this last hop);
-member add/remove wire format (501 + journal, unchanged).
+**Round 5 addendum (2026-12-26, dogfood of `0.1.0-17` / `d71d7cf`, client
+log 22:40–22:44 CET): album WRITE operations + video previews + direct
+download fixed — `cb9aca4`, `4c43e67`, `a4db4ae`.**
+
+The 22:44 log confirms the Round 4 fix on the wire: the client's
+top-level album PROPFIND now answers 207 with the full 2830 B body —
+the single-propstat shape is accepted by the shipped NK 7.8.2 parser.
+The same log exposed four remaining failure classes, all fixed this
+round (TDD; gate 165→167, clippy clean, fmt clean):
+
+- **COPY add-to-album answered 404 (13 requests).** The client adds a
+  photo with `COPY /remote.php/dav/files/{user}/…` +
+  `Destination: …/dav/photos/{user}/albums/{album}/{file}`; the
+  destination resolved against the files root, whose `photos/…` parent
+  does not exist. `parse_destination` now strips the photos prefix and
+  the album branch inserts the membership row (FK cascade keeps the
+  bytes single-sourced in the files tree). New member → **201**;
+  already a member → **204** (idempotent).
+- **Album rename answered 405.** `MOVE` on the album collection is the
+  client's rename wire format; `album_entry` now handles it:
+  URL-decoded names, `Overwrite: F` collision → **412**, overwrite →
+  membership merge + **204**, clean rename → **201**. Memberships key
+  on `album_id`, so they survive a rename untouched.
+- **Member removal is DELETE on the member URL**
+  (`…/albums/{album}/{file}`): the membership row goes, the file stays
+  in the files tree (albums are views), **204**; a second DELETE is
+  **404**. Album-level DELETE already answered 204 with FK cascades.
+- **Video previews answered 404 (`no video frame extracted`).** The
+  frame-seek (10% of duration, clamped ≥0.5 s) overshoots clips shorter
+  than the seek point — a 0.3 s .mov and a 1 s .MPG in the user's
+  library. The preview now retries once from frame 0 before giving up
+  (`cb9aca4`).
+- **`POST /ocs/v2.php/apps/dav/api/v1/direct` answered 404.** NK 7.8.2
+  `getDirectDownload` probes this endpoint (form-encoded `fileId`,
+  `Accept: application/json`) before every media download; the
+  unknown-app catch-all ate it. New OCS v2 handler answers with
+  `data.url` = the user's WebDAV files URL built from
+  `server.external_url`; the client re-authenticates with the same
+  Basic credentials on the follow-up GET (`a4db4ae`).
+
+All five behaviours were cross-checked against the
+`nextcloud-ios-albums` skill (201/204 re-COPY, 412/merge rename, 405
+MKCOL-existing, 204 member/album DELETE, direct endpoint) — every
+delta in it is now implemented. The album wire formats remain
+client-log-derived (the dogfood log shows no member DELETEs yet);
+on-device confirmation rides the next session.
+
+**Still open:** package 0.1.0-18 + deploy + on-device confirmation of
+album add/remove/rename and video playback; `/admin/reindex` must
+snapshot/restore memberships by rel_path around a full reindex (RC-2
+cascade caveat, migration 0008); F-4 (`jpg~` conflict leftovers);
+date-jump UX re-check.
 
 ### RC-4 (data hygiene): 3 `jpg~` conflict leftovers, server-only
 
