@@ -1,0 +1,243 @@
+# CLIENT_REFERENCE — Nextcloud client dogfood (iOS Photos/Media focus)
+
+**Last verified:** 2026-12-26 @ `e62094f`
+**Status:** living investigation log + memory for client-compat work. This doc
+is the working record of the 2026-12-26 dogfood session: what the clients did,
+what the server answered, why the iOS Photos experience is wrong, and the fix
+plan. Keep it updated as findings land (append, dated).
+
+Companion docs: `API_SPEC.md` (protocol contract), `ARCHITECTURE.md`
+(route/handler map), `planning/FEATURE_TRIAGE.md` (acceptance criteria, item
+IDs), `planning/CLIENT_API_GAPS.md` (earlier iOS gap analysis).
+
+---
+
+## 1. Topology and identity
+
+| Piece | Value |
+| --- | --- |
+| iOS client | Nextcloud-iOS **35.3.1** ("Nextcloud Matheria"), user `jgtaylor`, app-password Basic auth (29 chars) |
+| Endpoint | `https://papertigerautomatons.ch` → Apache → **my-jcloud 0.1.0-12** on `cloud1.lan` (`localhost:8080`), DAV at `/remote.php/dav` |
+| Desktop client | `nala.lan` mirrors `~/Nextcloud` ↔ `/files/jgtaylor` (WebDAV sync); rsync-over-SSH also available (port 2222) |
+| Server data | `/var/lib/my-jcloud/users/jgtaylor/files` — Photos: **8,936 files / 110 GB** |
+| Server DB | `/var/lib/my-jcloud/db/jcloud.db`, table `files_metadata(file_id, rel_path, mime_type, size_bytes, is_dir, mtime, updated_at)` |
+| App-password credential | cloud1 `/tmp/jc_cred` (`user:password`, used with `curl -u "$(cat /tmp/jc_cred)"`) |
+
+## 2. Evidence sources and time rules
+
+- `~/Nextcloud/Client-log.txt` — iOS client log, 2026-12-26 **08:28:27–09:55:09 CET**
+  (16,941 lines). Format: `2026-12-26 08:29:09 [DEBUG] Request started: SEARCH …`,
+  then `Headers:` / `Body:` lines, then `Network response result: success (N bytes)`.
+- `~/Nextcloud/server_log.txt` — cloud1 journal snapshot, Dec 26 **00:07–09:55 CET**.
+  Format: `Dec 26 08:29:09 cloud1 my-jcloud[43017]: 2026-12-26T07:29:09Z INFO …`
+  — **syslog timestamp = local (CET), embedded tracing timestamp = UTC**.
+  Remote addr is always `192.168.1.2` (Apache in front).
+- Matching rule: client log time (CET) ↔ server line = syslog time (CET) directly,
+  or embedded UTC + 1 h.
+- The client uploaded its own log mid-session: `PUT …/Client-log.txt → 201`
+  at 08:55:31 CET, so the log covers the session it describes.
+
+## 3. Reconstructed timeline (2026-12-26)
+
+1. **(earlier)** Photo library imported via rsync; every `files_metadata.updated_at`
+   stamped inside a **2026-12-25 16:22–18:31 UTC** window (inferred from the
+   client's date-cursor boundaries — see §4).
+2. **08:28:27–09:55:09 CET** — iOS session (details §4).
+3. **09:39:00–01 CET** — `0.1.0-12` installed on cloud1, service restarted
+   (pid 43017 → **52789**).
+4. **09:57:22 CET** — `POST /admin/reindex` → **200 in 5.28 s** (admin UI,
+   Firefox). This is `remove_metadata` + `sync_tree` (`src/web/admin.rs:425–445`):
+   all **8,936** rows re-stamped `updated_at = 2026-12-26T08:57:18/19Z`
+   (5,830 at `:18`, 3,106 at `:19`).
+5. **~10:20 CET** — SEARCH replay from nala: byte-size identical to the client's
+   09:50 responses (340,201 B), now emitting `getlastmodified = 26 Dec 2026 08:57:19 GMT`.
+
+## 4. Client ↔ server correlation
+
+Client request totals (Client-log.txt): **1,112 PROPFIND, 209 GET** (almost all
+`/index.php/core/preview?fileId=N`), **9 SEARCH, 1 REPORT, 1 POST, 1 MKCOL**.
+**1,438/1,439** network results successful.
+
+Server totals (server_log.txt snapshot): 401×5,999 (scanner noise — §9),
+207×2,802, 200×138, 307×43, 404×32, 302×31, 304×16, 204×1, 201×1.
+Methods: GET 6,202 / PROPFIND 2,791 / POST 16 / SEARCH 12 / REPORT 1 / PUT 1 /
+MKCOL 1 / DELETE 1. Only DAV error: the MKCOL below.
+
+| Client-log.txt (CET) | Server (server_log/journal) | Outcome |
+| --- | --- | --- |
+| 08:29:09 SEARCH nresults=300, dates 0001→4001, `getcontenttype like image/%\|video/%` | 07:29:09Z `SEARCH … 207 284410` | 300 hits; every `getlastmodified` = **2026-12-25** stamp |
+| 08:29:10 SEARCH, window `2026-12-25T16:22:47Z…18:31:40Z` | 07:29:10Z `207 165` | **0 hits** (empty envelope) |
+| 08:29:12 / 08:29:13 / 08:29:37 / 08:29:39 — repeats of the two shapes | same pattern | alternating 284410 / 165 B |
+| **08:29:52 `MKCOL /remote.php/dav/photos/jgtaylor/albums/Doggies/`** | 07:29:53Z `MKCOL … 404` | client's **only ERROR**: "The requested resource could not be found" |
+| 08:55:31 `PUT Client-log.txt` | 07:55:31Z `PUT 201` | log upload OK |
+| 09:50:25 SEARCH (300, all dates) | 08:50:25Z `207 340201` | 300 hits |
+| 09:50:26 SEARCH, window Dec-25 | 08:50:26Z `207 156` | 0 hits |
+| 09:50:30 SEARCH `lte=2026-12-25T16:22:47Z` | 08:50:30Z `207 340201` (300) and `566934` (500) | **all** files match (mtimes 1999–2024 < 2026) |
+| 09:50:37 SEARCH `lte=2026-12-25T18:31:40Z` | 08:50:37Z `207 340201` | 300 hits |
+| 209 preview GETs | 200s | OK |
+| POST `push-notifications.nextcloud.com/devices` | (external, not our server) | the one failed request |
+
+The client's paging algorithm (from the 09:50 sequence): fetch newest 300 →
+query a narrow date window derived from values it saw → query "everything older
+than the oldest value seen" (nresults grows 300→500). The Dec-25 boundaries in
+its queries are the **previous** `updated_at` stamps it had seen — direct proof
+the timeline values it acts on are index stamps, not photo dates.
+
+Server-side parse evidence (journal, `search request parsed kind=… conditions=[…]`):
+the client's queries parse correctly —
+`conditions=[("like","getcontenttype","image/%"),("like","getcontenttype","video/%"),("lte","getlastmodified","4001-01-01T00:00:00Z"),("gte","getlastmodified","0001-01-01T00:01:01Z")]`.
+
+## 5. What works (verified 2026-12-26)
+
+- **MIME classification**: DB histogram for `Photos/%`: `image/jpeg` 7,684,
+  `image/png` 1,072, `image/heic` 80, `video/mp4` 557, `video/quicktime` 8, …
+- **SEARCH content-type filter** (client's `d:literal` shape) — conditions parsed
+  and applied (`mime_prefixes` → `mime_type LIKE 'image/%'`, `reports.rs:416–423,122–126`).
+- **SEARCH date bounds** filter on `COALESCE(NULLIF(mtime,0), updated_at)`
+  (`reports.rs:144,153`) — window query → 0 hits, "older than" query → all,
+  exactly as mtime semantics predict.
+- **nresults / paging** (300/500 batches honored).
+- **Live photos**: targeted search (`displayname like 6506.heic`) on
+  `24-12-07 15-16-15 6506.heic` (file_id 209596) returns
+  `<nc:metadata-files-live-photo>24-12-07 15-16-15 6506.mov</nc:metadata-files-live-photo>`.
+  6 HEIC/MOV same-stem pairs exist. The property is absent from the default
+  first-500 only because those results are 1999–2007 files with the *highest*
+  file_ids (import order is not chronological).
+- **Previews**: `nc:has-preview=1` on every result; the client's 209 preview GETs succeed.
+- **Standard props** present on all 300 replayed results: `oc:id`, `oc:fileid`,
+  `oc:permissions`, `d:getetag`, `d:getcontenttype`, `d:getcontentlength`,
+  `oc:size`, `nc:upload_time` (= filesystem mtime epoch), `nc:has-preview`.
+- **Desktop sync**: nala holds 8,933/8,936 files; delta = 3 server-only `jpg~`
+  files (§6 RC-4).
+
+## 6. Root causes
+
+### RC-1 (primary — "client completely wrong on Photos"): three different "last modified" clocks
+
+The search handler emits and sorts on the **index stamp**, filters on the
+**file mtime**, and the files tree reports the **filesystem mtime**:
+
+| Surface | "last modified" value | Code |
+| --- | --- | --- |
+| SEARCH output `d:getlastmodified` | `files_metadata.updated_at` (index stamp) | `reports.rs:546` `http_date_from_stamp(&hit.updated_at)` |
+| SEARCH `d:lte`/`d:gte` filter | `COALESCE(NULLIF(mtime,0), strftime('%s',updated_at))` | `reports.rs:144,153` |
+| SEARCH `ORDER BY` | `updated_at DESC, file_id DESC` | `reports.rs:162` |
+| Regular PROPFIND `d:getlastmodified` | filesystem mtime | `storage.rs:1068` `http_date(&meta)` |
+
+Consequences for the iOS Photos app:
+
+- Every photo's timeline date = the date of the last reindex, not the photo's
+  date. Before 09:57 everything read "25 December 2026"; after the reindex
+  everything reads "26 December 2026 08:57". The real photo dates (1999–2024,
+  preserved on disk and in `mtime`) are invisible to the client.
+- Date-cursor paging is self-defeating: the client computes "older than X"
+  from the *emitted* values (all equal), but the filter runs on *mtime* (all
+  smaller) → the same first page comes back forever; narrow day-windows return
+  0 hits (empty 156/165-byte envelopes).
+- Files view (PROPFIND) and Photos view (SEARCH) disagree with each other.
+
+Evidence: DB rows for file_id 218156 (`1999-10-16 16-39-6.JPG`):
+`mtime = 946392568` (2000-01-28, on-disk truth) vs `updated_at = 2026-12-26T08:57:19Z`;
+replayed response shows `getlastmodified = Sat, 26 Dec 2026 08:57:19 GMT` and
+`nc:upload_time = 946392568` for that file.
+
+### RC-2: any full reindex resets the whole Photos timeline
+
+`POST /admin/reindex` (`src/web/admin.rs:425–445`) = `remove_metadata` +
+`sync_tree` → every row's `updated_at = now()`. Observed 09:57:22 CET, 5.28 s,
+8,936 rows re-stamped in two one-second batches. The rsync path
+(`sync_tree`, `src/webdav/storage.rs:602`, called from `ssh_rsync`) does the
+same. With RC-1 fixed this stops mattering for the timeline (mtime is stable),
+but `updated_at` remains the fallback for `mtime = 0` rows.
+
+### RC-3: photos DAV tree is a PROPFIND-only stub → album MKCOL 404
+
+`photos_collection` (`src/webdav/handlers.rs` ~202–235) handles PROPFIND only;
+`MKCOL /remote.php/dav/photos/jgtaylor/albums/Doggies/` falls through to the
+`{tail:.*}` catch-all → `photos_not_found` → **404** — the client's only hard
+ERROR ("The requested resource could not be found"). PROPFIND of the photos
+root returns an empty collection → the Albums tab shows nothing. Verified by
+direct replay: `PROPFIND /remote.php/dav/photos/jgtaylor` → empty multistatus.
+(Parked feature-triage item; see `planning/FEATURE_TRIAGE.md`.)
+
+### RC-4 (data hygiene): 3 `jpg~` conflict leftovers, server-only
+
+`Photos/2023/23-08-08 23-34-39 3890.jpg~`,
+`Photos/2023/23-08-11 17-24-28 3908.jpg~`,
+`Photos/2023/23-08-11 17-25-30 3912.jpg~` exist on cloud1 but were never synced
+to nala. This is the entire 8,936-vs-8,933 delta (verified by normalized path
+diff; client-only set is empty).
+
+### Parser note (not client-facing)
+
+The SEARCH parser (`reports.rs:270–400`) accepts comparison values only in
+`<d:literal>`; a `<d:pattern>` inside `d:like` falls through to the
+request-level filename `pattern` (last one wins) and the condition is dropped.
+The iOS client uses `d:literal` everywhere → unaffected. **Hand-written probe
+XML must use `d:literal`** (a `d:pattern`-style probe silently returns
+unfiltered results — this nearly misdiagnosed the filter as broken). The
+parser also copes with NextcloudKit's unclosed
+`<d:prop><d:getlastmodified></d:prop>` template quirk.
+
+## 7. Fix plan (priority order)
+
+1. **F-1 — align SEARCH timestamps with PROPFIND (the primary fix).**
+   Emit `d:getlastmodified` from the same expression the filter uses
+   (`COALESCE(NULLIF(mtime,0), strftime('%s',updated_at))`) at
+   `reports.rs:546`, and `ORDER BY` the same expression at `reports.rs:162`.
+   Then filter/output/sort all agree, the Photos timeline shows file dates,
+   and date-cursor paging converges. Verify with the replay recipe (§8):
+   `getlastmodified` must equal the `nc:upload_time` epoch for the same file,
+   and a same-day window query must return that day's files.
+2. **F-2 — albums on the photos tree** (MKCOL/PUT/DELETE/PROPFIND), or at
+   minimum return 201/501 instead of 404 so album creation stops erroring.
+   Tracked in `planning/FEATURE_TRIAGE.md`.
+3. **F-3 — reindex semantics.** After F-1 the timeline no longer depends on
+   `updated_at`; decide whether `/admin/reindex` should preserve it anyway
+   (or document the reset).
+4. **F-4 — clean up the 3 `jpg~` files** (or ignore `~` suffixes in sync).
+5. **F-5 (follow-up, optional) — EXIF-accurate dates.** Imported-library mtimes
+   are copy dates, not capture dates (the 1999 file's mtime is 2000-01-28).
+   `crates/jcloud-media` already parses EXIF; a capture-time source would make
+   the timeline truly accurate. Real Nextcloud also uses file mtime for the
+   Photos timeline, so F-1 alone reaches Nextcloud parity.
+
+## 8. Verification playbook (reusable)
+
+```bash
+# Replay the client's exact first SEARCH (files on cloud1; cred in /tmp/jc_cred):
+curl -s -o /tmp/resp.xml -w '%{http_code} %{size_download}\n' \
+  -X SEARCH 'http://localhost:8080/remote.php/dav' \
+  -H 'Content-Type: application/xml; charset=utf-8' \
+  -u "$(cat /tmp/jc_cred)" --data-binary @/tmp/search1.xml
+
+# What the server parsed out of a request (conditions, hits, timing):
+sudo journalctl -u my-jcloud | grep -E 'search request parsed|search query complete'
+
+# Timeline check (read-only): every Photos row sharing one updated_at = reindex date
+sudo python3 -c "import sqlite3; db=sqlite3.connect('file:/var/lib/my-jcloud/db/jcloud.db?mode=ro',uri=True); \
+print(db.execute(\"SELECT updated_at, count(*) FROM files_metadata WHERE rel_path LIKE 'Photos/%' GROUP BY updated_at\").fetchall())"
+
+# Live-photo sidecar check (use d:literal, NOT d:pattern — see §6 parser note):
+# search scope /files/jgtaylor/Photos, where d:like displayname '<stem>.heic',
+# select nc:metadata-files-live-photo — expect the same-stem .mov back.
+```
+
+Reference artefacts on cloud1: `/tmp/search1.xml` (client's first SEARCH body),
+`/tmp/jc_cred`, `/tmp/search1_resp.xml` (300-result replay).
+
+## 9. Notes and non-issues
+
+- **5,999×401** are internet scanners hitting the Apache front; **zero** 401/403
+  on `/remote.php/dav`. Not client-caused. (Hardening options in
+  `planning/SECURITY_TRIAGE.md`.)
+- **push-notifications.nextcloud.com** failure = external service unreachable;
+  no push proxy configured. Not our server.
+- **307/302** = proxy redirects; the Linux desktop client's 404s on
+  `/index.php/204`, `terms_of_service`, `navigation/apps` are unimplemented
+  Nextcloud-isms — harmless.
+- `Client-log.txt` / `server_log.txt` sync themselves fine (PUT 201) — the
+  dogfood loop works end to end.
+- Repeated per-file PROPFINDs (329 distinct files, 185 of them ≥4×) were
+  observed in the earlier analysis; with RC-1 fixed, re-check whether they
+  persist before treating them as a separate defect.
