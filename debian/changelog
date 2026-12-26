@@ -1,3 +1,19 @@
+my-jcloud (0.1.0-14) unstable; urgency=medium
+
+  * RC-1 timestamp semantics (3eb82f1): SEARCH d:getlastmodified and
+    ORDER BY now use the filesystem mtime (COALESCE falling back to the
+    index stamp when mtime=0); nc:upload_time remains the index/arrival
+    stamp. Restores the iOS client's date-cursor paging.
+  * F-2 DB-backed photos albums (503e0a3..a10a3f8): MKCOL/PROPFIND/
+    DELETE on /remote.php/dav/photos/<user>/albums/, membership
+    snapshot/restore across full re-index and rename, trashbin cascade
+    (member lost on restore — new file_id, by design). Fixes the iOS
+    client's album-creation 404 (RC-3). Member add/remove ops still
+    answer 501 pending wire-format capture from the client. Test suite
+    141 -> 145.
+
+ -- Joshua Taylor <sonicbphuct@gmail.com>  Sat, 26 Dec 2026 17:05:40 +0100
+
 my-jcloud (0.1.0-13) unstable; urgency=medium
 
   * debian/my-jcloud.8: manual page documenting the CLI, configuration
