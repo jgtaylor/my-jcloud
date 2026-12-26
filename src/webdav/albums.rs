@@ -297,13 +297,19 @@ fn album_name_from_path(path: &str) -> Result<String, AppError> {
     Ok(name.to_string())
 }
 
-/// Build the paired 200/404 `<d:propstat>` block for one album — the
-/// client-requested property set (F-2b). Valued properties (displayname,
-/// resourcetype, nbItems, plus last-photo and dateRange when the album
-/// has members) go in the 200 propstat; the value-less remainder (plus
-/// location and collaborators, which have no data source yet — no
-/// geocoding, albums are private, YAGNI) goes in a grouped 404 propstat
-/// that clients parse as null.
+/// Build the SINGLE `<d:propstat>` block for one album — the
+/// client-requested property set (F-2b/F-2c). Round 4: exactly ONE
+/// 200 propstat per response; value-less properties (location,
+/// collaborators — no data source yet: no geocoding, albums are private,
+/// YAGNI — and last-photo/dateRange for an empty album) go in as EMPTY
+/// elements inside it, never in a separate 404 propstat. Reason:
+/// NextcloudKit 7.8.2's `parseAlbumsXML` (shipped with iOS 35.3.1) reads
+/// `element["d:propstat"]["d:prop"]` once — with two `<d:propstat>`
+/// children SwiftyXMLParser yields an `.sequence` accessor, every further
+/// subscript fails, `.element?.text` is nil, the status check sees "" and
+/// EVERY album is silently skipped (the Albums tab renders its empty
+/// state). A 404 propstat is therefore parse-poison for the shipped
+/// client, even though it is the more spec-explicit shape.
 ///
 /// `nc:last-photo` is the newest member's FILE_ID (max by (mtime,
 /// file_id)) — a file-id string, NOT a date; the client fetches the
@@ -320,15 +326,10 @@ fn album_propstat(name: &str, members: &[MemberRow]) -> String {
          <nc:nbItems>{count}</nc:nbItems>",
         name = xml_escape(name),
     );
-    // Value-less properties in client-request order (nc:last-photo,
-    // nc:nbItems, nc:location, nc:dateRange, nc:collaborators) minus
-    // the valued ones.
-    let mut missing: Vec<&str> = Vec::new();
     if members.is_empty() {
-        missing.push("nc:last-photo");
-        missing.push("nc:location");
-        missing.push("nc:dateRange");
-        missing.push("nc:collaborators");
+        // Value-less in client-request order (nc:last-photo,
+        // nc:location, nc:dateRange, nc:collaborators).
+        props.push_str("<nc:last-photo/><nc:location/><nc:dateRange/><nc:collaborators/>");
     } else {
         let last = members
             .iter()
@@ -338,18 +339,13 @@ fn album_propstat(name: &str, members: &[MemberRow]) -> String {
         let end = members.iter().map(|m| m.mtime).max().expect("non-empty");
         props.push_str(&format!(
             "<nc:last-photo>{file_id}</nc:last-photo>\
-             <nc:dateRange>{{\"start\":{start},\"end\":{end}}}</nc:dateRange>",
+             <nc:location/>\
+             <nc:dateRange>{{\"start\":{start},\"end\":{end}}}</nc:dateRange>\
+             <nc:collaborators/>",
             file_id = last.file_id,
         ));
-        missing.push("nc:location");
-        missing.push("nc:collaborators");
     }
-    let missing_props: String = missing.iter().map(|p| format!("<{p}/>")).collect();
-    format!(
-        "<d:propstat><d:prop>{props}</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat>\
-         <d:propstat><d:prop>{missing}</d:prop><d:status>HTTP/1.1 404 Not Found</d:status></d:propstat>",
-        missing = missing_props,
-    )
+    format!("<d:propstat><d:prop>{props}</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat>")
 }
 
 /// `PROPFIND` `/photos/<user>/albums[/]` — the albums collection.

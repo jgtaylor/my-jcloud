@@ -3479,16 +3479,29 @@ async fn photos_albums_crud_and_membership() {
         "prolog adjacency to root element: {list}"
     );
 
-    // Round 2 (F-2b): an empty album answers its value-less client
-    // properties with a grouped 404 propstat (clients parse those as
-    // null), not by omitting them.
+    // Round 4 (F-2c): a SINGLE 200 propstat per response. NextcloudKit
+    // 7.8.2's parseAlbumsXML (the version shipped with iOS 35.3.1) does
+    // `element["d:propstat"]["d:prop"]` — with two <d:propstat> children
+    // SwiftyXMLParser yields an .sequence accessor, every further
+    // subscript fails ("cannot access ..., because of multiple elements"),
+    // `.element?.text` is nil, `status` becomes "" and EVERY album is
+    // silently skipped — the Albums tab renders its empty state even
+    // though the server listed them. Value-less properties therefore go
+    // in as EMPTY elements inside the 200 propstat (the real Nextcloud
+    // shape — a 404 propstat would break the shipped parser), never in a
+    // separate 404 propstat.
     assert!(
         list.contains("<nc:last-photo/><nc:location/><nc:dateRange/><nc:collaborators/>"),
-        "empty album 404 propstat: {list}"
+        "value-less props as empty elements: {list}"
     );
     assert!(
-        list.contains("HTTP/1.1 404 Not Found"),
-        "404 propstat status line: {list}"
+        !list.contains("HTTP/1.1 404 Not Found"),
+        "no 404 propstat — NK 7.8.2 cannot parse multi-propstat responses: {list}"
+    );
+    assert_eq!(
+        list.matches("<d:propstat>").count(),
+        2,
+        "exactly one propstat per response (collection + Doggies): {list}"
     );
 
     // Add a membership directly (DB side; wire format discovered post-deploy).
@@ -3554,10 +3567,15 @@ async fn photos_albums_crud_and_membership() {
         "dateRange end = member mtime: {album}"
     );
     // Non-empty album: location/collaborators have no data source yet —
-    // they stay in the grouped 404 propstat.
+    // they stay as empty elements in the single 200 propstat (Round 4:
+    // no 404 propstat, see the F-2c note above).
     assert!(
-        album.contains("<nc:location/><nc:collaborators/>"),
-        "non-empty album 404 propstat: {album}"
+        album.contains("<nc:location/>") && album.contains("<nc:collaborators/>"),
+        "non-empty album empty elements: {album}"
+    );
+    assert!(
+        !album.contains("HTTP/1.1 404 Not Found"),
+        "no 404 propstat on the album entry either: {album}"
     );
 
     // DELETE removes the album; members cascade.
