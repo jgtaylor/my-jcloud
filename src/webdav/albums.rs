@@ -12,7 +12,10 @@ use crate::{
     auth::{extractor::authenticate_dav, users::UserRow},
     config::AppConfig,
     error::AppError,
-    webdav::{handlers::xml_escape, reports::http_date_from_epoch, storage::percent_encode_segment},
+    webdav::{
+        handlers::xml_escape, reports::http_date_from_epoch,
+        storage::{percent_decode, percent_encode_segment},
+    },
 };
 
 const XML_PROLOG: &str = "<?xml version=\"1.0\" encoding=\"utf-8\" ?>\n<d:multistatus xmlns:d=\"DAV:\" xmlns:oc=\"http://owncloud.org/ns\" xmlns:nc=\"http://nextcloud.org/ns\">\n";
@@ -272,14 +275,20 @@ async fn authed_albums_user(
     Ok((user, username))
 }
 
-/// Extract and sanitise the `{album}` segment from an album-entry path
-/// (`/remote.php/dav/photos/<user>/albums/<name>[/]`).
+/// Extract, percent-decode and sanitise the `{album}` segment from an
+/// album-entry path (`/remote.php/dav/photos/<user>/albums/<name>[/]`).
+/// The iOS client sends percent-encoded names (`Test%204ish`); decoding
+/// BEFORE validation means the stored name is the human name (hrefs then
+/// stay single-encoded via `percent_encode_segment`) and validation
+/// applies to the decoded name — a wire `%2F` decodes to `/` and is
+/// correctly rejected by the check below.
 fn album_name_from_path(path: &str) -> Result<String, AppError> {
     let raw = path
         .strip_prefix("/remote.php/dav/photos/")
         .and_then(|rest| rest.split('/').nth(2))
         .unwrap_or("");
-    let name = raw.trim();
+    let decoded = percent_decode(raw);
+    let name = decoded.trim();
     if name.is_empty()
         || name.chars().count() > 255
         || name.contains(['/', '\\'])
