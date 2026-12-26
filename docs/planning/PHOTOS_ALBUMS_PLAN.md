@@ -779,14 +779,24 @@ sites, mirroring the `public_shares` blocks:
 2. **`src/ssh_rsync/mod.rs` (~line 259):** identical snapshot/restore around the
    `remove_metadata(&pool, &user_id, "")` + re-sync sequence.
 3. **Rename — `src/web/files/actions.rs` (~line 149):** the row is deleted and
-   re-inserted under a new path (new file_id). Snapshot that file's memberships
-   BEFORE `remove_metadata(&old_rel)`; after the re-insertion, re-point them:
-   `UPDATE photos_album_members SET file_id = (SELECT file_id FROM files_metadata WHERE user_id = ? AND rel_path = ?) WHERE file_id = ?`
-   (old file_id captured before the delete; new rel_path is the rename destination).
-   Add a small `albums::remap_member_file(pool, user_id, old_file_id, new_rel_path)`
-   helper for this (INSERT OR IGNORE semantics inside, to survive the
-   UNIQUE(album_id, file_id) collision edge case where the destination file is
-   already a member of the same album).
+   re-inserted under a new path (new file_id), and the membership cascade dies
+   with the old row — so the original `UPDATE ... SET file_id = (SELECT ...)`
+   remap matches ZERO rows (the membership rows are already gone by the time
+   the re-index would run).
+   **[EXECUTION FIX 2026-12-26 — supersedes the `remap_member_file` design.]**
+   Mirror the shares pattern instead:
+   - BEFORE `remove_metadata(&old_rel)` (next to the `snapshot_shares` call at
+     actions.rs:148): `let members = albums::snapshot_memberships(pool.get_ref(), &user.id).await?;`
+     (whole-user snapshot; unaffected memberships re-insert as INSERT-OR-IGNORE
+     no-ops, so a whole-user snapshot is safe at this site).
+   - AFTER the re-index + `restore_shares` block: call a new helper
+     `albums::restore_memberships_renamed(pool, user_id, &members, &old_rel, &new_rel)`
+     that prefix-rewrites each snapshot rel_path (`old_rel` → `new_rel`, and
+     `old_rel/...` → `new_rel/...` for directory renames), then re-inserts using
+     the same INSERT OR IGNORE / rel_path-lookup body as `restore_memberships`.
+     Files that vanished stay gone (their members died with them — correct).
+   This is exactly `restore_shares`' old/new prefix semantics applied to
+   memberships; it handles single-file and directory renames uniformly.
 
 TDD — append the test FIRST:
 
