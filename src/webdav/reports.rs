@@ -15,8 +15,12 @@ use crate::{auth::users::UserRow, error::AppError, webdav::storage};
 
 /// Default result cap when the request names no `d:limit` / `oc:limit`.
 pub(crate) const DEFAULT_LIMIT: i64 = 500;
-/// Hard cap: a client asking for more never gets more.
-pub(crate) const MAX_LIMIT: i64 = 500;
+/// Hard cap: a client asking for more never gets more. Raised from 500
+/// in round 2 (B2): the iOS client asks nresults=1000 and the paginate
+/// fetch is count+1, so 500 clamped the client's page back down. 2000
+/// leaves headroom over 1000 + the probe. Side effect: non-paginate
+/// requests with nresults>500 now get up to 2000 rows instead of 500.
+pub(crate) const MAX_LIMIT: i64 = 2000;
 
 /// One `files_metadata` row, as a search result needs it.
 #[derive(Debug, Clone, Deserialize, sqlx::FromRow)]
@@ -447,9 +451,18 @@ pub(crate) async fn handle(
                 };
                 let updated_after = date_bound(["gte", "gt"]);
                 let updated_before = date_bound(["lte", "lt"]);
-                // Paginate: fetch one extra row to detect a next page.
+                // Paginate: the page size is the LARGER of the
+                // X-NC-Paginate-Count header and the body's d:nresults.
+                // The iOS client sends both (Count: 200, nresults: 1000
+                // or 300) but never returns X-NC-Paginate-Token — it
+                // pages the timeline with a date cursor in the request
+                // body — so honouring only the header's 200 forced ~47
+                // round trips for a 9,318-file library where ~10
+                // suffice. Fetch count+1 to detect a next page; the
+                // token protocol is unchanged for clients that use it.
                 let (limit, offset) = if paginate && paginate_count > 0 {
-                    (paginate_count + 1, paginate_offset)
+                    let count = paginate_count.max(parsed.limit.unwrap_or(paginate_count));
+                    (count + 1, paginate_offset)
                 } else {
                     (
                         parsed.limit.unwrap_or(DEFAULT_LIMIT),
@@ -514,14 +527,21 @@ pub(crate) async fn handle(
     // with a same-stem sibling video (iPhone live photos).
     let live_photos = live_photo_sidecars(pool, &user.id, &hits).await;
     let (mut builder, mut xml) = render_multistatus(&user.username, &hits, &live_photos);
-    if paginate && paginate_count > 0 && hits.len() > paginate_count as usize {
-        // A (paginate_count + 1)th row proves another page exists.
-        hits.truncate(paginate_count as usize);
-        let (_, x) = render_multistatus(&user.username, &hits, &live_photos);
-        xml = x;
-        let next_offset = paginate_offset + paginate_count;
-        builder.insert_header(("X-NC-Paginate", "true"));
-        builder.insert_header(("X-NC-Paginate-Token", next_offset.to_string()));
+    if paginate && paginate_count > 0 {
+        // Truncate to the SAME effective page size the query fetched
+        // (max of the X-NC-Paginate-Count header and d:nresults) so the
+        // token offset arithmetic stays consistent with the limit
+        // selection above.
+        let count = paginate_count.max(parsed.limit.unwrap_or(paginate_count));
+        if hits.len() > count as usize {
+            // A (count + 1)th row proves another page exists.
+            hits.truncate(count as usize);
+            let (_, x) = render_multistatus(&user.username, &hits, &live_photos);
+            xml = x;
+            let next_offset = paginate_offset + count;
+            builder.insert_header(("X-NC-Paginate", "true"));
+            builder.insert_header(("X-NC-Paginate-Token", next_offset.to_string()));
+        }
     }
     Ok(builder.body(xml))
 }

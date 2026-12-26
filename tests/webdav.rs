@@ -4306,7 +4306,7 @@ async fn search_paginate_headers_page_through() {
         assert_eq!(status, 201);
     }
     let body = format!(
-        "<?xml version=\"1.0\"?><d:searchrequest xmlns:d=\"DAV:\" xmlns:oc=\"http://owncloud.org/ns\"><d:basicsearch><d:select><d:prop><d:getcontenttype/></d:prop></d:select><d:from><d:scope><d:href>/files/{username}</d:href><d:depth>infinity</d:depth></d:scope></d:from><d:where><d:and><d:or><d:like><d:prop><d:getcontenttype/></d:prop><d:literal>image/%</d:literal></d:like></d:or></d:and></d:where><d:limit><d:nresults>10</d:nresults></d:limit></d:basicsearch></d:searchrequest>"
+        "<?xml version=\"1.0\"?><d:searchrequest xmlns:d=\"DAV:\" xmlns:oc=\"http://owncloud.org/ns\"><d:basicsearch><d:select><d:prop><d:getcontenttype/></d:prop></d:select><d:from><d:scope><d:href>/files/{username}</d:href><d:depth>infinity</d:depth></d:scope></d:from><d:where><d:and><d:or><d:like><d:prop><d:getcontenttype/></d:prop><d:literal>image/%</d:literal></d:like></d:or></d:and></d:where></d:basicsearch></d:searchrequest>"
     )
     .into_bytes();
     let mut headers = auth_slice.to_vec();
