@@ -1,3 +1,19 @@
+my-jcloud (0.1.0-12) unstable; urgency=medium
+
+  * Per-user thumbnail cache (`f03b76e`): thumbnails and gather
+    sidecars move from the shared <data>/thumbs/ tree into each
+    user's own <data>/users/<username>/thumbs/ tree (gather sidecars
+    under <user>/thumbs/gather/), next to files/, uploads/, and
+    trashbin/. The legacy shared partition migrates lazily by rename
+    on first request; the 30-day startup sweep walks the per-user
+    trees and still drains the legacy tree. No wire/URL/template
+    change; cache keys, ETags, and the staleness cutoff are unchanged.
+  * Docs re-sync (`08b05d9`): ARCHITECTURE data tree, MEDIA_CRATE and
+    API_SPEC cache locations, STATUS/work-log updated.
+  * debian/README.Debian: per-user thumbs/ layout entry + upgrade note.
+
+ -- Joshua Taylor <sonicbphuct@gmail.com>  Sat, 26 Dec 2026 09:22:00 +0100
+
 my-jcloud (0.1.0-11) unstable; urgency=medium
 
   * Web-UI restructure (`c198388`): behavior-preserving module split —

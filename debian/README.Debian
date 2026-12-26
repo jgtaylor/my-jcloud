@@ -14,6 +14,8 @@ Layout
                                         and rsync root
       users/<name>/uploads              chunked-upload staging
       users/<name>/trashbin             soft-deleted entries
+      users/<name>/thumbs               per-user thumbnail + media-metadata
+                                        cache (from 0.1.0-12)
       archives/                         offboard archives
       ssh_host_ed25519_key              persistent SSH host key
                                         (generated on first start)
@@ -60,6 +62,14 @@ Upgrading
   sudo apt install ./my-jcloud_*.deb     (or: sudo dpkg -i, then
                                           sudo apt-get install -f for deps)
 The service restarts automatically on upgrade when it was running.
+
+Upgrading from 0.1.0-11 or older: the thumbnail cache moves from the
+shared top-level thumbs/ directory into each user's
+users/<name>/thumbs/ tree. The migration is lazy — each user's old cache
+is renamed into place on their first thumbnail request, so nothing is
+re-decoded — and the old top-level thumbs/ directory is removed by the
+30-day startup sweep once its entries age out. Deleting it manually is
+safe at any time; the caches simply rebuild.
 
 Purging
 -------
