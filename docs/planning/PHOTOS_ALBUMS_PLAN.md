@@ -1198,14 +1198,13 @@ Response shape per album entry (both handlers):
   `nc:nbItems` = count, and when `count > 0`:
   - `nc:last-photo` = `last.file_id` (decimal string; this is a file_id,
     **not** a date — see evidence F-2b);
-  - `nc:dateRange` = `{min}/{max}` of member mtimes as RFC 3339 UTC
-    (`%Y-%m-%dT%H:%M:%SZ`). **Format is a best guess** — before implementing,
-    spend ≤15 min grepping the Nextcloud server source for the real
-    `nc:dateRange` serialization (start with
-    `https://github.com/search?q=repo%3Anextcloud%2Fserver+dateRange&type=code`;
-    the album DAV code is PHP around `AlbumRoot`). If found, match it;
-    otherwise ship the guess — worst case the client drops the date label,
-    the album still renders. Note the choice in the commit message.
+  -  `nc:dateRange` = JSON `{"start":<epoch>,"end":<epoch>}` over member mtimes
+    (epoch ints; earliest start, latest end). **Resolved 2026-12-26 against
+    the real Nextcloud source** (subagent A): `photos/lib/Sabre/
+    PropFindPlugin.php` does `json_encode($node->getDateRange())` and
+    `AlbumRootBase::getDateRange()` returns `['start'=>earliest,'end'=>latest]`
+    over member mtimes — emit the JSON string, NOT RFC 3339. Note this in the
+    A4 commit message.
 - 404 propstat (grouped, one element): every one of `<nc:last-photo/>`,
   `<nc:location/>`, `<nc:dateRange/>`, `<nc:collaborators/>` that has no
   value — i.e. for empty albums all four; for non-empty albums `nc:location`
@@ -1365,9 +1364,10 @@ ssh cloud1.lan 'sudo cat "/var/lib/my-jcloud/users/jgtaylor/files/<rel_path>"' \
 
 ## Risks & open questions
 
-- **`nc:dateRange` format is a guess** (RFC 3339 `min/max`). Mitigation:
-  grep the NC server source first (A4); client treats unparseable as null →
-  worst case a missing date label, albums still render. Verify in round 3.
+- ~~**`nc:dateRange` format is a guess**~~ **RESOLVED 2026-12-26**: JSON
+  `{"start":<epoch>,"end":<epoch>}` (epoch ints over member mtimes) per the
+  real Nextcloud source (`PropFindPlugin.php` / `AlbumRootBase::
+  getDateRange()`). Verify rendering in round 3.
 - **`rage` maturity/API drift**: gated by the fixture test; documented
   `libheif-rs` fallback. Multi-image HEIC (burst) decodes primary image only
   — acceptable.
