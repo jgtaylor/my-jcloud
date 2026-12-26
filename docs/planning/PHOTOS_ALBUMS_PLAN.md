@@ -1,0 +1,892 @@
+# F-2: Photos albums on the DAV photos tree (DB-backed)
+
+> **Status:** PLANNING · edit in place until execution starts; mark DONE in
+> place once implemented.
+> **Authoritative for:** the F-2 implementation sequence (DB-backed photos
+> albums). Created 2026-12-26 from the RC-3 investigation
+> (`docs/reference/CLIENT_REFERENCE.md` @ `51c2c5a`).
+
+**Date:** 2026-12-26 · **Repo:** `/home/jgtaylor/workspace/my-jcloud` · **Branch:** `main` (HEAD `51c2c5a`)
+**Predecessor context:** `docs/reference/CLIENT_REFERENCE.md` §6 RC-3, §7 F-2. RC-1 timestamp fix: `3eb82f1`.
+
+## Goal
+
+Make the iOS Nextcloud client's album feature work: `MKCOL /remote.php/dav/photos/<user>/albums/<name>/`
+must return 201 (today: 404 — the client's only hard ERROR), albums must be listable and
+deletable, and album membership must live in the database with FK cascades (delete the
+file → member disappears; remove the member → file untouched).
+
+## Current context / assumptions (all verified 2026-12-26, do not re-derive)
+
+1. **No album storage exists today.** The photos DAV tree is a virtual stub:
+   - `photos_collection` (`src/webdav/handlers.rs:205`) answers PROPFIND with a
+     hand-formatted empty multistatus; everything else → 405.
+   - Deeper paths hit `photos_not_found` (`src/webdav/handlers.rs:259`) → 404.
+   - Routes: `src/main.rs:178–192` — `photos/{username}`, `photos/{username}/{collection}`,
+     `photos/{username}/{collection}/` → `photos_collection`;
+     `photos/{username}/{collection}/{tail:.*}` → `photos_not_found`.
+   - Zero `album` hits in `migrations/`.
+2. **What `~/Nextcloud/Client-log.txt` already shows** (the 2026-12-26 dogfood session):
+   - L13930: `PROPFIND /remote.php/dav/photos/jgtaylor/albums/` with body requesting
+     `nc:last-photo`, `nc:nbItems`, `nc:location`, `nc:dateRange`, `nc:collaborators`
+     → our empty stub answered 200/364 bytes ("no albums" renders, no crash).
+   - L13946: `MKCOL /remote.php/dav/photos/jgtaylor/albums/Doggies/` (no body) →
+     **404** → client ERROR "The requested resource could not be found". The flow dies
+     here: **the log contains no member add/remove operations**, so the exact wire
+     format for adding/removing members is UNKNOWN. It must be captured after the next
+     deployment (see Post-deploy checklist). Do not guess it now.
+3. **Trashbin semantics** (`src/webdav/trashbin.rs:198` `move_to_trash`): trashing a file
+   renames the bytes under `<data>/users/<user>/trashbin/.trash-<nanos>`, inserts a
+   `trashbin` row, then calls `storage::remove_metadata` — **the `files_metadata` row is
+   deleted** (file_id lost; quota keeps counting via the trashbin row). `restore`
+   (`trashbin.rs:318`) renames back and re-indexes → **a NEW file_id** (AUTOINCREMENT).
+   Permanent delete (`purge_entry`/`empty_trash`) only touches `trashbin` rows.
+4. **Full re-index semantics**: `POST /admin/reindex` (`src/web/admin.rs:433`) runs
+   `remove_metadata(user_id, "")` = `DELETE FROM files_metadata WHERE user_id = ?`
+   (ALL rows), then `sync_tree` (fresh rows, fresh file_ids). Same pattern in the rsync
+   path (`src/ssh_rsync/mod.rs:259`). **Consequence:** a plain FK cascade on
+   `photos_album_members.file_id` would wipe every membership on every re-index —
+   memberships must be snapshotted/restored around it, exactly like `public_shares`
+   already is (`admin.rs:430–450` + `storage::snapshot_shares`/`restore_shares`,
+   `storage.rs:695/760` — the from/to remap pattern to copy).
+   Rename (`src/web/files/actions.rs:149`) also deletes + re-inserts the row
+   (new file_id) → memberships must be remapped there too.
+5. **Schema facts** (`migrations/0001_init.sql:58`, `0006_mtime.sql`):
+   `files_metadata(file_id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT REFERENCES
+   users(id) ON DELETE CASCADE, rel_path TEXT, …, UNIQUE(user_id, rel_path), mtime INTEGER)`.
+   Pool sets `PRAGMA foreign_keys = ON` (cascades fire). Migrations are embedded via
+   `sqlx::migrate!`; queries are runtime `sqlx::query()` (NO `.sqlx` offline cache,
+   NO `query!` macros) → adding a migration file needs no `cargo sqlx prepare`.
+   Next migration number: **0008**.
+6. **Test harness** (`tests/webdav.rs`): `temp_data_dir(name)`, `spawn_server(path)`,
+   `seed_user(&server, username) -> (username, password, user_id)`, `basic(u, p)`,
+   `http(addr, method, path, &auth_slice, body)`, `http_with_headers(...)`.
+   Tests get a pool via `db::init_pool(&server.data_dir).await`. Baseline: **141/141**
+   (`cargo test --workspace`).
+7. **Conventions** (AGENTS.md): `thiserror` domain errors, no `.unwrap()` in handlers;
+   `cargo check` + `cargo test` after each module; docs cite commit hashes; one commit
+   per logical change; do NOT touch the uncommitted `AGENTS.md` edits.
+
+## Architecture / proposed approach
+
+**DB option (decided).** Albums are pure metadata: `photos_albums` (one row per album,
+`UNIQUE(user_id, name)`) and `photos_album_members` (row per membership, FK
+`album_id → photos_albums ON DELETE CASCADE`, FK `file_id → files_metadata ON DELETE
+CASCADE`, `UNIQUE(album_id, file_id)`). The media bytes stay in the files tree (source
+of truth); the photos tree stays virtual (no filesystem directory for albums, so nothing
+leaks into desktop sync and quota is unaffected). Cascades give the required semantics
+for free: file deleted/trashed → membership row dies; album deleted → members die;
+removing a member → one row, file untouched. The only wrinkle is that full re-index and
+rename delete-and-recreate the `files_metadata` row: membership is snapshotted by
+`rel_path` and restored by path lookup around those operations (the existing
+`public_shares` pattern). Member **add** is deferred to post-deploy wire-format
+discovery (member ops answer 501 + log, so the client's attempts land in the server
+journal); member **removal** and album CRUD are implemented now.
+
+## Step-by-step tasks
+
+### Task 1 — RED: album CRUD test skeleton
+
+Write the failing test first. Append to `tests/webdav.rs` (place it after the RC-1 test
+`search_getlastmodified_is_filesystem_mtime_not_index_time`):
+
+```rust
+/// F-2: album CRUD on the photos DAV tree. MKCOL creates (201), PROPFIND
+/// lists with `nc:nbItems`, DELETE removes (204). Membership is DB-side:
+/// inserted directly (the add-member wire format is a post-deploy discovery).
+#[actix_web::test]
+async fn photos_albums_crud_and_membership() {
+    let data_dir = temp_data_dir("photos-albums");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let (username, password, user_id) = seed_user(&server, "walter").await;
+    let auth = basic(&username, &password);
+    let auth_slice: [(String, String); 1] = [(auth.0.clone(), auth.1.clone())];
+
+    // A photo in the library.
+    let (status, _) = http(
+        server.addr, "PUT", "/remote.php/dav/files/walter/pic.jpg", &auth_slice, b"jpeg",
+    )
+    .await;
+    assert_eq!(status, 201);
+
+    // MKCOL creates the album.
+    let (status, _) = http(
+        server.addr, "MKCOL", "/remote.php/dav/photos/walter/albums/Doggies/",
+        &auth_slice, &[],
+    )
+    .await;
+    assert_eq!(status, 201, "MKCOL album -> 201");
+
+    // Duplicate MKCOL -> 405 (DAV: collection already exists).
+    let (status, _) = http(
+        server.addr, "MKCOL", "/remote.php/dav/photos/walter/albums/Doggies/",
+        &auth_slice, &[],
+    )
+    .await;
+    assert_eq!(status, 405, "duplicate MKCOL -> 405");
+
+    // PROPFIND the albums collection: the album is listed with nc:nbItems.
+    let propfind = |path: &'static str, depth: &'static str| async {
+        let (status, resp) = http_with_headers(
+            server.addr, "PROPFIND", path, &auth_slice, &[],
+            &[("Depth", depth)],
+        )
+        .await;
+        assert_eq!(status, 207, "PROPFIND {path} -> 207");
+        String::from_utf8_lossy(&resp).into_owned()
+    };
+    let list = propfind("/remote.php/dav/photos/walter/albums/", "1").await;
+    assert!(list.contains("Doggies"), "album listed: {list}");
+    assert!(list.contains("<nc:nbItems>0</nc:nbItems>"), "nbItems: {list}");
+
+    // Add a membership directly (DB side; wire format discovered post-deploy).
+    let pool = db::init_pool(&server.data_dir).await.expect("pool");
+    let added: i64 = sqlx::query_scalar(
+        "INSERT INTO photos_album_members (album_id, file_id, added_at) \
+         SELECT a.id, f.file_id, strftime('%Y-%m-%dT%H:%M:%SZ','now') \
+         FROM photos_albums a, files_metadata f \
+         WHERE a.user_id = ? AND a.name = 'Doggies' \
+           AND f.user_id = ? AND f.rel_path = 'pic.jpg'",
+    )
+    .bind(&user_id).bind(&user_id)
+    .fetch_one(&pool).await.expect("insert membership");
+    assert!(added > 0);
+
+    // Album PROPFIND now lists the member with its file id.
+    let album = propfind("/remote.php/dav/photos/walter/albums/Doggies/", "1").await;
+    assert!(album.contains("pic.jpg"), "member listed: {album}");
+    assert!(album.contains("<oc:fileid>"), "member carries fileid: {album}");
+    assert!(album.contains("<nc:nbItems>1</nc:nbItems>"), "nbItems=1: {album}");
+
+    // DELETE removes the album; members cascade.
+    let (status, _) = http(
+        server.addr, "DELETE", "/remote.php/dav/photos/walter/albums/Doggies/",
+        &auth_slice, &[],
+    )
+    .await;
+    assert_eq!(status, 204, "DELETE album -> 204");
+    let orphaned: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM photos_album_members")
+        .fetch_one(&pool).await.expect("count");
+    assert_eq!(orphaned, 0, "members cascaded with the album");
+
+    // DELETE a missing album -> 404.
+    let (status, _) = http(
+        server.addr, "DELETE", "/remote.php/dav/photos/walter/albums/Doggies/",
+        &auth_slice, &[],
+    )
+    .await;
+    assert_eq!(status, 404);
+
+    server._handle.abort();
+}
+```
+
+Note: `http_with_headers` signature is `(addr, method, path, auth, body, extra_headers)`
+— check `tests/webdav.rs:28` for the exact extra-headers type and adapt the call if it
+differs (it is used by existing Depth-based tests; copy their call shape exactly).
+
+Run:
+
+```bash
+cargo test --test webdav photos_albums_crud 2>&1 | tail -5
+```
+
+Expected: **FAIL** — `assertion `left == right` ... 404 != 201` at the MKCOL step
+(the catch-all `photos_not_found` answers 404 today).
+
+### Task 2 — Migration `migrations/0008_photos_albums.sql`
+
+```sql
+-- 0008_photos_albums.sql: albums on the photos DAV tree (F-2).
+-- Albums are pure metadata: the media bytes stay in the files tree (source
+-- of truth) and membership references files_metadata.file_id, so deleting
+-- the file cascades the member away and deleting the album cascades its
+-- members. Trashing a file deletes its files_metadata row (trashbin.rs
+-- move_to_trash), so members exist only while the file is indexed; restore
+-- assigns a NEW file_id and does NOT re-add the member (documented).
+-- Full re-index (admin reindex / rsync full sync) deletes and recreates all
+-- files_metadata rows: callers must snapshot/restore memberships by
+-- rel_path around it (the public_shares pattern) or the cascade wipes them.
+CREATE TABLE photos_albums (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    UNIQUE(user_id, name)
+);
+
+CREATE INDEX idx_photos_albums_user ON photos_albums(user_id);
+
+CREATE TABLE photos_album_members (
+    album_id INTEGER NOT NULL REFERENCES photos_albums(id) ON DELETE CASCADE,
+    file_id INTEGER NOT NULL REFERENCES files_metadata(file_id) ON DELETE CASCADE,
+    added_at TEXT NOT NULL,
+    UNIQUE(album_id, file_id)
+);
+
+CREATE INDEX idx_photos_album_members_file ON photos_album_members(file_id);
+```
+
+Verify (the Task-1 test still fails — no handler yet — but every test that spawns a
+server must still pass, proving the migration applies cleanly):
+
+```bash
+cargo test --workspace 2>&1 | grep -E 'test result' | awk '{s+=$4; f+=$6} END {print "passed:", s, "failed:", f}'
+```
+
+Expected: `passed: 141 failed: 1` (the 1 failure is the new Task-1 test).
+
+Commit: `git add migrations/0008_photos_albums.sql tests/webdav.rs && git commit -m "db: photos_albums + photos_album_members (F-2 step 1: schema)"`
+
+### Task 3 — Routes in `src/main.rs`
+
+Insert this block **immediately above** the existing `// Photos DAV tree:` comment
+(`src/main.rs:174`), i.e. BEFORE the `photos/{username}/{collection}` resource —
+actix-web matches in registration order, and `/photos/<user>/albums` would otherwise
+be swallowed by the generic `{collection}` / `{collection}/{tail}` routes:
+
+```rust
+            // Photos albums (F-2): DB-backed collections under the photos
+            // tree. Registered ahead of the generic {collection} routes so
+            // `albums` paths resolve here instead of the stub/404.
+            .service(
+                web::resource("/remote.php/dav/photos/{username}/albums")
+                    .route(web::route().to(webdav::albums::albums_collection)),
+            )
+            .service(
+                web::resource("/remote.php/dav/photos/{username}/albums/")
+                    .route(web::route().to(webdav::albums::albums_collection)),
+            )
+            .service(
+                web::resource("/remote.php/dav/photos/{username}/albums/{album}")
+                    .route(web::route().to(webdav::albums::album_entry)),
+            )
+            .service(
+                web::resource("/remote.php/dav/photos/{username}/albums/{album}/")
+                    .route(web::route().to(webdav::albums::album_entry)),
+            )
+            .service(
+                web::resource("/remote.php/dav/photos/{username}/albums/{album}/{tail:.*}")
+                    .route(web::route().to(webdav::albums::member_entry)),
+            )
+```
+
+Add `pub mod albums;` to `src/webdav/mod.rs` (alongside `handlers`, `storage`, …).
+
+Verify: `cargo check` compiles (albums module may be a stub at this point — create it
+in Task 4 before committing; this task is only correct together with Task 4's module).
+
+### Task 4 — `src/webdav/albums.rs`: storage helpers + album handlers
+
+New module. Auth reuses `crate::webdav::handlers`'s `authenticate_dav` (import exactly
+as `photos_collection` does) and the same username-must-match-authenticated-user check.
+Error type: `AppError` (thiserror) — map sqlx unique violations to 405.
+
+Complete file (adapt helper visibility to what `handlers.rs` exports — check
+`crate::webdav::handlers::authenticate_dav` is `pub(crate)` or pub; if the photos
+collection's auth helper is private, replicate its 15-line shape rather than widening
+visibility):
+
+```rust
+//! Photos albums (F-2): DB-backed collections under
+//! `/remote.php/dav/photos/<user>/albums/`. Albums are pure metadata;
+//! membership references `files_metadata.file_id` with FK cascades
+//! (migration 0008). Member add/remove wire formats are a post-deploy
+//! discovery (see docs/reference/CLIENT_REFERENCE.md) — member ops answer
+//! 501 and log, so client attempts land in the server journal.
+
+use actix_web::{web, HttpRequest, HttpResponse};
+use sqlx::SqlitePool;
+
+use crate::config::AppConfig;
+use crate::error::AppError; // adjust to the actual AppError import path used in handlers.rs
+
+// ---- storage helpers -------------------------------------------------
+
+pub struct AlbumRow {
+    pub id: i64,
+    pub name: String,
+}
+
+pub struct MemberRow {
+    pub rel_path: String,
+    pub file_id: i64,
+    pub display_name: String,
+    pub mtime: i64,
+}
+
+pub async fn create_album(
+    pool: &SqlitePool,
+    user_id: &str,
+    name: &str,
+) -> Result<(), AppError> {
+    sqlx::query(
+        "INSERT INTO photos_albums (user_id, name, created_at) VALUES (?, ?, ?)",
+    )
+    .bind(user_id)
+    .bind(name)
+    .bind(crate::webdav::storage::now_utc()) // use whatever now-stamp helper storage.rs exposes
+    .execute(pool)
+    .await
+    .map_err(|e| match e {
+        sqlx::error::Error::Database(db) if db.is_unique_violation() => {
+            AppError::Conflict("album already exists".into())
+        }
+        other => AppError::from(other),
+    })?;
+    Ok(())
+}
+// ^ map the unique violation to 405 at the handler level (Conflict -> 409 is fine,
+//   but DAV says MKCOL-on-existing -> 405; translate in the handler, see below).
+
+pub async fn list_albums(pool: &SqlitePool, user_id: &str) -> Result<Vec<AlbumRow>, AppError> {
+    let rows: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT id, name FROM photos_albums WHERE user_id = ? ORDER BY name",
+    )
+    .bind(user_id)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows.into_iter().map(|(id, name)| AlbumRow { id, name }).collect())
+}
+
+pub async fn find_album(
+    pool: &SqlitePool,
+    user_id: &str,
+    name: &str,
+) -> Result<Option<AlbumRow>, AppError> {
+    let row: Option<(i64, String)> = sqlx::query_as(
+        "SELECT id, name FROM photos_albums WHERE user_id = ? AND name = ?",
+    )
+    .bind(user_id)
+    .bind(name)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.map(|(id, name)| AlbumRow { id, name }))
+}
+
+pub async fn album_item_count(pool: &SqlitePool, album_id: i64) -> Result<i64, AppError> {
+    let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM photos_album_members WHERE album_id = ?")
+        .bind(album_id)
+        .fetch_one(pool)
+        .await?;
+    Ok(n)
+}
+
+pub async fn delete_album(pool: &SqlitePool, user_id: &str, name: &str) -> Result<bool, AppError> {
+    let res = sqlx::query("DELETE FROM photos_albums WHERE user_id = ? AND name = ?")
+        .bind(user_id)
+        .bind(name)
+        .execute(pool)
+        .await?;
+    Ok(res.rows_affected() > 0)
+}
+
+pub async fn list_members(
+    pool: &SqlitePool,
+    user_id: &str,
+    album_id: i64,
+) -> Result<Vec<MemberRow>, AppError> {
+    let rows: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT f.rel_path, f.file_id FROM photos_album_members m \
+         JOIN files_metadata f ON f.file_id = m.file_id \
+         WHERE m.album_id = ? AND f.user_id = ? AND f.is_dir = 0 \
+         ORDER BY f.rel_path",
+    )
+    .bind(album_id)
+    .bind(user_id)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(rel_path, file_id)| MemberRow {
+            display_name: rel_path.rsplit('/').next().unwrap_or(&rel_path).to_string(),
+            rel_path,
+            file_id,
+            mtime: 0, // filled by the handler from files_metadata if needed; see note below
+        })
+        .collect())
+}
+```
+
+NOTE on `mtime`: extend the `list_members` SELECT with `f.mtime` (and `f.etag`)
+instead of the `0` placeholder — the handler emits `d:getlastmodified` from
+`mtime` via the same `http_date_from_epoch` shape used in `reports.rs` after
+`3eb82f1` (replicate that 4-line function here or make it `pub(crate)` in
+`reports.rs` and import — prefer making it `pub(crate)` and importing, DRY).
+
+Membership snapshot/restore (for Task 7):
+
+```rust
+/// (album id, rel_path) pairs for every membership of one user — used to
+/// survive full re-index cycles that delete and recreate all
+/// `files_metadata` rows (the public_shares pattern).
+pub struct MembershipSnapshot {
+    pub album_id: i64,
+    pub rel_path: String,
+}
+
+pub async fn snapshot_memberships(
+    pool: &SqlitePool,
+    user_id: &str,
+) -> Result<Vec<MembershipSnapshot>, AppError> {
+    let rows: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT m.album_id, f.rel_path FROM photos_album_members m \
+         JOIN files_metadata f ON f.file_id = m.file_id \
+         JOIN photos_albums a ON a.id = m.album_id \
+         WHERE a.user_id = ?",
+    )
+    .bind(user_id)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(album_id, rel_path)| MembershipSnapshot { album_id, rel_path })
+        .collect())
+}
+
+/// Re-insert memberships after a full delete+re-sync: look each file up by
+/// its (unchanged) rel_path; files that vanished stay gone (their members
+/// died with them — correct). Mirrors `restore_shares` semantics.
+pub async fn restore_memberships(
+    pool: &SqlitePool,
+    user_id: &str,
+    snapshots: &[MembershipSnapshot],
+) -> Result<usize, AppError> {
+    let mut restored = 0usize;
+    for snap in snapshots {
+        let res = sqlx::query(
+            "INSERT OR IGNORE INTO photos_album_members (album_id, file_id, added_at) \
+             SELECT ?, f.file_id, strftime('%Y-%m-%dT%H:%M:%SZ','now') \
+             FROM files_metadata f \
+             WHERE f.user_id = ? AND f.rel_path = ?",
+        )
+        .bind(snap.album_id)
+        .bind(user_id)
+        .bind(&snap.rel_path)
+        .execute(pool)
+        .await?;
+        restored += res.rows_affected() as usize;
+    }
+    Ok(restored)
+}
+```
+
+### Task 5 — Handlers (GREEN for Task 1)
+
+Same file `src/webdav/albums.rs`. Model the XML on `photos_collection`'s multistatus
+formatting and reuse `xml_escape` (make it `pub(crate)` in `handlers.rs` if private —
+DRY). Handler skeleton:
+
+```rust
+/// Shared auth + ownership check for the albums subtree (mirrors
+/// `photos_collection`: authenticate, then the path user must equal the
+/// authenticated user).
+async fn authed_albums_user(
+    req: &HttpRequest,
+    pool: &SqlitePool,
+    config: &AppConfig,
+) -> Result<(crate::auth::UserRow /* match the real type */, String), AppError> {
+    let username = req
+        .path()
+        .trim_start_matches("/remote.php/dav/photos/")
+        .split('/')
+        .next()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| AppError::NotFound("no such photos collection".into()))?
+        .to_string();
+    let user = /* same authenticate_dav call photos_collection uses */;
+    if user.username != username {
+        return Err(AppError::Forbidden(format!(
+            "path belongs to '{username}' but authenticated as '{}'", user.username
+        )));
+    }
+    Ok((user, username))
+}
+
+/// PROPFIND `/photos/<user>/albums[/]` — the albums collection.
+pub async fn albums_collection(
+    req: HttpRequest,
+    pool: web::Data<SqlitePool>,
+    config: web::Data<AppConfig>,
+) -> HttpResponse {
+    let result: Result<HttpResponse, AppError> = async {
+        let (user, _) = authed_albums_user(&req, pool.get_ref(), &config).await?;
+        if req.method().as_str() != "PROPFIND" {
+            return Err(AppError::MethodNotAllowed(
+                "PROPFIND only on the albums collection".into(),
+            ));
+        }
+        let albums = list_albums(pool.get_ref(), &user.id).await?;
+        let base = "/remote.php/dav/photos".to_string(); // build hrefs from the request path like photos_collection does
+        let mut xml = String::from(
+            "<?xml version=\"1.0\" encoding=\"utf-8\" ?>\n\
+             <d:multistatus xmlns:d=\"DAV:\" xmlns:oc=\"http://owncloud.org/ns\" xmlns:nc=\"http://nextcloud.org/ns\">\n",
+        );
+        // collection itself (Depth 0 or 1):
+        xml.push_str(&format!(
+            "<d:response><d:href>{base}/</d:href><d:propstat><d:prop>\
+             <d:resourcetype><d:collection/></d:resourcetype>\
+             </d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>\n",
+            base = xml_escape(&collection_href(&req)),
+        ));
+        for album in &albums {
+            let n = album_item_count(pool.get_ref(), album.id).await?;
+            xml.push_str(&format!(
+                "<d:response><d:href>{href}/</d:href><d:propstat><d:prop>\
+                 <d:displayname>{name}</d:displayname>\
+                 <d:resourcetype><d:collection/></d:resourcetype>\
+                 <nc:nbItems>{n}</nc:nbItems>\
+                 </d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>\n",
+                href = xml_escape(&format!("{}/albums/{}", collection_href(&req), xml_escape(&album.name))),
+                name = xml_escape(&album.name),
+                n = n,
+            ));
+        }
+        xml.push_str("</d:multistatus>");
+        Ok(HttpResponse::Ok()
+            .status(actix_web::http::StatusCode::MULTI_STATUS)
+            .content_type("application/xml; charset=utf-8")
+            .body(xml))
+    }
+    .await;
+    match result {
+        Ok(r) => r,
+        Err(e) => e.error_response(),
+    }
+}
+
+/// PROPFIND / MKCOL / DELETE on `/photos/<user>/albums/<name>[/]`.
+pub async fn album_entry(
+    req: HttpRequest,
+    pool: web::Data<SqlitePool>,
+    config: web::Data<AppConfig>,
+) -> HttpResponse {
+    // 1. authed_albums_user; 2. album name = the {album} path segment
+    //    (parse from req.path(), same split style as photos_collection);
+    //    3. sanitize: trim; reject empty, >255 chars, or containing
+    //       '/' | '\\' | control chars -> AppError::BadRequest.
+    // 4. dispatch on method:
+    //    - PROPFIND: find_album -> 404 if missing. Depth 0: album collection
+    //      response (resourcetype collection, displayname, nc:nbItems).
+    //      Depth 1: ALSO one <d:response> per member from list_members:
+    //        href = "/remote.php/dav/files/<user>/<rel_path>"  (the files
+    //        tree — existing GET/preview paths resolve it unchanged),
+    //        props: d:displayname, d:getlastmodified (http date from the
+    //        file's mtime), oc:fileid, d:getcontentlength (size_bytes —
+    //        extend the members SELECT), nc:has-preview>1</...> for
+    //        image/video mimes.
+    //    - MKCOL: create_album; unique violation -> 405 MethodNotAllowed;
+    //      success -> 201 Created (empty body).
+    //    - DELETE: delete_album -> 204 No Content; missing -> 404.
+    //    - anything else -> 405.
+}
+
+/// Member-level ops under `/photos/<user>/albums/<name>/<tail>`.
+/// The client's add/remove-member wire format is NOT yet observed
+/// (Client-log.txt has none — the flow died at MKCOL 404). Answer 501 and
+/// log, so the next dogfood session captures the real ops in the journal:
+pub async fn member_entry(
+    req: HttpRequest,
+    pool: web::Data<SqlitePool>,
+    config: web::Data<AppConfig>,
+) -> HttpResponse {
+    let method = req.method().as_str().to_string();
+    let path = req.path().to_string();
+    tracing::warn!("photos album member op (wire format TBD): {method} {path}");
+    // auth check first (401/403 before 501), then:
+    AppError::NotImplemented("album member operations not implemented yet".into())
+        .error_response() // 501
+}
+```
+
+Add `NotImplemented` to `AppError` (thiserror) with `error_response() -> 501` if it
+does not exist (check `src/error.rs` / wherever `AppError` lives — `grep -rn "enum AppError" src/`).
+Also add `pub(crate)` to `xml_escape` and the http-date helper as described in Task 4.
+
+Run the Task-1 test:
+
+```bash
+cargo test --test webdav photos_albums_crud 2>&1 | tail -5
+```
+
+Expected: **PASS** (1 test). Then `cargo test --workspace` → 142 passed, 0 failed.
+Commit: `git add -A src/ tests/webdav.rs && git commit -m "webdav: DB-backed photos albums — MKCOL/PROPFIND/DELETE (F-2, fixes RC-3 album 404)"`
+
+### Task 6 — Trashbin interaction test (cascade through the real trash path)
+
+Append to `tests/webdav.rs`:
+
+```rust
+/// F-2 + trashbin: trashing a member file deletes its files_metadata row
+/// (trashbin.rs move_to_trash), so the FK cascade removes the membership.
+/// Permanent delete keeps it gone. Restore re-indexes with a NEW file_id and
+/// does NOT re-add the member (documented decision, migration 0008).
+/// Directory trash cascades all descendant memberships.
+#[actix_web::test]
+async fn photos_album_membership_trashbin_cascade() {
+    let data_dir = temp_data_dir("albums-trashbin");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let (username, password, user_id) = seed_user(&server, "walter").await;
+    let auth = basic(&username, &password);
+    let auth_slice: [(String, String); 1] = [(auth.0.clone(), auth.1.clone())];
+
+    for name in ["a.jpg", "sub/b.jpg"] {
+        let (status, _) = http(
+            server.addr, "PUT", &format!("/remote.php/dav/files/walter/{name}"),
+            &auth_slice, b"jpeg",
+        )
+        .await;
+        assert_eq!(status, 201, "PUT {name}");
+    }
+    let (status, _) = http(
+        server.addr, "MKCOL", "/remote.php/dav/photos/walter/albums/Doggies/",
+        &auth_slice, &[],
+    )
+    .await;
+    assert_eq!(status, 201);
+
+    // Both files into the album (direct SQL — see Task 1 note).
+    let pool = db::init_pool(&server.data_dir).await.expect("pool");
+    for rel in ["a.jpg", "sub/b.jpg"] {
+        sqlx::query(
+            "INSERT INTO photos_album_members (album_id, file_id, added_at) \
+             SELECT a.id, f.file_id, strftime('%Y-%m-%dT%H:%M:%SZ','now') \
+             FROM photos_albums a, files_metadata f \
+             WHERE a.user_id = ? AND a.name = 'Doggies' AND f.user_id = ? AND f.rel_path = ?",
+        )
+        .bind(&user_id).bind(&user_id).bind(rel)
+        .execute(&pool).await.expect("insert membership");
+    }
+    let count = || async {
+        let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM photos_album_members")
+            .fetch_one(&pool).await.expect("count");
+        n
+    };
+    assert_eq!(count().await, 2);
+
+    // Trash one file via DAV -> move_to_trash deletes its files_metadata
+    // row -> cascade removes exactly that membership.
+    let (status, _) = http(
+        server.addr, "DELETE", "/remote.php/dav/files/walter/a.jpg", &auth_slice, &[],
+    )
+    .await;
+    assert_eq!(status, 204, "DELETE file -> 204 (trashed)");
+    assert_eq!(count().await, 1, "trashed file's membership cascaded");
+
+    // Empty trash (permanent delete) -> count unchanged (row was already gone).
+    let (status, _) = http(
+        server.addr, "DELETE", "/remote.php/dav/trashbin/walter/trash/", &auth_slice, &[],
+    )
+    .await;
+    assert!(status == 204 || status == 200, "empty trash -> {status}");
+    assert_eq!(count().await, 1);
+
+    // Restore semantics: put a.jpg back via the trashbin RESTORE path if the
+    // harness supports it (check trashbin tests in tests/webdav.rs for the
+    // exact restore request shape; if restore is not DAV-reachable, restore
+    // by calling `webdav::trashbin::restore` directly with the pool) — then
+    // assert the file is back in the files tree AND the membership is still
+    // gone (new file_id, documented).
+    // ... restore call ...
+    // assert_eq!(count().await, 1, "restore does not re-add the member");
+
+    // Directory trash cascades every descendant membership: re-add b.jpg to
+    // the album, trash `sub/`, expect 0.
+    // ... re-add sub/b.jpg, DELETE /remote.php/dav/files/walter/sub/ ...
+    // assert_eq!(count().await, 0, "dir trash cascaded all members");
+
+    server._handle.abort();
+}
+```
+
+Fill the two `// ...` sections from the existing trashbin tests in `tests/webdav.rs`
+(`grep -n "trashbin" tests/webdav.rs` — copy their request shapes exactly; if restore
+is only reachable via the web UI, call `webdav::trashbin::restore(&pool, &user, &config, id)`
+directly — `UserRow`/config construction: copy from an existing web_ui test).
+
+Run:
+
+```bash
+cargo test --test webdav photos_album_membership_trashbin 2>&1 | tail -5
+```
+
+Expected: **PASS**. Commit: `git add tests/webdav.rs && git commit -m "test: album membership trashes with its file (F-2, trashbin cascade)"`
+
+### Task 7 — Membership survival across full re-index + rename
+
+Wire `snapshot_memberships`/`restore_memberships` into the three delete-and-recreate
+sites, mirroring the `public_shares` blocks:
+
+1. **`src/web/admin.rs` (~line 430):** inside the per-user loop, next to the existing
+   `snapshot_shares` call, add `let members = albums::snapshot_memberships(pool.get_ref(), &user_id).await.unwrap_or_default();`
+   before `remove_metadata`, and after the successful `sync_tree` + `restore_shares`,
+   call `albums::restore_memberships(pool.get_ref(), &user_id, &members)` and log the
+   count on failure (same triage-#10 fire-and-forget style as the shares block).
+2. **`src/ssh_rsync/mod.rs` (~line 259):** identical snapshot/restore around the
+   `remove_metadata(&pool, &user_id, "")` + re-sync sequence.
+3. **Rename — `src/web/files/actions.rs` (~line 149):** the row is deleted and
+   re-inserted under a new path (new file_id). Snapshot that file's memberships
+   BEFORE `remove_metadata(&old_rel)`; after the re-insertion, re-point them:
+   `UPDATE photos_album_members SET file_id = (SELECT file_id FROM files_metadata WHERE user_id = ? AND rel_path = ?) WHERE file_id = ?`
+   (old file_id captured before the delete; new rel_path is the rename destination).
+   Add a small `albums::remap_member_file(pool, user_id, old_file_id, new_rel_path)`
+   helper for this (INSERT OR IGNORE semantics inside, to survive the
+   UNIQUE(album_id, file_id) collision edge case where the destination file is
+   already a member of the same album).
+
+TDD — append the test FIRST:
+
+```rust
+/// F-2: a full re-index deletes and recreates every files_metadata row;
+/// album memberships survive via snapshot/restore keyed on rel_path
+/// (the public_shares pattern). Files that vanished stay gone.
+#[actix_web::test]
+async fn photos_album_memberships_survive_reindex() {
+    let data_dir = temp_data_dir("albums-reindex");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let (username, password, user_id) = seed_user(&server, "walter").await;
+    let auth = basic(&username, &password);
+    let auth_slice: [(String, String); 1] = [(auth.0.clone(), auth.1.clone())];
+
+    let (status, _) = http(
+        server.addr, "PUT", "/remote.php/dav/files/walter/pic.jpg", &auth_slice, b"jpeg",
+    )
+    .await;
+    assert_eq!(status, 201);
+    let (status, _) = http(
+        server.addr, "MKCOL", "/remote.php/dav/photos/walter/albums/Doggies/",
+        &auth_slice, &[],
+    )
+    .await;
+    assert_eq!(status, 201);
+
+    let pool = db::init_pool(&server.data_dir).await.expect("pool");
+    let file_id: i64 = sqlx::query_scalar(
+        "SELECT file_id FROM files_metadata WHERE user_id = ? AND rel_path = 'pic.jpg'",
+    )
+    .bind(&user_id).fetch_one(&pool).await.expect("file id");
+    sqlx::query(
+        "INSERT INTO photos_album_members (album_id, file_id, added_at) \
+         VALUES ((SELECT id FROM photos_albums WHERE user_id = ? AND name = 'Doggies'), \
+                 ?, strftime('%Y-%m-%dT%H:%M:%SZ','now'))",
+    )
+    .bind(&user_id).bind(file_id)
+    .execute(&pool).await.expect("insert membership");
+
+    // Simulate the admin/rsync full re-index cycle at the storage layer:
+    // snapshot -> remove all -> sync_tree -> restore.
+    let snaps = webdav::albums::snapshot_memberships(&pool, &user_id).await.expect("snapshot");
+    assert_eq!(snaps.len(), 1);
+    webdav::storage::remove_metadata(&pool, &user_id, "").await.expect("remove all");
+    let after_wipe: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM photos_album_members")
+        .fetch_one(&pool).await.expect("count");
+    assert_eq!(after_wipe, 0, "cascade wiped memberships (expected)");
+    let root = data_dir.path().join("users").join("walter").join("files");
+    webdav::storage::sync_tree(&pool, &user_id, &root).await.expect("sync_tree");
+    let restored = webdav::albums::restore_memberships(&pool, &user_id, &snaps).await.expect("restore");
+    assert_eq!(restored, 1);
+
+    // And through the real admin endpoint if it is test-reachable
+    // (check how admin reindex is authenticated — session cookie vs header;
+    // if cheap, hit it here and assert the count is still 1; otherwise the
+    // post-deploy checklist covers it with curl).
+
+    server._handle.abort();
+}
+```
+
+Run: `cargo test --test webdav photos_album_memberships_survive 2>&1 | tail -5` → **PASS**
+(the helper-level assertions pass with Task 4's helpers; the admin.rs/rsync/actions.rs
+wiring is verified by `cargo check` + the existing web_ui suite staying green, plus the
+post-deploy curl check). Full suite: `cargo test --workspace` → expect 144 passed,
+0 failed. Commit: `git add src/ tests/webdav.rs && git commit -m "webdav: album memberships survive re-index and rename (F-2, snapshot/restore)"`
+
+### Task 8 — Docs (commit-hash convention)
+
+1. `docs/reference/DATABASE_SCHEMA.md`: add §"photos_albums / photos_album_members"
+   after the `files_metadata` section: table definitions, the cascade semantics, the
+   trash/restore note (member lost on restore — new file_id), the re-index
+   snapshot/restore requirement, and bump **Last verified** to the Task-7 commit hash.
+2. `docs/reference/CLIENT_REFERENCE.md`: F-2 → mark **fixed/done — `<hash>`** for the
+   album-CRUD scope; state explicitly that member add/remove wire formats are still
+   open (member ops 501+log) and point at the post-deploy checklist below. Bump
+   **Last verified** in the same commit.
+3. `docs/history/PROJECT_STATUS.md`: append a dated work-log entry (what landed,
+   commit hashes) per `docs/README.md` reading path #2.
+4. `docs/STATUS.md`: refresh the Photos/client-compat line (full rewrite of the
+   affected section, citing the commit hashes).
+5. `git add docs/ && git commit -m "docs: record F-2 album support (<hashes>)"` citing
+   the code commits per the AGENTS.md convention.
+
+### Post-deploy checklist (NOT code — do after the next release reaches cloud1)
+
+1. Deploy the release containing these commits to cloud1 (service restart — ask the
+   user first per AGENTS.md safety rule).
+2. `curl -s -X MKCOL -u <cred> https://papertigerautomatons.ch/remote.php/dav/photos/jgtaylor/albums/Doggies/`
+   → expect **201** (was 404).
+3. In the iOS app: open Photos → Albums → create "Doggies" → expect no ERROR; the
+   album appears in the list (PROPFIND albums/ now returns `nc:nbItems`).
+4. **Capture the member wire format:** add 2–3 photos to the album in the app, then
+   pull `Client-log.txt` from `~/Nextcloud/` (ask the user to upload per the iPhone
+   log workflow) and `grep -n -i 'albums/Doggies' Client-log.txt`. Record the exact
+   methods/bodies in CLIENT_REFERENCE.md §6 RC-3, then implement member-add (and
+   member-remove) against the observed shapes — replacing the 501 `member_entry`.
+   The server journal also logged every 501'd op (`tracing::warn!` in `member_entry`)
+   as a fallback source.
+5. Verify album member rendering: `d:getlastmodified` on members must show the file's
+   real date (RC-1 contract), previews/thumbnails inside the album must work
+   (`oc:fileid` + `nc:has-preview` emitted), and decide whether `nc:last-photo`
+   (album tile thumbnail) is needed — the client PROPFINDs it; if album tiles render
+   empty, add it (max-mtime member file id) as a follow-up.
+6. Confirm the files-tree href shape for members works for download/open from the
+   album view (the plan emits `/remote.php/dav/files/<user>/<rel_path>`; if the
+   client expects album-scoped hrefs, add alias routes resolving to the files
+   handlers).
+
+## Tests / validation summary
+
+| Step | Command | Expected |
+| --- | --- | --- |
+| After Task 1 | `cargo test --test webdav photos_albums_crud` | FAIL (404 ≠ 201) |
+| After Task 2 | `cargo test --workspace` | 141 passed, 1 failed (new test) |
+| After Task 5 | `cargo test --test webdav photos_albums_crud` | PASS |
+| After Task 5 | `cargo test --workspace` | 142 passed, 0 failed |
+| After Task 6 | `cargo test --test webdav photos_album_membership_trashbin` | PASS |
+| After Task 7 | `cargo test --test webdav photos_album_memberships_survive` | PASS |
+| After Task 7 | `cargo test --workspace` | 144 passed, 0 failed |
+| Final | `cargo check --tests && cargo clippy 2>&1 \| tail -3` (if clippy is in use) | clean |
+
+Per AGENTS.md: `cargo check` + `cargo test` after every task; commit after each task
+(hashes cited in Task 8 docs). Do not commit the pre-existing uncommitted `AGENTS.md`
+edits — stage files explicitly (`git add <paths>`, never `git add -A` blindly; the
+only `-A` above is safe because AGENTS.md stays dirty-but-unstaged... use explicit
+paths to be sure).
+
+## Risks, tradeoffs, and open questions
+
+1. **Member add/remove wire format is unobserved** (the client log has zero member
+   ops — the flow died at the MKCOL 404). Mitigation: 501 + `tracing::warn!` in
+   `member_entry` turns the next dogfood session into a capture; the storage layer
+   (`add member` = one INSERT) is ready either way. **Do not guess the format now.**
+2. **Member href shape**: files-tree hrefs are guaranteed to resolve with existing
+   GET/preview handlers, but real Nextcloud may address members album-scoped. If the
+   client misbehaves in checklist step 6, add alias routes — cheap, contained.
+3. **Restore does not re-add members** (new file_id; membership died with the trashed
+   row's cascade). This is a deliberate, documented decision pinned by Task 6's test
+   and matches the "deleting the original deletes the member" rule; trash is a delete.
+   If the user later wants members to survive trash, the fix is a
+   `trashbin → membership` remap on restore (snapshot at trash time) — not in scope.
+4. **`nc:last-photo` / `nc:dateRange` / `nc:location` / `nc:collaborators`** are
+   PROPFINDed by the client but not emitted (DAV-legal: absent props are simply not
+   in the response). Risk: album tiles may render without thumbnails. Decide after
+   checklist step 5; `nc:last-photo` is a one-query addition if needed (YAGNI now).
+5. **Album name uniqueness** is case-sensitive (SQLite BINARY collation): "Doggies"
+   and "doggies" are two albums. Matches typical Nextcloud behaviour; noted so the
+   implementer does not "fix" it.
+6. **Re-index window**: between `remove_metadata` and `restore_memberships` a
+   concurrent PROPFIND could see empty albums (same window already exists for
+   shares). Acceptable; no locking added.
+7. **`sharedalbums`/`places`** collections stay on the old empty-stub handler
+   (`photos_collection`) — out of scope (YAGNI).
+8. **Quota**: albums consume zero bytes by design (metadata only); no quota code
+   needed.

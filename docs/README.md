@@ -23,6 +23,7 @@ docs/
 │   ├── FEATURE_TRIAGE.md        (M/D/V items + acceptance criteria)
 │   ├── OPTIMIZATION_CANDIDATES.md (tiered candidates + checkboxes)
 │   ├── CLIENT_API_GAPS.md       (CS items: SEARCH/REPORT, avatars, OCS apps)
+│   ├── PHOTOS_ALBUMS_PLAN.md    (F-2: DB-backed photos albums — implementation plan)
 │   ├── SECURITY_TRIAGE.md       (security-review findings: triage + closure log)
 │   ├── PLUGIN_ARCHITECTURE.md   (PA items: plugin options, parity roadmap)
 │   └── implementation-gantt.html (dated Gantt: 4 h/workday, choice colors)
