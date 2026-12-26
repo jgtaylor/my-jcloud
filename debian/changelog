@@ -1,3 +1,23 @@
+my-jcloud (0.1.0-18) unstable; urgency=medium
+
+  * Round 5 photos write operations (4c43e67): the 22:40-22:44 dogfood
+    log of 0.1.0-17 exposed four failure classes in the album write
+    path. COPY add-to-album answered 404 (13 requests) — parse_destination
+    now strips the photos prefix and the album branch inserts the
+    membership row; new member 201, already-member 204. Album rename
+    (MOVE on the collection) answered 405 — now decodes the URL name,
+    Overwrite: F collision 412, overwrite merges memberships + 204, clean
+    rename 201. Member removal is DELETE on the member URL — membership
+    row only, bytes stay in the files tree, 204. Video previews answered
+    404 on clips shorter than the frame-seek point (0.3 s .mov, 1 s .MPG)
+    — retry once from frame 0 before giving up (cb9aca4). New OCS v2
+    POST /ocs/v2.php/apps/dav/api/v1/direct answers NextcloudKit
+    getDirectDownload with data.url = the WebDAV files URL (a4db4ae).
+    Wire formats cross-checked against the nextcloud-ios-albums skill;
+    gate 167/167, clippy clean, fmt clean.
+
+ -- Joshua Taylor <sonicbphuct@gmail.com>  Sat, 26 Dec 2026 23:36:24 +0100
+
 my-jcloud (0.1.0-17) unstable; urgency=medium
 
   * F-2c album propstat fix (e3c65ec): the iOS Albums tab rendered its
