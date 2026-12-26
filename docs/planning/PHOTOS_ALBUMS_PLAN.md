@@ -4,6 +4,12 @@
 > `503e0a3`, `800a007`, `f7343c7`, `974cb24`, `adee3a5` (145/145 green);
 > plan fix `b5afe0e`. Member add/remove wire format + deploy verification
 > ride the post-deploy checklist below.
+>
+> **Round 2 (post-deploy dogfood, 2026-12-26): PLANNED** — album rendering
+> (malformed XML prolog + 4 of 5 client-requested properties missing),
+> SEARCH page-size override, HEIC previews (400 → decode). Executed by
+> 2 subagents; see the `Round 2` section at the end of this file.
+>
 > **Authoritative for:** the F-2 implementation sequence (DB-backed photos
 > albums). Created 2026-12-26 from the RC-3 investigation
 > (`docs/reference/CLIENT_REFERENCE.md` @ `51c2c5a`).
@@ -954,5 +960,424 @@ paths to be sure).
    shares). Acceptable; no locking added.
 7. **`sharedalbums`/`places`** collections stay on the old empty-stub handler
    (`photos_collection`) — out of scope (YAGNI).
-8. **Quota**: albums consume zero bytes by design (metadata only); no quota code
-   needed.
+8. **Quota**: albums consume zero bytes by design (metadata only); no quota code needed.
+
+---
+
+# Round 2 — post-deploy dogfood fixes (2026-12-26)
+
+> **Status:** PLANNED — ready for 2-subagent execution.
+> **Baseline:** HEAD `bcbb390` (0.1.0-14), tree clean, **145/145 tests green**,
+> cloud1 runs 0.1.0-14 with migration 8 applied.
+> **Split:** Subagent **A** = album rendering (`src/webdav/albums.rs` +
+> `tests/webdav.rs` album section). Subagent **B** = SEARCH page size + HEIC
+> previews (`src/webdav/reports.rs`, `src/web/files/thumbs.rs`,
+> `crates/jcloud-media/`, `Cargo.toml`, new `tests/media_backfill.rs`).
+> **Disjoint code files** — run in parallel. Docs commits serialize A → B.
+
+## Evidence base (all verified 2026-12-26 against the 17:15–17:28 on-device
+## session — do NOT re-derive from the 28 MB log; the extraction recipe below
+## is enough)
+
+Client log: `~/Nextcloud/Client-log.txt` (28 MB, DEBUG, full bodies, UA
+`Mozilla/5.0 (iOS) Nextcloud-iOS/35.3.1`). Server journal:
+`~/tmp/jcloud-0.1.0-14.log`. Working extract:
+
+```bash
+awk '/2026-12-26 17:15:00/,0' ~/Nextcloud/Client-log.txt \
+  > ~/.hermes/cache/scratch/cl-session.txt   # already exists
+```
+
+Request census for the window: 4142 PROPFIND, 3071 GET, 40 SEARCH, 4 REPORT,
+4 MKCOL (all 201), 1 POST.
+
+### F-2a — album XML prolog is malformed (root cause of "albums didn't show up")
+
+`src/webdav/albums.rs:18` builds the prolog with a `\\\` line-continuation
+typo: `"...?>\n\\\` + newline = literal backslash **plus** continuation, so a
+stray `\` character lands between the `?>` prolog and `<d:multistatus>`. Live
+proof (production PROPFIND on `/remote.php/dav/photos/jgtaylor/albums/`):
+line 2 of the 207 body is `\<d:multistatus ...>`. Character data before the
+root element is a well-formedness error → strict parsers reject the whole
+document → the client's album list parses to empty, 8× re-PROPFIND, never
+renders. An audit of every multistatus prolog construction in `src/`
+(`grep -rn "multistatus" src/`) confirms **albums.rs:18 is the only site**
+with the trailing-`\\\` bug; `reports.rs:536`, `handlers.rs:237`, and the
+other builders are single-line or correctly continued.
+
+### F-2b — album entries carry 1 of the 5 properties the client requests
+
+The client's album-collection PROPFIND body asks for exactly:
+`nc:last-photo`, `nc:nbItems`, `nc:location`, `nc:dateRange`,
+`nc:collaborators`. Our responses return only `d:displayname`,
+`d:resourcetype`, `nc:nbItems`.
+
+Client-side semantics (verified in open-source clients, 2026-12-26):
+
+- `nc:last-photo` is a **file_id string**, not a date: iOS
+  `AlbumsManager.lastPhoto(of:)` guards `lastPhotoId` nil/empty/`"-1"` and
+  fetches the cover via `cachedMetadata(fileId:)`; `-1`/absent = no cover.
+  (nextcloud/ios `iOSClient/Albums/Data/AlbumsManager.swift` @ `ebd4476`.)
+- Missing properties are answered with a **404 propstat** and parsed as null
+  (nextcloud/photos-android STATUS.md: "Missing properties (404 propstat)
+  are null"; "Nextcloud 33 responds to the album's nc:filters, nc:cover,
+  nc:description, getlastmodified with 404").
+- Album tiles render from title + `nc:nbItems` + `nc:dateRange` + cover
+  (nextcloud/photos-desktop SPEC.md AL-1).
+
+### F-2c — MKCOL stores the percent-encoded album name; hrefs double-encode
+
+The client created `Test 4ish` via MKCOL; the prod DB row is literally
+`Test%204ish` (`req.path()` returns the raw encoded path; the handler never
+decodes), and the PROPFIND href then re-encodes it to `Test%25204ish`
+(`percent_encode_segment` on an already-encoded name). Live proof:
+`<d:href>/remote.php/dav/photos/jgtaylor/albums/Test%25204ish/</d:href>`.
+`storage::percent_decode` (`src/webdav/storage.rs:62`) already exists for the
+fix; once the stored name is decoded, the existing href builder emits the
+correct single encoding.
+
+### F-2d — member wire format still uncaptured (observation, not a bug)
+
+`photos_album_members` is empty in prod: the user created four **empty**
+albums, so no member op ever arrived and the `member_entry` 501 logger
+(`src/webdav/albums.rs:393-411`) was never exercised. Round 3 dogfood (add
+photos to a rendered album) captures the format; keep the logger.
+
+### B-1 — SEARCH page size: the server overrides the client's larger nresults
+
+Every one of the 40 SEARCH requests carries `X-NC-Paginate: true`,
+`X-NC-Paginate-Count: 200`, `X-NC-Paginate-Offset: 0` — and **no
+`X-NC-Paginate-Token` is ever sent back**. The client advances the timeline
+with a **date cursor in the request body** (`d:lte` = oldest loaded date,
+`d:gte` = `0001-01-01T00:00:00Z` or a date; observed cursor literals
+2022-04-12, 2022-01-29, 2023-07-13, …), while asking for `nresults` 1000
+(24×) or 300 (16×). `src/webdav/reports.rs:450-458` overrides nresults with
+`paginate_count` (200) and `:517-525` truncates/tokenizes on 200 — so the
+9,318-file library needs ~47 round trips instead of ~10, and the app's date
+index (required for the date-jump feature) only completes after the full
+walk. That is the "scrolled all the way down" tax. The date-cursor walk
+itself is correct (RC-1, verified in prod); the page size is the lever.
+
+### B-2 — HEIC previews 400 ("could not decode")
+
+183 of the session's 400s are all `GET /index.php/core/preview`, and every
+sampled failing file_id (209596, 209618, 209620, 209692, 209706, 209872,
+209888, 210007) is a `.heic` — prod DB: **106 `image/heic` files** of 10,613
+media. `file(1)`: "ISO Media, HEIF Image HEVC Main or Main Still Picture
+Profile". Repro on cloud1:
+
+```bash
+curl -s -u "$(cat /tmp/jc_cred)" \
+  'http://localhost:8080/index.php/core/preview?fileId=210007&x=1024&y=1024&mode=cover'
+# → 400 {"error":"bad request","message":"bad request: could not decode: The image format could not be determined"}
+```
+
+`image` 0.25 (default-features=false) cannot decode HEIF/HEVC;
+`src/web/files/thumbs.rs:198,324,329` surface the failure as 400. HEIC files
+*are* indexed and *do* appear in the timeline (SEARCH matches `image/%`), so
+this is purely a decode gap — but it also matters for Round 3: album covers
+come from `nc:last-photo` → preview, so an HEIC cover would 400.
+
+### Deferred (observed, not blocking — do not fix in Round 2)
+
+- `POST /ocs/v2.php/apps/dav/api/v1/direct` → 404 (body
+  `fileId=213689&format=json`; 213689 is an MP4 — an info/metadata fetch for
+  the video panel). One occurrence; the app degraded gracefully. Revisit only
+  if Round 3 shows visible breakage.
+- `oc:totalMatched` in SEARCH responses (real Nextcloud sends it). The
+  client's picture totals already render without it; add only if Round 3
+  shows the client wants it.
+- The date-jump UX itself is client-side (needs a fully loaded index);
+  "automatically inform the client of files" (push) does not apply to a
+  SEARCH-pulled photos index.
+- F-4's three `jpg~` files; member wire format (F-2d).
+
+## Ground rules (both subagents)
+
+1. **TDD**: each fix task starts with a failing test (run it, see it fail),
+   then the minimal fix, then green. `cargo check` after every edit;
+   `cargo test --workspace` before every commit.
+2. **Commits**: one commit per task, explicit paths only (`git add
+   src/... tests/...` — never `git add -A`, never stage `AGENTS.md` /
+   `AGENTS.override.md`). Commit author is already configured
+   (`Hermes Agent <hermes-agent@nousresearch.com>`); do not change it.
+3. **Commit-hash convention**: every doc status claim cites the commit that
+   delivered it (AGENTS.md "Commit-hash convention"). Docs tasks A6/B4 do
+   this; they run **after** the code tasks and cite real hashes.
+4. Baseline is 145 passing tests; report the final count.
+5. Parallel `cargo` invocations contend on the `target/` lock — that is
+   normal, just let them serialize.
+6. Production access for **reading** is fine (`ssh cloud1.lan`, passwordless
+   sudo); **no** prod restarts, no prod data writes from subagents (the
+   deploy + the one-row SQL fix below are the parent's job).
+
+## Subagent A — album rendering
+
+**Owns:** `src/webdav/albums.rs`, the album tests in `tests/webdav.rs`
+(`photos_albums_crud_and_membership` at ~line 3409 — the file is 4,333
+lines; find the album section by that test name), and the docs tasks A6.
+Do not touch `reports.rs`, `thumbs.rs`, or `Cargo.toml`.
+
+### A1 — RED: extend the album tests to pin the Round 2 contract
+
+In `tests/webdav.rs`, extend `photos_albums_crud_and_membership` (keep all
+existing assertions — `<nc:nbItems>0</nc:nbItems>` etc. must keep passing)
+and add:
+
+1. **Prolog adjacency** — on any album response body:
+   `assert!(body.contains("?>\n<d:multistatus"));`
+   (fails today: the body contains `?>\n\<d:multistatus`).
+2. **Named album with a space** — MKCOL
+   `/remote.php/dav/photos/<user>/albums/Test%204ish` (raw encoded name,
+   exactly what the iOS client sends) then PROPFIND the collection:
+   - response contains `Test%204ish` in an href and **not** `Test%25204ish`;
+   - DB-side effect: the stored album name is `Test 4ish` (query via the
+     existing DAV surface — a PROPFIND of `Test%204ish` returning 207 is the
+     observable proof; no direct DB access needed in tests).
+3. **Client property set** — create album `Kitties`, add one member through
+   whatever path the existing tests already use for members (if the current
+   tests have no member-insert helper, insert the row through the DAV member
+   endpoint only if it exists; otherwise seed via the same mechanism the F-2
+   tests used — check `tests/webdav.rs` for an existing member test first),
+   then PROPFIND the collection and assert the entry contains
+   `<nc:last-photo>` with the member's file_id, a non-empty `<nc:dateRange>`,
+   and `<nc:nbItems>1</nc:nbItems>`.
+4. **Empty album** — PROPFIND shows `<nc:nbItems>0</nc:nbItems>` in a 200
+   propstat **and** a 404 propstat listing `<nc:last-photo/>`,
+   `<nc:location/>`, `<nc:dateRange/>`, `<nc:collaborators/>`.
+
+Run `cargo test --test webdav` — expect the new assertions to fail.
+
+### A2 — GREEN: fix the prolog
+
+Replace `src/webdav/albums.rs:18-19` with a single-line constant:
+
+```rust
+const XML_PROLOG: &str = "<?xml version=\"1.0\" encoding=\"utf-8\" ?>\n<d:multistatus xmlns:d=\"DAV:\" xmlns:oc=\"http://owncloud.org/ns\" xmlns:nc=\"http://nextcloud.org/ns\">\n";
+```
+
+Re-run the prolog assertion; also `grep -rn '\\\\$' src/ --include='*.rs'`
+must return nothing (the audit above already confirmed albums.rs:18 is the
+only site — this is a cheap regression guard).
+
+### A3 — GREEN: percent-decode the album name on MKCOL
+
+In `album_name_from_path` (`src/webdav/albums.rs:278-292`), decode the raw
+segment **before** the existing trim/validation checks:
+
+```rust
+let raw = /* existing: path segments nth(2) */;
+let name = crate::webdav::storage::percent_decode(raw); // storage.rs:62
+// then keep: trim, non-empty, <=255 bytes, no '/' or '\\', no control chars
+// (validation now applies to the DECODED name — a %2F in the wire name is
+//  correctly rejected by the existing '/' check)
+```
+
+No href changes needed: `percent_encode_segment(&album.name)` then encodes
+`Test 4ish` → `Test%204ish` exactly once, and `find_album` matches on the
+decoded name. The user/owner segment (`authed_albums_user`) is left as-is
+(usernames with encoded specials are out of scope).
+
+### A4 — GREEN: emit the five client-requested album properties
+
+Add one DRY helper in `albums.rs` used by **both** `albums_collection`
+(~:307-330) and `album_entry` (~:354-411); delete the per-site
+`album_item_count` calls in those handlers and derive count + last-photo
+from a single `list_members` call (same query count as today, one fewer):
+
+```rust
+// Pseudocode — adapt to the actual MemberRow shape:
+let members = list_members(pool, user_id, album.id).await?;   // (file_id, mtime) rows
+let count = members.len();
+let last = members.iter().max_by_key(|m| (m.mtime, m.file_id)); // newest member
+```
+
+Response shape per album entry (both handlers):
+
+- 200 propstat: `d:displayname`, `d:resourcetype><d:collection/>`,
+  `nc:nbItems` = count, and when `count > 0`:
+  - `nc:last-photo` = `last.file_id` (decimal string; this is a file_id,
+    **not** a date — see evidence F-2b);
+  - `nc:dateRange` = `{min}/{max}` of member mtimes as RFC 3339 UTC
+    (`%Y-%m-%dT%H:%M:%SZ`). **Format is a best guess** — before implementing,
+    spend ≤15 min grepping the Nextcloud server source for the real
+    `nc:dateRange` serialization (start with
+    `https://github.com/search?q=repo%3Anextcloud%2Fserver+dateRange&type=code`;
+    the album DAV code is PHP around `AlbumRoot`). If found, match it;
+    otherwise ship the guess — worst case the client drops the date label,
+    the album still renders. Note the choice in the commit message.
+- 404 propstat (grouped, one element): every one of `<nc:last-photo/>`,
+  `<nc:location/>`, `<nc:dateRange/>`, `<nc:collaborators/>` that has no
+  value — i.e. for empty albums all four; for non-empty albums `nc:location`
+  and `nc:collaborators` always (we have no geocoding and albums are private
+  — YAGNI, no data sources today).
+
+```xml
+<d:propstat>
+  <d:prop><nc:last-photo/><nc:location/><nc:dateRange/><nc:collaborators/></d:prop>
+  <d:status>HTTP/1.1 404 Not Found</d:status>
+</d:propstat>
+```
+
+Do **not** implement property-list filtering (always return the full set —
+clients ignore extras; YAGNI). Keep the `member_entry` 501 logger exactly as
+is (F-2d). Update the stale module doc note claiming the album flow "died at
+MKCOL 404" (MKCOL returns 201 in production since 0.1.0-14).
+
+### A5 — verification
+
+`cargo test --workspace` fully green (baseline 145 + A1's new tests).
+`cargo check` clean. Commit each task separately (A2, A3, A4 — A1's tests
+land with the first green commit or as their own red-then-green pair; either
+is fine, just keep commits logical).
+
+### A6 — docs (after A5)
+
+- `docs/reference/CLIENT_REFERENCE.md`: RC-3 addendum — the rendering root
+  cause (prolog backslash; missing client properties; encoded-name storage),
+  the fix commit hash(es), and "Last verified" bump. Keep stable item IDs.
+- `docs/STATUS.md` + `docs/history/PROJECT_STATUS.md`: update the F-2 line —
+  deployed 0.1.0-14 but rendering broken; fixed at `<hash>`; cite hashes per
+  the commit-hash convention.
+- B4 (subagent B's docs task) runs **after** A6 and rebases on it — both
+  touch CLIENT_REFERENCE.md/STATUS.md.
+
+## Subagent B — SEARCH page size + HEIC previews
+
+**Owns:** `src/webdav/reports.rs`, `src/web/files/thumbs.rs`,
+`crates/jcloud-media/` (Cargo.toml + src), root `Cargo.toml`, new
+`tests/media_backfill.rs`, and docs task B4. Do not touch `albums.rs` or
+`tests/webdav.rs`.
+
+### B1 — RED: new integration test file `tests/media_backfill.rs`
+
+Copy the raw-TCP client + app-build harness pattern from `tests/webdav.rs`
+(the `http` helper at its head and one existing test's server build) into
+the new file — the harness is intentionally self-contained per file. Seed
+~250 tiny distinct `.jpg` files (1×1 px is fine; write real JPEG bytes so
+media classification matches — reuse whatever fixture the existing tests use
+for jpg files) under the test user's `Photos/` scope, reindex if the harness
+requires it (check how `tests/webdav.rs` seeds files), then assert against
+`SEARCH /remote.php/dav/files/<user>` with the client's exact header set:
+
+| request | expected (after fix) | current behavior |
+|---|---|---|
+| `X-NC-Paginate: true`, `X-NC-Paginate-Count: 200`, `X-NC-Paginate-Offset: 0`, body `nresults=1000` | 250 multistatus responses, **no** `X-NC-Paginate-Token` (250 ≤ 1000) | 200 + token 200 |
+| same headers, body `nresults=300` | 250 responses, no token | 200 + token 200 |
+| same headers, **no** `nresults` in body | 200 responses + `X-NC-Paginate-Token` = 200 (regression guard) | same ✓ |
+
+Also keep one RC-1 date-cursor assertion in the new file (a `d:lte` filter
+returns only ≤ the cursor) so the cursor path stays covered next to the
+pagination path. Run — expect the first two rows to fail.
+
+### B2 — GREEN: effective page size = max(paginate_count, nresults)
+
+`src/webdav/reports.rs` has **two** coupled sites — fix both:
+
+1. `:450-458` (limit selection): when `paginate && paginate_count > 0`,
+   `count = paginate_count.max(parsed.limit.unwrap_or(paginate_count))`,
+   fetch `count + 1` at `paginate_offset` (the +1 next-page probe stays).
+2. `:517-525` (truncate + token): truncate to the **same effective count**
+   and set `next_offset = paginate_offset + effective_count`.
+
+`parsed.limit` is the parsed `d:nresults` (Option). When no paginate headers
+are present, behavior is unchanged (`parsed.limit`/`DEFAULT_LIMIT` = 500,
+`reports.rs:17`). The paginate-token protocol is unchanged for clients that
+do send tokens — only the page size grows. Note in the commit message: the
+iOS client never sends the token back (offset always 0) and advances via the
+body date cursor, so larger pages are strictly fewer round trips for it
+(9,318-file library: ~47 → ~10).
+
+### B3 — HEIC previews via `rage` in `jcloud-media`
+
+Format knowledge belongs in `crates/jcloud-media` (AGENTS.md workspace
+rule). Steps:
+
+1. `cargo add rage` at the workspace level (root `Cargo.toml`
+   `[workspace.dependencies]`) and add `rage = { workspace = true }` to
+   `crates/jcloud-media/Cargo.toml`. `image` is already a shared workspace
+   dependency consumed by jcloud-media.
+2. New public item in `crates/jcloud-media/src/lib.rs` (extends the crate's
+   public surface from five items to six — update the module doc's list):
+
+```rust
+/// Decode image bytes to a DynamicImage, covering the `image` crate's
+/// formats plus HEIF/HEIC (via `rage`). None when undecodable.
+pub fn decode_image(data: &[u8]) -> Option<image::DynamicImage> {
+    // 1. try image::ImageReader::with_guessed_format / load_from_memory
+    // 2. on miss (or mime sniff says heic/heif), try
+    //    rage::HeicDecoder::new(Cursor::new(data)).decode()  — check the
+    //    current rage API (0.11.x): decode() -> Result<Image>; convert with
+    //    DynamicImage::ImageRgba8(ImageBuffer::from_raw(w, h, rgba))
+    //    using Image::to_rgba8()/width()/height() (verify exact names).
+}
+```
+
+3. `src/web/files/thumbs.rs`: replace the `image`-crate decode at the three
+   error sites (:198, :324, :329) with `jcloud_media::decode_image(...)`;
+   on `None`, return **404** (`AppError::NotFound`) instead of 400
+   `BadRequest` — "no preview available" is the correct DAV semantic, and
+   the client renders a placeholder tile for 404 while 400 surfaces as a
+   failed request. Check whether any existing thumbs test asserts 400 and
+   update it to 404 in the same commit.
+4. **Fixture**: grab a real HEIC from production (read-only):
+
+```bash
+# locate it first:
+ssh cloud1.lan 'sudo python3 -c "import sqlite3; c=sqlite3.connect(\"file:/var/lib/my-jcloud/db/jcloud.db?mode=ro\", uri=True); print([r[0] for r in c.execute(\"SELECT rel_path FROM files_metadata WHERE file_id=209692\")])"'
+ssh cloud1.lan 'sudo cat "/var/lib/my-jcloud/users/jgtaylor/files/<rel_path>"' \
+  > tests/fixtures/heic_sample.heic    # ~42 KB; create tests/fixtures/
+```
+
+5. Tests in `tests/media_backfill.rs` (or a second new file if cleaner):
+   PUT/index the fixture, request its preview → **200** `image/jpeg`
+   (currently 400); request a preview of a garbage-bytes file → **404**.
+6. **Decision gate**: if `rage` fails to build or cannot decode the fixture,
+   fall back to `libheif-rs` (+ `libheif-dev` in the Containerfile build
+   stage, `libheif1` in `debian/control` Depends — note the single-binary
+   trade-off in the commit message). Do not spend more than one attempt on
+   `rage` before switching.
+
+### B4 — docs (after A6 lands; `git pull --rebase` first)
+
+- `docs/reference/CLIENT_REFERENCE.md`: new finding entry — HEIC previews
+  (106 files, 183× 400 in the 17:15–17:28 window) → fixed at `<hash>`;
+  pagination override note (nresults vs X-NC-Paginate-Count) → fixed at
+  `<hash>`; bump "Last verified".
+- `docs/STATUS.md` + `docs/history/PROJECT_STATUS.md`: same claims with
+  hashes; if A6 already landed, reference its hashes where relevant.
+
+## Verification & handoff (parent, after both subagents)
+
+1. `cargo test --workspace` green; final test count > 145 (report it).
+2. Package **0.1.0-15** (debian-packaging skill), deploy to cloud1
+   (**ask before restarting the service**), apply the one-row prod data fix:
+   `UPDATE photos_albums SET name='Test 4ish' WHERE name='Test%204ish';`
+   (or have the user delete the `Test 4ish` album in the client instead).
+3. **Dogfood round 3 checklist** (user, on device):
+   - [ ] existing albums render as tiles (names visible; `Test 4ish` too);
+   - [ ] add photos to an album → capture the member-add wire format from
+     the server log (`member_entry` 501 logger) — F-2d closes;
+   - [ ] HEIC photos show thumbnails (no gray tiles);
+   - [ ] date jump works after a shorter scroll (~10 page loads, not ~47);
+   - [ ] album covers appear when the newest member is a non-HEIC photo
+     (HEIC cover = decoded via rage after B3).
+
+## Risks & open questions
+
+- **`nc:dateRange` format is a guess** (RFC 3339 `min/max`). Mitigation:
+  grep the NC server source first (A4); client treats unparseable as null →
+  worst case a missing date label, albums still render. Verify in round 3.
+- **`rage` maturity/API drift**: gated by the fixture test; documented
+  `libheif-rs` fallback. Multi-image HEIC (burst) decodes primary image only
+  — acceptable.
+- **Page-size max()**: token arithmetic must stay consistent (B2 fixes both
+  sites); clients that *do* use tokens are unaffected in protocol, only in
+  page size.
+- **400 → 404 preview change**: client shows placeholder instead of a failed
+  request — improvement, but it is a behavior change; called out in the
+  changelog for 0.1.0-15.
+- **Album-scope hrefs** (F-2 open checklist item #4, still open): whether
+  the client ever needs `/remote.php/dav/photos/<user>/albums/<name>/<file>`
+  hrefs for members. Round 3 will show; do not pre-build.
+- Parallel cargo target-lock contention: benign serialization.
