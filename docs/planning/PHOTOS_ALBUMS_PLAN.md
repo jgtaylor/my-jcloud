@@ -1287,6 +1287,17 @@ iOS client never sends the token back (offset always 0) and advances via the
 body date cursor, so larger pages are strictly fewer round trips for it
 (9,318-file library: ~47 → ~10).
 
+**Resolution (2026-12-26, subagent B blocker analysis, verified by parent):**
+(1) `MAX_LIMIT` (reports.rs:19, applied at the :88 clamp) must be raised
+500 → 2000 — otherwise the client's nresults=1000 clamps to 500 and the
+count+1 next-page probe is silently lost; this also lifts the cap for
+non-paginate nresults>500 requests (note in the commit). (2) The existing
+test `search_paginate_headers_page_through` (tests/webdav.rs:4290, body
+`nresults=10` + `X-NC-Paginate-Count: 2`) must drop its `<d:limit>` element
+— under max() semantics count becomes 10 and the token=2 assertion fails;
+the count=2 page-through intent is preserved (3 rows → page 1: 2 rows +
+token 2, page 2: 1 row).
+
 ### B3 — HEIC previews via `rage` in `jcloud-media`
 
 Format knowledge belongs in `crates/jcloud-media` (AGENTS.md workspace
@@ -1378,6 +1389,11 @@ ssh cloud1.lan 'sudo cat "/var/lib/my-jcloud/users/jgtaylor/files/<rel_path>"' \
 - **Page-size max()**: token arithmetic must stay consistent (B2 fixes both
   sites); clients that *do* use tokens are unaffected in protocol, only in
   page size.
+- **B3 dimensions guard** (subagent B design note, resolved): the header-only
+  400M-px probe + "image too large" 400 at thumbs.rs:326-335 stays for
+  image-crate formats; HEIC allocation is bounded via heic-rs
+  `DecodeOptions.max_pixels` — decode failure (incl. oversized) → None → 404
+  placeholder. Oversized HEIC becoming 404 instead of 400 is acceptable.
 - **400 → 404 preview change**: client shows placeholder instead of a failed
   request — improvement, but it is a behavior change; called out in the
   changelog for 0.1.0-15.
