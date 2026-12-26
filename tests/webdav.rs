@@ -3246,6 +3246,140 @@ async fn search_media_by_content_type_and_date_range() {
     server._handle.abort();
 }
 
+/// RC-1 regression: `d:getlastmodified` must carry the file's real date
+/// (filesystem mtime — the source of truth), not the index-write stamp,
+/// and result ordering must follow it. `nc:upload_time` is the property
+/// that carries the server-side write stamp ("when it appeared here").
+/// The two used to be emitted swapped, so a re-indexed library made every
+/// photo look like it was taken today and reshuffled the Photos timeline.
+#[actix_web::test]
+async fn search_getlastmodified_is_filesystem_mtime_not_index_time() {
+    let data_dir = temp_data_dir("search-mtime-vs-index");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let (username, password, user_id) = seed_user(&server, "walter").await;
+    let auth = basic(&username, &password);
+    let auth_slice: [(String, String); 1] = [(auth.0.clone(), auth.1.clone())];
+
+    // Two photos; `older.jpg` gets the LOWER file_id but the NEWER mtime,
+    // so index order and mtime order disagree — the exact disagreement
+    // that broke the iOS Photos timeline.
+    for name in ["older.jpg", "newer.jpg"] {
+        let (status, _) = http(
+            server.addr,
+            "PUT",
+            &format!("/remote.php/dav/files/walter/{name}"),
+            &auth_slice,
+            b"jpeg-bytes",
+        )
+        .await;
+        assert_eq!(status, 201, "PUT {name}");
+    }
+
+    // Back-date on disk: a file from a customer dated ten years ago must
+    // keep that date — the filesystem is the source of truth.
+    let files_root = data_dir.path().join("users").join("walter").join("files");
+    let backdate = |name: &str, epoch: i64| {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(files_root.join(name))
+            .expect("open for backdate")
+            .set_modified(
+                std::time::UNIX_EPOCH + std::time::Duration::from_secs(epoch as u64),
+            )
+            .expect("set_modified");
+    };
+    backdate("older.jpg", 1_577_836_800); // 2020-01-01T00:00:00Z
+    backdate("newer.jpg", 1_462_320_000); // 2016-05-04T00:00:00Z
+
+    // Re-index (as `POST /admin/reindex` or an rsync reconciliation would):
+    // filesystem mtimes land in `mtime`, write stamps move to now.
+    let pool = db::init_pool(&server.data_dir).await.expect("pool");
+    webdav::storage::sync_tree(&pool, &user_id, &files_root)
+        .await
+        .expect("reindex");
+
+    let body = format!(
+        "<?xml version=\"1.0\"?>\n<d:searchrequest xmlns:d=\"DAV:\" xmlns:nc=\"http://nextcloud.org/ns\">\n<d:basicsearch>\n<d:select>\n    <d:prop>\n<d:getlastmodified />\n<nc:upload_time />\n    </d:prop>\n</d:select>\n    <d:from>\n        <d:scope>\n            <d:href>/files/{username}</d:href>\n            <d:depth>infinity</d:depth>\n        </d:scope>\n    </d:from>\n    <d:orderby>\n        <d:order>\n            <d:prop><d:getlastmodified/></d:prop>\n            <d:descending/>\n        </d:order>\n    </d:orderby>\n    <d:where>\n        <d:and>\n        <d:or>\n            <d:like>\n                <d:prop><d:getcontenttype/></d:prop>\n                <d:literal>image/%</d:literal>\n            </d:like>\n        </d:or>\n        </d:and>\n    </d:where>\n    <d:limit>\n        <d:nresults>50</d:nresults>\n    </d:limit>\n</d:basicsearch>\n</d:searchrequest>"
+    )
+    .into_bytes();
+    let (status, resp) = http(server.addr, "SEARCH", "/remote.php/dav", &auth_slice, &body).await;
+    assert_eq!(status, 207, "SEARCH -> 207");
+    let xml = String::from_utf8_lossy(&resp).into_owned();
+
+    let block_of = |needle: &str| -> String {
+        xml.split("<d:response>")
+            .find(|b| b.contains(needle))
+            .unwrap_or_else(|| panic!("{needle} missing from {xml}"))
+            .to_string()
+    };
+    let older_block = block_of("older.jpg");
+    let newer_block = block_of("newer.jpg");
+
+    // getlastmodified = the file's real date, not the re-index date.
+    assert!(
+        older_block.contains("Wed, 01 Jan 2020 00:00:00 GMT"),
+        "older.jpg getlastmodified must be its filesystem mtime: {older_block}"
+    );
+    assert!(
+        newer_block.contains("Wed, 04 May 2016 00:00:00 GMT"),
+        "newer.jpg getlastmodified must be its filesystem mtime: {newer_block}"
+    );
+
+    // nc:upload_time = the server-side write stamp (now), not the file's
+    // own date.
+    let upload_epoch = |block: &str| -> i64 {
+        let open = "<nc:upload_time>";
+        let start = block.find(open).expect("upload_time tag") + open.len();
+        let end = start + block[start..].find('<').expect("upload_time close");
+        block[start..end].parse().expect("upload_time digits")
+    };
+    assert!(
+        upload_epoch(&older_block) > 1_700_000_000,
+        "older.jpg upload_time must be the index stamp: {older_block}"
+    );
+    assert!(
+        upload_epoch(&newer_block) > 1_700_000_000,
+        "newer.jpg upload_time must be the index stamp: {newer_block}"
+    );
+
+    // ORDER BY getlastmodified DESC: the 2020 file sorts ahead of the 2016
+    // one despite carrying the LOWER file_id. Pre-fix, ordering by the
+    // index stamp with the file_id tie-break put `newer.jpg` first.
+    let older_pos = xml.find("older.jpg").expect("older in response");
+    let newer_pos = xml.find("newer.jpg").expect("newer in response");
+    assert!(
+        older_pos < newer_pos,
+        "the 2020 photo must sort ahead of the 2016 photo: {xml}"
+    );
+
+    // Date bounds keep filtering on the filesystem date (unchanged
+    // contract — the 2016 file falls outside a 2017..2021 window).
+    let bounded_body = format!(
+        "<?xml version=\"1.0\"?>\n<d:searchrequest xmlns:d=\"DAV:\" xmlns:oc=\"http://owncloud.org/ns\">\n<d:basicsearch>\n<d:select>\n    <d:prop>\n<d:getlastmodified />\n    </d:prop>\n</d:select>\n    <d:from>\n        <d:scope>\n            <d:href>/files/{username}</d:href>\n            <d:depth>infinity</d:depth>\n        </d:scope>\n    </d:from>\n    <d:where>\n        <d:and>\n        <d:or>\n            <d:like>\n                <d:prop><d:getcontenttype/></d:prop>\n                <d:literal>image/%</d:literal>\n            </d:like>\n        </d:or>\n        <d:or>\n            <d:and>\n                <d:lt>\n                    <d:prop><d:getlastmodified/></d:prop>\n                    <d:literal>2021-01-01T00:00:00Z</d:literal>\n                </d:lt>\n                <d:gt>\n                    <d:prop><d:getlastmodified/></d:prop>\n                    <d:literal>2017-01-01T00:00:00Z</d:literal>\n                </d:gt>\n            </d:and>\n        </d:or>\n        </d:and>\n    </d:where>\n    <d:limit>\n        <d:nresults>50</d:nresults>\n    </d:limit>\n</d:basicsearch>\n</d:searchrequest>"
+    )
+    .into_bytes();
+    let (status, resp) = http(
+        server.addr,
+        "SEARCH",
+        "/remote.php/dav",
+        &auth_slice,
+        &bounded_body,
+    )
+    .await;
+    assert_eq!(status, 207, "bounded SEARCH -> 207");
+    let bounded = String::from_utf8_lossy(&resp).into_owned();
+    assert!(
+        bounded.contains("older.jpg"),
+        "2020 file inside bound: {bounded}"
+    );
+    assert!(
+        !bounded.contains("newer.jpg"),
+        "2016 file outside the bound: {bounded}"
+    );
+
+    server._handle.abort();
+}
+
 /// `GET /index.php/core/preview` (Nextcloud core preview) resolves a
 /// file id to a cached JPEG thumbnail for the iOS Photos grid.
 #[actix_web::test]

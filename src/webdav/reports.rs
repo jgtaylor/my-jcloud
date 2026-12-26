@@ -35,11 +35,15 @@ pub(crate) struct SearchHit {
     pub is_dir: bool,
     /// Whether the owner marked this favorite (`oc:favorite`).
     pub favorite: i64,
-    /// Last-modified stamp, `"%Y-%m-%dT%H:%M:%SZ"`.
-    pub updated_at: String,
     /// Filesystem modification time in epoch seconds — `mtime` when set,
-    /// otherwise the `updated_at` stamp. Emitted as `nc:upload_time`.
+    /// otherwise the `updated_at` stamp. The file's real date: emitted
+    /// as `d:getlastmodified` and used for result ordering.
     pub mtime_epoch: i64,
+    /// `files_metadata.updated_at` — the index-write stamp — in epoch
+    /// seconds: when this entry was last written/indexed on this server.
+    /// Emitted as `nc:upload_time` (Nextcloud semantics: the server-side
+    /// upload time, not the file's own date).
+    pub indexed_epoch: i64,
 }
 
 /// A structured file query against `files_metadata`.
@@ -83,7 +87,7 @@ pub(crate) async fn query_files(
 ) -> Result<Vec<SearchHit>, AppError> {
     let limit = q.limit.clamp(1, MAX_LIMIT);
     let mut qb = sqlx::QueryBuilder::new(
-        "SELECT file_id, rel_path, etag, mime_type, size_bytes,          is_dir, favorite, updated_at,          CAST(COALESCE(NULLIF(mtime, 0), CAST(strftime('%s', updated_at) AS INTEGER))               AS INTEGER) AS mtime_epoch          FROM files_metadata WHERE user_id = ",
+        "SELECT file_id, rel_path, etag, mime_type, size_bytes,          is_dir, favorite, CAST(strftime('%s', updated_at) AS INTEGER) AS indexed_epoch,          CAST(COALESCE(NULLIF(mtime, 0), CAST(strftime('%s', updated_at) AS INTEGER))               AS INTEGER) AS mtime_epoch          FROM files_metadata WHERE user_id = ",
     );
     qb.push_bind(user_id);
     if q.favorite_only {
@@ -157,10 +161,15 @@ pub(crate) async fn query_files(
             .push_bind(before);
         }
     }
-    // Newest-first with a stable tie-breaker so X-NC-Paginate offset
-    // paging cannot repeat or skip rows.
-    qb.push(" ORDER BY updated_at DESC, file_id DESC LIMIT ")
-        .push_bind(limit);
+    // Newest-first by filesystem mtime (the file's real date — the same
+    // expression the date bounds above filter on) with a stable
+    // tie-breaker so X-NC-Paginate offset paging cannot repeat or skip
+    // rows. Ordering by the index stamp instead would reshuffle the
+    // timeline on every re-index (RC-1).
+    qb.push(
+        " ORDER BY COALESCE(NULLIF(mtime, 0), CAST(strftime('%s', updated_at) AS INTEGER)) DESC, file_id DESC LIMIT ",
+    )
+    .push_bind(limit);
     qb.push(" OFFSET ").push_bind(q.offset.max(0));
     Ok(qb.build_query_as::<SearchHit>().fetch_all(pool).await?)
 }
@@ -543,11 +552,15 @@ fn render_multistatus(
             "<d:resourcetype/>"
         };
         let perms = if hit.is_dir { "RGDNVCK" } else { "RGDNVW" };
-        let last_modified = http_date_from_stamp(&hit.updated_at);
+        // The file's real date (filesystem mtime), not the index-write
+        // stamp: a library re-indexed today must not make every photo
+        // look like it was taken today (RC-1).
+        let last_modified = http_date_from_epoch(hit.mtime_epoch);
         // Media properties the iOS Photos section needs: the grid only
         // lists rows with `nc:has-preview` = 1 (images, videos and audio
         // with cover art — the thumbnail endpoint renders the first two),
-        // `nc:upload_time` feeds the upload-date metadata, and
+        // `nc:upload_time` carries the server-side index-write stamp
+        // (Nextcloud semantics: when it appeared on this server), and
         // `nc:metadata-files-live-photo` marks HEIC/JPG live photos.
         let media_props = if hit.is_dir {
             String::new()
@@ -564,7 +577,7 @@ fn render_multistatus(
                 "
              <nc:has-preview>{has_preview}</nc:has-preview>
                               <nc:upload_time>{}</nc:upload_time>",
-                hit.mtime_epoch
+                hit.indexed_epoch
             );
             if let Some(sidecar) = live_photos.get(&hit.file_id) {
                 props.push_str(&format!(
@@ -684,12 +697,12 @@ async fn live_photo_sidecars(
     out
 }
 
-/// `"%Y-%m-%dT%H:%M:%SZ"` stamp → RFC 7231 HTTP date; falls back to the
-/// raw stamp if it does not parse.
-fn http_date_from_stamp(stamp: &str) -> String {
-    chrono::NaiveDateTime::parse_from_str(stamp, "%Y-%m-%dT%H:%M:%SZ")
+/// Epoch seconds → RFC 7231 HTTP date; out-of-range epochs fall back to
+/// the Unix epoch (matches the `mtime = 0` "unknown" convention).
+fn http_date_from_epoch(epoch: i64) -> String {
+    chrono::DateTime::<chrono::Utc>::from_timestamp(epoch, 0)
         .map(|dt| dt.format("%a, %d %b %Y %H:%M:%S GMT").to_string())
-        .unwrap_or_else(|_| stamp.to_string())
+        .unwrap_or_else(|| "Thu, 01 Jan 1970 00:00:00 GMT".to_string())
 }
 
 fn xml_escape(s: &str) -> String {
