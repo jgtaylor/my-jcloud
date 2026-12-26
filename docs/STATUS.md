@@ -3,8 +3,9 @@
 > **Status:** STATUS — current snapshot only. Rewrite wholesale; the full
 > work log lives in `docs/history/PROJECT_STATUS.md` (append-only).
 > **Authoritative for:** where the project stands right now.
-> **Last verified:** 2026-12-25 · committed on `main` (`262aa1a`, this docs
-> sync) · clean tree · in sync with `origin/main`
+> **Last verified:** 2026-12-26 · docs-audit sync (passes `97de32a`,
+> `a626b3d`, `a0c04dd`) re-verified against `388b3e1` · clean tree ·
+> 3 commits ahead of `origin/main` (push pending)
 
 ## Commit-hash convention (new, 2026-12-23)
 
@@ -45,11 +46,11 @@ user sign-off; see "Bottom line".**
 | Roadmap phases 1–6 | ~100% | All implemented and running |
 | MVP protocol parity (M1–M11) | 100% | Source-verified; live client verification complete: V1 done (2026-12-23 sign-off); **V2 signed off (2026-12-24)** — iOS completed Login Flow v2 end to end on production `0.1.0-3` (`88ff6ea`, `ee92e4e`, `b94cdf4`, `e5d2828`, `d1dd158`) |
 | Web UI | ~97% | Tree view, detail pane, context menu, DnD upload, editor, trashbin, share panels; live-verified at 100k-file scale; in-UI move missing |
-| rsync-over-SSH | ~97% | Working + indexed on disconnect; D24 remainder pending |
+| rsync-over-SSH | ~100% | Working + indexed on disconnect; D24/D25 done (`c255f5a`, `d8fdd2c`) |
 | Deployment (Caddy/Authelia/Podman) | ~100% | Templates + Containerfile + compose + dev-pod stack (`ca46b12`) + Debian package (`c4f8271`, feature D26 — produced on every build); production runs **`0.1.0-9`** (installed 2026-12-25) behind an **Apache2 reverse proxy** (Caddy + Authelia configured in-repo, not yet deployed); no known gaps |
 | Protocol hardening (D1–D15) | ~60% | D1–D3, D5–D8, D11, D15 done; M8 done (`6b8b64c`, flipped 2026-12-25); 6 low-impact items remain |
-| Product features (D16–D26) | ~8% | Trashbin + upload staging landed; D26 Debian package deliverable done (`c4f8271`); rest optional |
-| Verification plan | 2/3 | V1 done — full desktop-client sync on production (2026-12-23, user sign-off); V2 done — mobile Login Flow v2 end to end on production (2026-12-24, user sign-off); V4 pending — re-verify after the Caddy + Authelia cutover |
+| Product features (D16–D26) | ~40% | D18 favorites (`028fdf2`), D24/D25 (`c255f5a`, `d8fdd2c`), D26 Debian package (`c4f8271`) done; D20 partial; rest optional |
+| Verification plan | V1+V2 done | V1 desktop sync (2026-12-23 sign-off); V2 mobile Login Flow v2 (2026-12-24 sign-off); V4 pending — re-verify after the Caddy + Authelia cutover; V5 pending — on-device iOS confirmation of the 0.1.0-10 parity surface |
 
 Detail and rationale: `docs/history/PROJECT_STATUS.md` §§3–4.
 
@@ -97,12 +98,15 @@ Detail and rationale: `docs/history/PROJECT_STATUS.md` §§3–4.
 
 ## Remaining work (non-blocking)
 
-- **Protocol hardening:** D9 (etag granularity), D4, D10, D12, D13, D14 —
-  all low impact; D11 done (`ee92e4e`); see `planning/FEATURE_TRIAGE.md`.
-- **Product features (pick by demand):** D16 versioning, D17 file drop, D18
-  favorites, D19 external-storage mounts, D20 activity feed, D21 locking,
-  D22 encryption at rest, D23 offboarding lifecycle, D24 remainder, D25
-  `last_used_at` hygiene.
+- **Protocol hardening:** D9 (etag granularity), D4, D10, D13, D14 —
+  all low impact; D11 done (`ee92e4e`); D12 partial (groups + quota
+  percentage keys emitted, `d1dd158`; language/timezone/
+  additional_mail missing); see `planning/FEATURE_TRIAGE.md`.
+- **Product features (pick by demand):** D16 versioning, D17 file drop,
+  D19 external-storage mounts, D20 activity feed (partial — writes exist,
+  no feed surface reads them), D21 locking, D22 encryption at rest, D23
+  offboarding lifecycle. D18/D24/D25 done (`028fdf2`, `c255f5a`,
+  `d8fdd2c`).
 - **UI gaps:** shared-links page, modified-date column, per-user
   re-index/purge/quota controls, app-password revoke UI, in-UI file move.
 - **Audit follow-ups (2026-12-23):** all closed — triage #8–#14,
@@ -117,19 +121,19 @@ Detail and rationale: `docs/history/PROJECT_STATUS.md` §§3–4.
 
 ## Verified state (latest)
 
-- **Tests:** 138/138 green on `main` (`4ab57bc`) — `cargo test
-  --workspace` re-run 2026-12-25 after the ssh_rsync agent-leak fix
+- **Tests:** 138/138 green on `main` — `cargo test
+  --workspace` re-run 2026-12-26 at the docs-audit baseline `388b3e1`
   (my-jcloud 113: lib unit 34, `auth_flow` 6, `discovery` 3,
-  `ssh_rsync` 4, `web_ui` 29, `webdav` 37 — the 4 iOS-parity tests
-  `5004220` added were missing from the previous 33-count; plus
+  `ssh_rsync` 4, `web_ui` 29, `webdav` 37; plus
   `crates/jcloud-media` 25, incl. the `parse_duration_secs`
   round-trip tests). Breakdown: `docs/history/PROJECT_STATUS.md` §3 +
   the 2026-12-25 work-log entry.
 - **Clippy:** `--workspace --all-targets` clean — 0 warnings (re-run
   2026-12-25 after the restructure). `cargo fmt --check` clean for the
   whole tree; `cargo doc -p jcloud-media` zero warnings.
-- **Working tree:** clean at `262aa1a` + docs sync; `origin/main` in sync
-  (pushed 2026-12-25).
+- **Working tree:** clean at `a0c04dd` (docs-audit sync passes 1–3 +
+  this snapshot); 3 commits ahead of `origin/main` (`388b3e1`) — push
+  pending.
 - **Production `0.1.0-9` (2026-12-25):** installed on `cloud1` behind the
   Apache2 proxy; migrations 0005–0007 applied (`success=1`); server-side
   curl verification of the iOS-parity surface — `files_sharing`
@@ -163,9 +167,10 @@ follow-ups are **all closed**: triage #8–#14 (`a2118e7`, `35ac3aa`),
 optimization E8–E16 (`008b3af`) and LSP-docs LDP1–LDP5 (`2981254`,
 `68c84dd`, `4b70e91`) — no new correctness-critical or security-critical
 defects were found beyond those. What remains is optional polish
-(D9–D15), optional product features (D16–D25, D26 done), UI gaps, and V4
-(re-verify desktop sync after the Caddy + Authelia cutover) — none of it
-blocks official-client sync.
+(D4, D9–D14), optional product features (D16–D23; D24–D26 done), UI gaps, and V4/V5
+(re-verify desktop sync after the Caddy + Authelia cutover; on-device iOS
+confirmation of the 0.1.0-10 parity surface) — none of it blocks
+official-client sync.
 
 Post-MVP, **`0.1.0-9` shipped 2026-12-25** (`103b42f`): the iOS-client
 parity batch — media-search `nc:` fields + live-photo sidecars,
