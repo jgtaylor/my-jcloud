@@ -137,6 +137,10 @@ async fn spawn_server_with(data_dir: PathBuf, version: Option<&str>) -> TestServ
                     .route(web::get().to(my_jcloud::api::apps::misc::activity_list)),
             )
             .service(
+                web::resource("/ocs/v2.php/apps/dav/api/v1/direct")
+                    .route(web::post().to(my_jcloud::api::apps::misc::direct)),
+            )
+            .service(
                 web::resource("/ocs/v2.php/apps/{tail:.*}")
                     .route(web::route().to(my_jcloud::api::apps::unknown_app)),
             )
@@ -4458,7 +4462,7 @@ async fn ocs_unknown_app_envelope_for_all_methods() {
         let (status, body) = http(
             server.addr,
             method,
-            "/ocs/v2.php/apps/dav/api/v1/direct",
+            "/ocs/v2.php/apps/unknownprobe/api/v1/thing",
             &[(auth.0.as_str(), auth.1.as_str())],
             b"{}",
         )
@@ -5249,6 +5253,98 @@ async fn photos_album_member_delete_removes_membership() {
         status,
         404,
         "second member DELETE: {}",
+        String::from_utf8_lossy(&body)
+    );
+
+    server._handle.abort();
+}
+
+/// Round 5 (nextcloud-ios-albums skill): NextcloudKit probes
+/// `POST /ocs/v2.php/apps/dav/api/v1/direct` with a form-encoded
+/// `fileId=<id>` before downloading media; the endpoint answers an OCS v2
+/// envelope whose `data.url` is the authenticated WebDAV files URL.
+#[actix_web::test]
+async fn direct_endpoint_returns_webdav_url() {
+    let data_dir = temp_data_dir("ocs-direct");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let (username, password, user_id) = seed_user(&server, "walter").await;
+    let auth = basic(&username, &password);
+
+    let (status, _) = http(
+        server.addr,
+        "PUT",
+        "/remote.php/dav/files/walter/pic.jpg",
+        &[(auth.0.clone(), auth.1.clone())],
+        b"jpeg",
+    )
+    .await;
+    assert_eq!(status, 201, "PUT pic.jpg");
+
+    let pool = db::init_pool(&server.data_dir).await.expect("pool");
+    let file_id: i64 =
+        sqlx::query_scalar("SELECT file_id FROM files_metadata WHERE user_id = ? AND rel_path = ?")
+            .bind(&user_id)
+            .bind("pic.jpg")
+            .fetch_one(&pool)
+            .await
+            .expect("file_id");
+
+    let post_direct = |body: &str| {
+        let addr = server.addr;
+        let body = body.to_string();
+        let auth = basic(&username, &password);
+        let headers = vec![
+            ("OCS-APIRequest".to_string(), "true".to_string()),
+            // NCK's getStandardHeaders sends this; it drives the OCS
+            // renderer's JSON negotiation.
+            ("Accept".to_string(), "application/json".to_string()),
+            (
+                "Content-Type".to_string(),
+                "application/x-www-form-urlencoded".to_string(),
+            ),
+            (auth.0, auth.1),
+        ];
+        async move {
+            http_with_headers(
+                addr,
+                "POST",
+                "/ocs/v2.php/apps/dav/api/v1/direct",
+                &headers,
+                body.as_bytes(),
+            )
+            .await
+        }
+    };
+
+    // The client's exact request shape -> 200 with the WebDAV URL.
+    let (status, _, body) = post_direct(&format!("fileId={file_id}&format=json")).await;
+    assert_eq!(
+        status,
+        200,
+        "direct probe: {}",
+        String::from_utf8_lossy(&body)
+    );
+    let json: serde_json::Value =
+        serde_json::from_slice(&body).unwrap_or_else(|e| panic!("json body: {e}: {body:?}"));
+    assert_eq!(json["ocs"]["meta"]["statuscode"], 200);
+    assert_eq!(
+        json["ocs"]["data"]["url"], "http://jcloud.test/remote.php/dav/files/walter/pic.jpg",
+        "data.url is the WebDAV files URL"
+    );
+
+    // An unknown fileId -> OCS 404; a missing fileId -> OCS 400.
+    let (status, _, body) = post_direct("fileId=999999&format=json").await;
+    assert_eq!(
+        status,
+        404,
+        "unknown fileId: {}",
+        String::from_utf8_lossy(&body)
+    );
+    let (status, _, body) = post_direct("format=json").await;
+    assert_eq!(
+        status,
+        400,
+        "missing fileId: {}",
         String::from_utf8_lossy(&body)
     );
 

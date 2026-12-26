@@ -288,6 +288,13 @@ async fn run() -> anyhow::Result<()> {
                     .route(web::get().to(api::apps::sharing::sharees)),
             )
             .service(
+                // NextcloudKit's pre-download media probe (dogfood
+                // 2026-12-26). Registered before the unknown-app
+                // catch-all, which used to answer it 404.
+                web::resource("/ocs/v2.php/apps/dav/api/v1/direct")
+                    .route(web::post().to(api::apps::misc::direct)),
+            )
+            .service(
                 web::resource("/ocs/v2.php/apps/{tail:.*}")
                     .route(web::route().to(api::apps::unknown_app)),
             )
