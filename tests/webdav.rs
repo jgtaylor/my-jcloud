@@ -196,6 +196,28 @@ async fn spawn_server_with(data_dir: PathBuf, version: Option<&str>) -> TestServ
                 web::resource("/remote.php/dav/trashbin/{username}/{entry:.*}")
                     .route(web::route().to(webdav::trashbin::trashbin_entry)),
             )
+            // Photos albums (F-2): mirror of the src/main.rs registration —
+            // the test harness builds its own App.
+            .service(
+                web::resource("/remote.php/dav/photos/{username}/albums")
+                    .route(web::route().to(webdav::albums::albums_collection)),
+            )
+            .service(
+                web::resource("/remote.php/dav/photos/{username}/albums/")
+                    .route(web::route().to(webdav::albums::albums_collection)),
+            )
+            .service(
+                web::resource("/remote.php/dav/photos/{username}/albums/{album}")
+                    .route(web::route().to(webdav::albums::album_entry)),
+            )
+            .service(
+                web::resource("/remote.php/dav/photos/{username}/albums/{album}/")
+                    .route(web::route().to(webdav::albums::album_entry)),
+            )
+            .service(
+                web::resource("/remote.php/dav/photos/{username}/albums/{album}/{tail:.*}")
+                    .route(web::route().to(webdav::albums::member_entry)),
+            )
             .service(
                 web::resource("/remote.php/dav/photos/{username}")
                     .route(web::route().to(webdav::handlers::photos_collection)),
@@ -3650,7 +3672,9 @@ async fn trashbin_trash_collection_lists_entries() {
     server._handle.abort();
 }
 
-/// Photos album collections answer an empty 207 instead of a 404.
+/// The DB-backed albums collection (F-2) answers PROPFIND with a 207
+/// multistatus listing the collection itself; a user with no albums gets
+/// exactly that empty listing instead of a 404.
 #[actix_web::test]
 async fn photos_albums_collection_is_empty_207() {
     let data_dir = temp_data_dir("photos-albums");

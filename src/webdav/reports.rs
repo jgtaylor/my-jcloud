@@ -699,7 +699,7 @@ async fn live_photo_sidecars(
 
 /// Epoch seconds → RFC 7231 HTTP date; out-of-range epochs fall back to
 /// the Unix epoch (matches the `mtime = 0` "unknown" convention).
-fn http_date_from_epoch(epoch: i64) -> String {
+pub(crate) fn http_date_from_epoch(epoch: i64) -> String {
     chrono::DateTime::<chrono::Utc>::from_timestamp(epoch, 0)
         .map(|dt| dt.format("%a, %d %b %Y %H:%M:%S GMT").to_string())
         .unwrap_or_else(|| "Thu, 01 Jan 1970 00:00:00 GMT".to_string())

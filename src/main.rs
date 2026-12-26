@@ -171,10 +171,32 @@ async fn run() -> anyhow::Result<()> {
                 web::resource("/remote.php/dav/trashbin/{username}/{entry:.*}")
                     .route(web::route().to(webdav::trashbin::trashbin_entry)),
             )
-            // Photos DAV tree: albums live under `photos/<user>/albums/`.
-            // No album storage yet, so collections answer an empty
-            // multistatus — the iOS app degrades to "no albums" instead
-            // of a 404. Real album handling is planned (see FEATURE_TRIAGE).
+            // Photos albums (F-2): DB-backed collections under the photos
+            // tree. Registered ahead of the generic {collection} routes so
+            // `albums` paths resolve here instead of the stub/404.
+            .service(
+                web::resource("/remote.php/dav/photos/{username}/albums")
+                    .route(web::route().to(webdav::albums::albums_collection)),
+            )
+            .service(
+                web::resource("/remote.php/dav/photos/{username}/albums/")
+                    .route(web::route().to(webdav::albums::albums_collection)),
+            )
+            .service(
+                web::resource("/remote.php/dav/photos/{username}/albums/{album}")
+                    .route(web::route().to(webdav::albums::album_entry)),
+            )
+            .service(
+                web::resource("/remote.php/dav/photos/{username}/albums/{album}/")
+                    .route(web::route().to(webdav::albums::album_entry)),
+            )
+            .service(
+                web::resource("/remote.php/dav/photos/{username}/albums/{album}/{tail:.*}")
+                    .route(web::route().to(webdav::albums::member_entry)),
+            )
+            // Photos DAV tree root: non-album collections (sharedalbums,
+            // places) answer an empty multistatus — the iOS app degrades
+            // gracefully instead of a 404.
             .service(
                 web::resource("/remote.php/dav/photos/{username}")
                     .route(web::route().to(webdav::handlers::photos_collection)),

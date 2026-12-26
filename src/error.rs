@@ -62,6 +62,10 @@ pub enum AppError {
     #[error("insufficient storage: {0}")]
     InsufficientStorage(String),
 
+    /// The operation is recognised but not implemented yet (HTTP 501).
+    #[error("not implemented: {0}")]
+    NotImplemented(String),
+
     /// Catch-all internal failure (HTTP 500).
     #[error("internal error: {0}")]
     Internal(String),
@@ -83,6 +87,7 @@ impl ResponseError for AppError {
             AppError::BadRequest(_) => StatusCode::BAD_REQUEST,
             AppError::PreconditionFailed(_) => StatusCode::PRECONDITION_FAILED,
             AppError::InsufficientStorage(_) => StatusCode::INSUFFICIENT_STORAGE,
+            AppError::NotImplemented(_) => StatusCode::NOT_IMPLEMENTED,
         }
     }
 
@@ -111,6 +116,7 @@ impl ResponseError for AppError {
                 AppError::BadRequest(_) => "bad request",
                 AppError::PreconditionFailed(_) => "precondition failed",
                 AppError::InsufficientStorage(_) => "insufficient storage",
+                AppError::NotImplemented(_) => "not implemented",
                 AppError::Internal(_) => "internal server error",
             },
             "message": self.to_string(),
