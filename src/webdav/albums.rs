@@ -299,6 +299,61 @@ fn album_name_from_path(path: &str) -> Result<String, AppError> {
     Ok(name.to_string())
 }
 
+/// Build the paired 200/404 `<d:propstat>` block for one album — the
+/// client-requested property set (F-2b). Valued properties (displayname,
+/// resourcetype, nbItems, plus last-photo and dateRange when the album
+/// has members) go in the 200 propstat; the value-less remainder (plus
+/// location and collaborators, which have no data source yet — no
+/// geocoding, albums are private, YAGNI) goes in a grouped 404 propstat
+/// that clients parse as null.
+///
+/// `nc:last-photo` is the newest member's FILE_ID (max by (mtime,
+/// file_id)) — a file-id string, NOT a date; the client fetches the
+/// cover via its file-id metadata cache. `nc:dateRange` matches the
+/// real Nextcloud serialisation: photos/lib/Sabre/PropFindPlugin.php
+/// `json_encode`s `AlbumRootBase::getDateRange()`, which returns
+/// `['start' => earliest, 'end' => latest]` over member mtimes, i.e.
+/// `{"start":<epoch>,"end":<epoch>}` — NOT RFC 3339.
+fn album_propstat(name: &str, members: &[MemberRow]) -> String {
+    let count = members.len() as i64;
+    let mut props = format!(
+        "<d:displayname>{name}</d:displayname>\
+         <d:resourcetype><d:collection/></d:resourcetype>\
+         <nc:nbItems>{count}</nc:nbItems>",
+        name = xml_escape(name),
+    );
+    // Value-less properties in client-request order (nc:last-photo,
+    // nc:nbItems, nc:location, nc:dateRange, nc:collaborators) minus
+    // the valued ones.
+    let mut missing: Vec<&str> = Vec::new();
+    if members.is_empty() {
+        missing.push("nc:last-photo");
+        missing.push("nc:location");
+        missing.push("nc:dateRange");
+        missing.push("nc:collaborators");
+    } else {
+        let last = members
+            .iter()
+            .max_by_key(|m| (m.mtime, m.file_id))
+            .expect("members non-empty");
+        let start = members.iter().map(|m| m.mtime).min().expect("non-empty");
+        let end = members.iter().map(|m| m.mtime).max().expect("non-empty");
+        props.push_str(&format!(
+            "<nc:last-photo>{file_id}</nc:last-photo>\
+             <nc:dateRange>{{\"start\":{start},\"end\":{end}}}</nc:dateRange>",
+            file_id = last.file_id,
+        ));
+        missing.push("nc:location");
+        missing.push("nc:collaborators");
+    }
+    let missing_props: String = missing.iter().map(|p| format!("<{p}/>")).collect();
+    format!(
+        "<d:propstat><d:prop>{props}</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat>\
+         <d:propstat><d:prop>{missing}</d:prop><d:status>HTTP/1.1 404 Not Found</d:status></d:propstat>",
+        missing = missing_props,
+    )
+}
+
 /// `PROPFIND` `/photos/<user>/albums[/]` — the albums collection.
 pub async fn albums_collection(
     req: HttpRequest,
@@ -323,17 +378,12 @@ pub async fn albums_collection(
             href = xml_escape(&base),
         ));
         for album in &albums {
-            let n = album_item_count(pool.get_ref(), album.id).await?;
+            let members = list_members(pool.get_ref(), &user.id, album.id).await?;
             let href = format!("{}/{}", base, percent_encode_segment(&album.name));
             xml.push_str(&format!(
-                "<d:response><d:href>{href}/</d:href><d:propstat><d:prop>\
-                 <d:displayname>{name}</d:displayname>\
-                 <d:resourcetype><d:collection/></d:resourcetype>\
-                 <nc:nbItems>{n}</nc:nbItems>\
-                 </d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>\n",
+                "<d:response><d:href>{href}/</d:href>{props}</d:response>\n",
                 href = xml_escape(&href),
-                name = xml_escape(&album.name),
-                n = n,
+                props = album_propstat(&album.name, &members),
             ));
         }
         xml.push_str("</d:multistatus>");
@@ -363,7 +413,9 @@ pub async fn album_entry(
                 let album = find_album(pool.get_ref(), &user.id, &name)
                     .await?
                     .ok_or_else(|| AppError::NotFound(format!("no such album '{name}'")))?;
-                let count = album_item_count(pool.get_ref(), album.id).await?;
+                // One membership fetch feeds both the album propstat
+                // (count, last-photo, dateRange) and the member listing.
+                let members = list_members(pool.get_ref(), &user.id, album.id).await?;
                 let base = req.path().trim_end_matches('/').to_string();
                 let depth = req
                     .headers()
@@ -372,17 +424,12 @@ pub async fn album_entry(
                     .unwrap_or("1");
                 let mut xml = String::from(XML_PROLOG);
                 xml.push_str(&format!(
-                    "<d:response><d:href>{href}/</d:href><d:propstat><d:prop>\
-                     <d:displayname>{name}</d:displayname>\
-                     <d:resourcetype><d:collection/></d:resourcetype>\
-                     <nc:nbItems>{n}</nc:nbItems>\
-                     </d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>\n",
+                    "<d:response><d:href>{href}/</d:href>{props}</d:response>\n",
                     href = xml_escape(&base),
-                    name = xml_escape(&name),
-                    n = count,
+                    props = album_propstat(&name, &members),
                 ));
                 if depth != "0" {
-                    for member in list_members(pool.get_ref(), &user.id, album.id).await? {
+                    for member in &members {
                         let href = format!(
                             "/remote.php/dav/files/{}/{}",
                             user.username,
@@ -451,8 +498,10 @@ pub async fn album_entry(
 
 /// Member-level ops under `/photos/<user>/albums/<name>/<tail>`.
 /// The client's add/remove-member wire format is NOT yet observed
-/// (Client-log.txt has none — the flow died at MKCOL 404). Answer 501 and
-/// log, so the next dogfood session captures the real ops in the journal.
+/// (Client-log.txt has none — MKCOL itself returns 201 since 0.1.0-14,
+/// so the album step succeeds; the member ops simply never appeared in
+/// the log). Answer 501 and log, so the next dogfood session captures
+/// the real ops in the journal.
 pub async fn member_entry(
     req: HttpRequest,
     pool: web::Data<SqlitePool>,
