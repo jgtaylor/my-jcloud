@@ -4167,9 +4167,10 @@ async fn server_side_thumbnails_and_page_metadata() {
     assert!(jpeg.starts_with(&[0xFF, 0xD8]), "JPEG magic bytes");
 
     // Second request: cache hit — byte-identical JPEG body, and exactly one
-    // cache file under the requesting user's partition. The cache is keyed
-    // per user (two accounts with identical rsync'd paths must not serve each
-    // other's thumbnails), so the entry lives under thumbs/<user-hash>/.
+    // cache file in the requesting user's own `thumbs/` tree. The cache is
+    // per user (two accounts with identical rsync'd paths must not serve
+    // each other's thumbnails), so the entry lives under
+    // users/<username>/thumbs/ — next to their files/, uploads/, trashbin/.
     let raw2 = http_raw_bytes(
         server.addr,
         "GET",
@@ -4184,18 +4185,21 @@ async fn server_side_thumbnails_and_page_metadata() {
         .map(|i| i + 4)
         .unwrap_or(raw2.len());
     assert_eq!(&raw2[sep2..], jpeg, "cached thumb is byte-identical");
-    let thumbs_dir = data_dir.path().join("thumbs");
-    let partitions: Vec<_> = std::fs::read_dir(&thumbs_dir)
-        .expect("thumbs cache dir")
+    let user_thumbs = data_dir
+        .path()
+        .join("users")
+        .join("thumbber")
+        .join("thumbs");
+    let cached: Vec<_> = std::fs::read_dir(&user_thumbs)
+        .expect("per-user thumbs cache dir")
         .filter_map(|e| e.ok())
-        .filter(|e| e.path().is_dir())
-        .collect();
-    assert_eq!(partitions.len(), 1, "one user partition");
-    let cached: Vec<_> = std::fs::read_dir(partitions[0].path())
-        .expect("user thumb partition")
-        .filter_map(|e| e.ok())
+        .filter(|e| e.path().is_file())
         .collect();
     assert_eq!(cached.len(), 1, "one cache entry for one file");
+    assert!(
+        !data_dir.path().join("thumbs").exists(),
+        "no shared top-level thumbs directory is created anymore"
+    );
 
     // Unknown file and wrong width handling.
     let (status, _) = http(
@@ -4239,8 +4243,14 @@ async fn server_side_thumbnails_and_page_metadata() {
         "audio thumbnail wired"
     );
 
-    // The gather result is cached in a JSON sidecar under thumbs/gather/.
-    let gather_dir = data_dir.path().join("thumbs").join("gather");
+    // The gather result is cached in a JSON sidecar under the user's own
+    // thumbs/gather/ directory.
+    let gather_dir = data_dir
+        .path()
+        .join("users")
+        .join("thumbber")
+        .join("thumbs")
+        .join("gather");
     let gather_entries: Vec<_> = std::fs::read_dir(&gather_dir)
         .expect("gather cache dir")
         .filter_map(|e| e.ok())
@@ -4268,6 +4278,174 @@ async fn server_side_thumbnails_and_page_metadata() {
     );
 
     server._handle.abort();
+}
+/// The legacy shared layout (`<data>/thumbs/<fnv(user-id)>/`) migrates
+/// lazily: the first thumbnail request renames the old partition into the
+/// user's own `thumbs/` tree — one O(1) rename, no re-decode of the library.
+#[actix_web::test]
+async fn thumb_cache_migrates_legacy_partition() {
+    let data_dir = temp_data_dir("thumb-migrate");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let h = headers("migrater", "migrater@example.com");
+
+    // A tiny PNG fixture for the user.
+    let mut img = image::ImageBuffer::new(2, 1);
+    img.put_pixel(0, 0, image::Rgb([0x00, 0xFF, 0x00]));
+    let mut png: Vec<u8> = Vec::new();
+    image::DynamicImage::ImageRgb8(img)
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .expect("encode fixture png");
+    let (ctype, body) = multipart("", &[("file", Some("pic.png"), png)]);
+    let mut up: Vec<(String, String)> = headers("migrater", "migrater@example.com");
+    up[2].1 = ctype;
+    let (status, _) = http(server.addr, "POST", "/files/upload", &up, &body).await;
+    assert_eq!(status, 200, "fixture uploaded");
+
+    // Pre-create the legacy shared partition for this user, aged out.
+    let pool = db::init_pool(&server.data_dir).await.expect("pool");
+    let user_id: String = sqlx::query_scalar("SELECT id FROM users WHERE username = ?")
+        .bind("migrater")
+        .fetch_one(&pool)
+        .await
+        .expect("user row");
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in user_id.as_bytes() {
+        hash ^= *b as u64;
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    let legacy = data_dir.path().join("thumbs").join(format!("{hash:016x}"));
+    std::fs::create_dir_all(&legacy).expect("legacy partition");
+    let stale = legacy.join("stale.jpg");
+    std::fs::write(&stale, b"legacy cache entry").expect("legacy entry");
+    std::fs::File::open(&stale)
+        .expect("open stale")
+        .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(40 * 86400))
+        .expect("age stale entry");
+
+    // First thumbnail request migrates the partition into the user's tree.
+    // (http_raw_bytes: the lossy `http` helper would corrupt the JPEG body.)
+    let raw = http_raw_bytes(
+        server.addr,
+        "GET",
+        "/files/thumb?file=pic.png&w=32",
+        &h,
+        b"",
+    )
+    .await;
+    let sep = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .map(|i| i + 4)
+        .unwrap_or(raw.len());
+    let status: u16 = raw
+        .split(|b| *b == b'\r' || *b == b'\n')
+        .next()
+        .and_then(|line| std::str::from_utf8(line).ok())
+        .and_then(|line| line.split_whitespace().nth(1))
+        .and_then(|code| code.parse().ok())
+        .unwrap_or(0);
+    assert_eq!(status, 200, "thumb after migration");
+    assert!(raw[sep..].starts_with(&[0xFF, 0xD8]), "JPEG magic bytes");
+
+    let user_thumbs = data_dir
+        .path()
+        .join("users")
+        .join("migrater")
+        .join("thumbs");
+    assert!(
+        !legacy.exists(),
+        "legacy partition renamed away, not copied"
+    );
+    assert!(
+        user_thumbs.join("stale.jpg").exists(),
+        "migrated entry preserved in the user's tree"
+    );
+    let cached: Vec<_> = std::fs::read_dir(&user_thumbs)
+        .expect("user thumbs dir")
+        .filter_map(|e| e.ok())
+        .filter(|e| e.path().is_file())
+        .collect();
+    assert!(cached.len() >= 2, "migrated entry + fresh cache entry");
+
+    server._handle.abort();
+}
+/// The 30-day sweep walks the per-user thumbnail trees (including their
+/// gather sidecars) and still drains the legacy shared tree: aged-out
+/// entries go, fresh ones stay, and emptied legacy partitions are removed.
+#[actix_web::test]
+async fn sweep_thumb_cache_walks_per_user_trees() {
+    let data_dir = temp_data_dir("thumb-sweep");
+    let root = data_dir.path();
+
+    fn write(dir: &std::path::Path, name: &str, aged: bool) {
+        std::fs::create_dir_all(dir).expect("mkdir");
+        let path = dir.join(name);
+        std::fs::write(&path, name.as_bytes()).expect("write");
+        if aged {
+            std::fs::File::open(&path)
+                .expect("open")
+                .set_modified(
+                    std::time::SystemTime::now() - std::time::Duration::from_secs(40 * 86400),
+                )
+                .expect("age");
+        }
+    }
+
+    // Per-user caches: fresh entries survive, aged entries are dropped.
+    let alpha = root.join("users").join("alpha").join("thumbs");
+    write(&alpha, "fresh.jpg", false);
+    write(&alpha, "stale.jpg", true);
+    write(&alpha.join("gather"), "fresh.json", false);
+    write(&alpha.join("gather"), "stale.json", true);
+    let beta = root.join("users").join("beta").join("thumbs");
+    write(&beta, "stale.jpg", true);
+
+    // Legacy shared tree: stale flat entries go, partitions drain.
+    let legacy = root.join("thumbs");
+    write(&legacy, "flat-old.jpg", true);
+    write(&legacy, "flat-new.jpg", false);
+    write(&legacy.join("part-empty"), "stale.jpg", true); // removed when empty
+    write(&legacy.join("part-live"), "fresh.jpg", false); // survives
+
+    my_jcloud::web::files::sweep_thumb_cache(root);
+
+    assert!(
+        alpha.join("fresh.jpg").exists(),
+        "fresh per-user entry kept"
+    );
+    assert!(
+        !alpha.join("stale.jpg").exists(),
+        "stale per-user entry dropped"
+    );
+    assert!(
+        alpha.join("gather").join("fresh.json").exists(),
+        "fresh gather sidecar kept"
+    );
+    assert!(
+        !alpha.join("gather").join("stale.json").exists(),
+        "stale gather sidecar dropped"
+    );
+    assert!(
+        !beta.join("stale.jpg").exists(),
+        "beta's stale entry dropped"
+    );
+    assert!(beta.exists(), "the user's tree itself stays");
+    assert!(
+        !legacy.join("flat-old.jpg").exists(),
+        "legacy flat stale entry dropped"
+    );
+    assert!(
+        legacy.join("flat-new.jpg").exists(),
+        "legacy flat fresh entry kept"
+    );
+    assert!(
+        !legacy.join("part-empty").exists(),
+        "emptied legacy partition removed"
+    );
+    assert!(
+        legacy.join("part-live").join("fresh.jpg").exists(),
+        "legacy partition with fresh entries survives"
+    );
 }
 #[actix_web::test]
 async fn trashbin_restore_and_purge() {

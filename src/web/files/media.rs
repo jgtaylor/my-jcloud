@@ -52,11 +52,12 @@ struct DetailsTemplate {
     meta_entries: Vec<(String, String)>,
 }
 
-/// Sidecar cache for `gather()` results: `<data>/thumbs/gather/`, keyed by
-/// (path hash, mtime, size) — the same invalidation as thumbnails. The 30-day
-/// startup sweep treats the gather directory like a user partition.
+/// Sidecar cache for `gather()` results: `<user thumbs>/gather/`, keyed by
+/// (path hash, mtime, size) — the same invalidation as thumbnails. The
+/// 30-day startup sweep treats it like any other cache directory inside the
+/// user's tree.
 fn gather_cache_path(
-    data_dir: &std::path::Path,
+    thumbs_root: &std::path::Path,
     abs: &std::path::Path,
     mtime: i64,
     size: i64,
@@ -66,8 +67,7 @@ fn gather_cache_path(
         hash ^= *b as u64;
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
     }
-    data_dir
-        .join("thumbs")
+    thumbs_root
         .join("gather")
         .join(format!("{hash:016x}-{mtime}-{size}.json"))
 }
@@ -101,7 +101,7 @@ pub async fn details_fragment(
     file: web::Query<FileQuery>,
 ) -> HttpResponse {
     let result: Result<DetailsTemplate, AppError> = async {
-        let (_user, root) = web_context(&req, pool.get_ref(), &config).await?;
+        let (user, root) = web_context(&req, pool.get_ref(), &config).await?;
         let rel = file.file.trim_matches('/').to_string();
         if rel.is_empty() {
             return Err(AppError::BadRequest("'file' is required".to_string()));
@@ -129,7 +129,12 @@ pub async fn details_fragment(
         if media_kind(&name, &mime).is_some() {
             let mtime = mtime_epoch(&meta);
             let size = meta.len() as i64;
-            let cache_path = gather_cache_path(&config.server.data_dir, &abs, mtime, size);
+            let cache_path = gather_cache_path(
+                &super::thumbs::user_thumbs_root(&config, &user.username, &user.id),
+                &abs,
+                mtime,
+                size,
+            );
             if let Some(entries) = gather_cache_read(&cache_path) {
                 meta_entries = entries;
             } else {

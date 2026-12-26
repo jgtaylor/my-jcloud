@@ -2,9 +2,12 @@
 //!
 //! Images are decoded and downscaled; audio files with embedded cover art
 //! run through the same path. Results are cached as JPEG under
-//! `<data_dir>/thumbs/` keyed by (rel-path hash, mtime, size, width), so
-//! edits invalidate the entry naturally. Videos get one representative
-//! frame via the system `ffmpeg` (see [`video_frame_jpeg`]).
+//! `<data_dir>/users/<username>/thumbs/` — one tree per user, next to their
+//! `files/`, `uploads/`, and `trashbin/` — keyed by (rel-path hash, mtime,
+//! size, width), so edits invalidate the entry naturally. The legacy shared
+//! `<data_dir>/thumbs/<partition>` layout migrates lazily on first access
+//! (see [`user_thumbs_root`]). Videos get one representative frame via the
+//! system `ffmpeg` (see [`video_frame_jpeg`]).
 use std::path::Path;
 
 use actix_web::{HttpRequest, HttpResponse, ResponseError, web};
@@ -51,6 +54,41 @@ fn thumb_partition(user_id: &str) -> String {
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
     }
     format!("{hash:016x}")
+}
+
+/// The per-user thumbnail cache directory: `<data_dir>/users/<username>/
+/// thumbs/`, mirroring `trashbin/` and `uploads/` — thumbnails carry user
+/// info and no longer live in one shared tree.
+///
+/// Migrates the legacy shared layout lazily on first access: when the user's
+/// directory does not exist yet but the old `<data_dir>/thumbs/<partition>`
+/// does, the whole partition is renamed into place — one O(1) rename on the
+/// same filesystem, so an upgrade never re-decodes a library.
+pub(super) fn user_thumbs_root(
+    config: &AppConfig,
+    username: &str,
+    user_id: &str,
+) -> std::path::PathBuf {
+    let root = config
+        .server
+        .data_dir
+        .join("users")
+        .join(username)
+        .join("thumbs");
+    if !root.exists() {
+        let legacy = config
+            .server
+            .data_dir
+            .join("thumbs")
+            .join(thumb_partition(user_id));
+        if legacy.is_dir() {
+            if let Some(parent) = root.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let _ = std::fs::rename(&legacy, &root);
+        }
+    }
+    root
 }
 
 /// Single-flight guards: at most one in-flight decode per cache key, so a
@@ -214,11 +252,12 @@ async fn serve_thumb(
         let size = meta.len() as i64;
         let key = thumb_key(&rel, mtime, size, width);
         let etag = format!("\"{key}\"");
-        let cache_dir = config
-            .server
-            .data_dir
-            .join("thumbs")
-            .join(thumb_partition(&user.id));
+        // Per-user cache directory (C1): the cache key alone is not unique
+        // across users — the same rel path, mtime, size, and width hash
+        // identically — so each user gets their own `thumbs/` tree instead
+        // of one shared directory. The legacy shared partition migrates
+        // lazily inside the helper.
+        let cache_dir = user_thumbs_root(&config, &user.username, &user.id);
         let cache_path = cache_dir.join(format!("{key}.jpg"));
 
         // Cache hit — before the source is touched at all.
@@ -413,18 +452,16 @@ pub async fn preview(
     }
 }
 
-/// Sweep the thumbnail cache at startup: drop entries (and stale temp files)
-/// older than 30 days. The cache is unbounded otherwise — every distinct
-/// (path, mtime, size, width) ever requested stays on disk forever.
+/// Sweep the thumbnail caches at startup: drop entries (and stale temp
+/// files) older than 30 days. The cache is unbounded otherwise — every
+/// distinct (path, mtime, size, width) ever requested stays on disk forever.
 ///
-/// Handles both layouts: per-user partition directories under `thumbs/`
-/// (current) and the legacy flat `<key>.jpg` files written directly into
-/// `thumbs/` before partitions existed.
+/// Walks the per-user trees (`<data>/users/*/thumbs/`, including their
+/// `gather/` sidecars) and the legacy shared `<data>/thumbs/` tree: stale
+/// flat files plus partitions that have not migrated yet, which lose their
+/// directory once emptied. The per-user directories themselves stay — they
+/// are part of the user's home tree, like `trashbin/`.
 pub fn sweep_thumb_cache(data_dir: &std::path::Path) {
-    let root = data_dir.join("thumbs");
-    let Ok(entries) = std::fs::read_dir(&root) else {
-        return;
-    };
     let cutoff = std::time::Duration::from_secs(30 * 86400);
     let is_stale = |e: &std::fs::DirEntry| {
         e.metadata()
@@ -438,6 +475,33 @@ pub fn sweep_thumb_cache(data_dir: &std::path::Path) {
             })
             .unwrap_or(false)
     };
+    let sweep_dir = |dir: &std::path::Path| {
+        let Ok(files) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for f in files.filter_map(|e| e.ok()) {
+            if f.file_type().map(|t| t.is_file()).unwrap_or(false) && is_stale(&f) {
+                let _ = std::fs::remove_file(f.path());
+            }
+        }
+    };
+
+    // Per-user caches: <data>/users/<username>/thumbs/ (incl. gather/).
+    if let Ok(users) = std::fs::read_dir(data_dir.join("users")) {
+        for user in users.filter_map(|e| e.ok()) {
+            let thumbs = user.path().join("thumbs");
+            if thumbs.is_dir() {
+                sweep_dir(&thumbs);
+                sweep_dir(&thumbs.join("gather"));
+            }
+        }
+    }
+
+    // Legacy shared tree: stale flat files + partitions (removed when empty).
+    let root = data_dir.join("thumbs");
+    let Ok(entries) = std::fs::read_dir(&root) else {
+        return;
+    };
     for entry in entries.filter_map(|e| e.ok()) {
         if entry.file_type().map(|t| t.is_file()).unwrap_or(false) {
             // Legacy flat cache entry: drop it when it aged out.
@@ -446,14 +510,7 @@ pub fn sweep_thumb_cache(data_dir: &std::path::Path) {
             }
             continue;
         }
-        let Ok(files) = std::fs::read_dir(entry.path()) else {
-            continue;
-        };
-        for f in files.filter_map(|e| e.ok()) {
-            if is_stale(&f) {
-                let _ = std::fs::remove_file(f.path());
-            }
-        }
+        sweep_dir(&entry.path());
         // Remove the partition when it emptied out.
         let _ = std::fs::remove_dir(entry.path());
     }
