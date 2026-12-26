@@ -1,7 +1,8 @@
 # CLIENT_REFERENCE — Nextcloud client dogfood (iOS Photos/Media focus)
 
-**Last verified:** 2026-12-26 @ `adee3a5` (F-2 album CRUD fixed; member
-add/remove wire format still open — see §6 RC-3 + §7)
+**Last verified:** 2026-12-26 @ `b2e09c2` (F-2 album CRUD + Round 2
+rendering fixes committed; deploy + member wire-format capture pending —
+see §6 RC-3 + §7)
 **Status:** living investigation log + memory for client-compat work. This doc
 is the working record of the 2026-12-26 dogfood session: what the clients did,
 what the server answered, why the iOS Photos experience is wrong, and the fix
@@ -182,6 +183,42 @@ format is unobserved — member ops answer 501 and journal the request
 (`member_entry`); capture it from the iOS client log after the next deploy
 (post-deploy checklist step 4, `planning/PHOTOS_ALBUMS_PLAN.md`).
 
+**Round 2 addendum (2026-12-26, post-deploy dogfood of `0.1.0-14`):** with
+F-2 deployed (migration 0008 applied on cloud1), the Albums tab still
+rendered empty. Three server-side root causes, all fixed and pinned by the
+red contract test `4fba99a`:
+
+- **F-2a — malformed XML prolog.** `XML_PROLOG` (`src/webdav/albums.rs:18`)
+  carried a `\\\` line-continuation typo, so every album 207 body began
+  `…?>\<d:multistatus …>` — a literal backslash between the prolog and the
+  root element (live prod proof in the journal). Strict XML parsers reject
+  the body → the client's album list renders empty. Fixed — `697f64d`
+  (single-line constant; regression guard found no other occurrence).
+- **F-2b — incomplete property set.** The client's album PROPFIND requests
+  exactly five properties (`nc:last-photo`, `nc:nbItems`, `nc:location`,
+  `nc:dateRange`, `nc:collaborators`); the server answered only
+  `d:displayname`, `d:resourcetype`, `nc:nbItems`. Fixed — `f87066d`: one
+  DRY propstat builder in `albums.rs` serves both the collection and the
+  album entry; `nc:last-photo` = newest member's FILE_ID (max by
+  `(mtime, file_id)` — a file-id string, not a date; the client resolves
+  it through its file-id metadata cache); `nc:dateRange` =
+  `{"start":<epoch>,"end":<epoch>}` JSON over member mtimes, matching real
+  Nextcloud (`photos/lib/Sabre/PropFindPlugin.php` json_encodes
+  `AlbumRootBase::getDateRange()`; the plan's open question was resolved
+  there — `7e863c2`); value-less properties (`nc:location`,
+  `nc:collaborators`, plus last-photo/dateRange on empty albums) go in a
+  grouped 404 propstat, which clients parse as null.
+- **F-2c — double-encoded album names.** MKCOL stored the percent-encoded
+  name raw (prod row `Test%204ish`), so hrefs double-encoded to
+  `Test%25204ish`. Fixed — `efb45a0`: `album_name_from_path`
+  percent-decodes before storage/validation; `percent_encode_segment`
+  then encodes exactly once.
+
+Verified: webdav suite 42/42, `cargo test --workspace` 145/145, clippy 0
+warnings, `cargo fmt --check` clean at `b2e09c2`. **Still open:** member
+add/remove wire format (501 + journal, unchanged) and on-device
+confirmation of album rendering — rides the next dogfood session / V5 gate.
+
 ### RC-4 (data hygiene): 3 `jpg~` conflict leftovers, server-only
 
 `Photos/2023/23-08-08 23-34-39 3890.jpg~`,
@@ -214,6 +251,8 @@ parser also copes with NextcloudKit's unclosed
    MKCOL/PROPFIND/DELETE on `/remote.php/dav/photos/<user>/albums/` backed
    by SQLite (migration `0008`, `800a007`); membership survives re-index and
    rename (`adee3a5`). Album creation no longer errors (201, was 404).
+   Round 2 rendering fixes (prolog `697f64d`, percent-decoded names
+   `efb45a0`, client property set `f87066d`) — see §6 RC-3 addendum.
    Remaining: member add/remove wire format — ops answer 501 + journal;
    capture post-deploy (checklist step 4, `planning/PHOTOS_ALBUMS_PLAN.md`).
 3. **F-3 — reindex semantics.** After F-1 the timeline no longer depends on
