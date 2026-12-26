@@ -1,8 +1,8 @@
 # CLIENT_REFERENCE — Nextcloud client dogfood (iOS Photos/Media focus)
 
-**Last verified:** 2026-12-26 @ `e18164b` (F-2 album CRUD + Round 2
-rendering + SEARCH page-size + HEIC-preview fixes committed; deploy +
-member wire-format capture pending — see §6 RC-3/RC-5/RC-6 + §7)
+**Last verified:** 2026-12-26 @ `8a84f7c` (RC-7 video-preview OOM fix
+committed; 0.1.0-16 packaging + deploy pending — see §6 RC-7 + §7 F-6;
+member wire-format capture + on-device confirmation still open)
 **Status:** living investigation log + memory for client-compat work. This doc
 is the working record of the 2026-12-26 dogfood session: what the clients did,
 what the server answered, why the iOS Photos experience is wrong, and the fix
@@ -256,6 +256,38 @@ noted behaviour change for the 0.1.0-15 changelog. Fixture
 `tests/fixtures/heic_sample.heic` (copied from cloud1) pinned with the tests;
 garbage bytes → 404.
 
+### RC-7: video previews OOM-kill the server on multi-GB `.mov` — fixed, `8a84f7c`
+
+2026-12-26 21:18 CET: cloud1's my-jcloud was OOM-killed (`global_oom`,
+anon-rss 14.9 GB, pid 94032; systemd auto-restarted 6 s later,
+`NRestarts=1`). Immediately preceding: a burst of
+`GET /index.php/core/preview?fileId=…&mode=cover` on multi-GB
+`Photos/…/*.mov` (largest 11.9 GB; see `~/tmp/jcloud-0.1.0-15.log` L2458).
+
+Root cause: the video-preview path (`src/web/files/thumbs.rs`) called
+`jcloud_media::gather()`, which `std::fs::read`'d the **whole file** just
+to extract the `Duration` string. The iOS grid requests previews for every
+visible video in parallel → N × file-size allocations. The same unbounded
+read existed in the browser viewer's metadata panel
+(`src/web/files/media.rs`). The 0-byte `.mov` 404 (`fileId=208966`) is
+correct behaviour (no frames → no thumbnail), not a bug.
+
+Fix — `8a84f7c`: `jcloud_media::duration_secs(path)` — bounded
+head/tail-window lookup (1 MiB head for fast-start `moov`; 32 MiB
+backwards tail scan for camera-recorded `moov`-at-end — iPhone writes
+`mdat` first, `moov` last; EBML head scan for Matroska/WebM). Never slurps
+the whole file. Both call sites migrated: `video_frame_jpeg` seeks to
+`duration_secs × 0.1` (clamp 0.5–30 s, fallback 1 s), and `gather()`
+answers duration-only entries for files > 64 MiB (same crash class in the
+viewer). Regression tests pin both container layouts
+(`tests/fixtures/video_faststart.mov`, `video_moov_end.mov`) + a synthetic
+tail-scan file; 11 new tests, gate 162/162.
+
+Limitations (documented): a `moov` larger than the 32 MiB tail window
+(very long high-bitrate recordings) falls back to a 1 s seek; audio/images
+> 64 MiB yield no metadata entries (the bounded path covers video
+containers only).
+
 ### Parser note (not client-facing)
 
 The SEARCH parser (`reports.rs:270–400`) accepts comparison values only in
@@ -298,6 +330,12 @@ parser also copes with NextcloudKit's unclosed
    Remaining: build/deploy `0.1.0-15` and confirm on device — date-jump must
    no longer need a full scroll, and HEIC tiles must render instead of
    failing.
+7. **F-6 — video-preview OOM (RC-7) — fixed, `8a84f7c`.** Bounded
+   `duration_secs` lookup replaces the whole-file `gather` slurp on the
+   preview path; `gather()` itself is bounded above 64 MiB. Remaining:
+   deploy `0.1.0-16` to cloud1 and re-run the Photos grid until the OOM
+   would have reproduced — RSS must stay flat and video tiles must render
+   (seeked past the fade-in, not the first frame).
 
 ## 8. Verification playbook (reusable)
 

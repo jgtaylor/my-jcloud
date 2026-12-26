@@ -3,11 +3,12 @@
 > **Status:** STATUS — current snapshot only. Rewrite wholesale; the full
 > work log lives in `docs/history/PROJECT_STATUS.md` (append-only).
 > **Authoritative for:** where the project stands right now.
-> **Last verified:** 2026-12-26 · commit `d9e4e50` (main; F-2 photos
+> **Last verified:** 2026-12-26 · commit `8a84f7c` (main; F-2 photos
 > albums + Round 2 rendering fixes (`697f64d`, `efb45a0`, `f87066d`) +
 > Round 2b SEARCH page-size (`b4baa8d`, `e091d6f`) + HEIC previews
-> (`e18164b`); **0.1.0-15 deployed to cloud1, wire-level smoke passed** —
-> member wire-format capture + on-device confirmation pending) · clean tree
+> (`e18164b`) — deployed as 0.1.0-15, wire-level smoke passed; RC-7
+> video-preview OOM fix (`8a84f7c`) — 0.1.0-16 packaging + deploy pending)
+> · clean tree
 
 ## Commit-hash convention (new, 2026-12-23)
 
@@ -53,6 +54,7 @@ user sign-off; see "Bottom line".**
 | Protocol hardening (D1–D15) | ~60% | D1–D3, D5–D8, D11, D15 done; M8 done (`6b8b64c`, flipped 2026-12-25); 6 low-impact items remain |
 | Product features (D16–D26) | ~40% | D18 favorites (`028fdf2`), D24/D25 (`c255f5a`, `d8fdd2c`), D26 Debian package (`c4f8271`) done; D20 partial; rest optional |
 | iOS Photos albums (F-2) | code done | MKCOL/PROPFIND/DELETE on the photos DAV tree + DB-backed album membership with FK cascades (`503e0a3`, `800a007`, `f7343c7`, `974cb24`, `adee3a5`); Round 2 album-rendering fixes — XML prolog (`697f64d`), percent-decoded album names (`efb45a0`), client-requested property set incl. `nc:last-photo`/`nc:dateRange` (`f87066d`, red test `4fba99a`); member add/remove wire format open (501 + journal) — capture post-deploy; Round 2b: SEARCH page-size override (`b4baa8d`, `e091d6f`) + HEIC previews (`e18164b`) — **deployed as 0.1.0-15, wire-level smoke passed**; on-device confirmation pending |
+| Video previews (RC-7) | code done | Bounded `duration_secs` head/tail-window lookup replaces the whole-file `gather` slurp on the video-preview path (the iOS grid OOM-killed the 15 GB host on multi-GB `.mov`, 2026-12-26 21:18); `gather()` itself bounded above 64 MiB; 11 regression tests, gate 162/162 (`8a84f7c`) — 0.1.0-16 packaging + deploy pending |
 | Verification plan | V1+V2 done | V1 desktop sync (2026-12-23 sign-off); V2 mobile Login Flow v2 (2026-12-24 sign-off); V4 pending — re-verify after the Caddy + Authelia cutover; V5 pending — on-device iOS confirmation of the 0.1.0-10 parity surface |
 
 Detail and rationale: `docs/history/PROJECT_STATUS.md` §§3–4.
@@ -140,9 +142,9 @@ Detail and rationale: `docs/history/PROJECT_STATUS.md` §§3–4.
   2026-12-26 after the Round 2b fixes + `9df313c` gate commit).
   `cargo fmt --check` clean for the whole tree; `cargo doc -p jcloud-media`
   zero warnings.
-- **Working tree:** clean at `d9e4e50` (round-2b fixes + gate + docs +
-  changelog); push is a user decision (the F-2 + Round 2 + Round 2b
-  commits are local-only for now).
+- **Working tree:** clean at `8a84f7c` + its docs commit (RC-7 fix +
+  write-up); push is a user decision (the F-2 + Round 2 + Round 2b +
+  RC-7 commits are local-only for now).
 - **Deploy:** 0.1.0-15 live on cloud1 since 2026-12-26 ~21:15 CET.
   Wire-level smoke (all pass): SEARCH `nresults=1000` +
   `X-NC-Paginate-Count: 200` returns **1000** responses (was 200) with a
@@ -154,6 +156,17 @@ Detail and rationale: `docs/history/PROJECT_STATUS.md` §§3–4.
   journal clean post-restart; album `Test%204ish` renamed to `Test 4ish`
   (href now single-encoded). On-device confirmation is the user's next
   step; member add/remove wire-format capture follows it.
+- **RC-7 video-preview OOM (2026-12-26 21:18 CET):** the first 0.1.0-15
+  session ended in a `global_oom` kill (anon-rss 14.9 GB, `NRestarts=1`,
+  auto-restarted in 6 s) while the iOS grid previewed multi-GB `.mov`
+  files (largest 11.9 GB) — the preview path slurped whole files via
+  `gather()` just to read the duration. Fixed `8a84f7c`: bounded
+  `duration_secs` head/tail-window lookup (fast-start `moov` head window;
+  camera `moov`-at-end tail scan; EBML head scan), both call sites
+  migrated, `gather()` bounded above 64 MiB; 11 regression tests, gate
+  162/162 + clippy 0 + fmt clean. 0.1.0-16 packaging + cloud1 deploy
+  pending; after deploy, re-run the Photos grid and confirm RSS stays
+  flat and video tiles render.
 - **Production `0.1.0-9` (2026-12-25):** installed on `cloud1` behind the
   Apache2 proxy; migrations 0005–0007 applied (`success=1`); server-side
   curl verification of the iOS-parity surface — `files_sharing`
