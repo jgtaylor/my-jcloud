@@ -151,20 +151,34 @@ pub async fn thumb(
 /// of the container duration via the bounded `duration_secs` lookup (RC-7:
 /// the old whole-file `gather` slurp OOMed the host on multi-GB phone
 /// videos) so the frame skips the fade-in; 1s when the duration is
-/// unknown or unparseable.
+/// unknown or unparseable. Clips shorter than the seek point (or
+/// containers whose duration overstates the video track) yield no frame
+/// on the first pass, so retry once from frame 0 before giving up —
+/// dogfood 2026-12-26: 0.3s and 1s phone clips answered 404 otherwise.
 fn video_frame_jpeg(abs: &Path, width: u32) -> Result<Vec<u8>, AppError> {
     let seek = duration_secs(abs)
         .map(|d| (d * 0.1).clamp(0.5, 30.0))
         .unwrap_or(1.0);
-    let out = std::process::Command::new("ffmpeg")
-        .args([
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-ss",
-            &format!("{seek:.2}"),
-            "-i",
-        ])
+    let frame = extract_frame(abs, width, Some(seek))?;
+    if frame.is_empty() {
+        let frame = extract_frame(abs, width, None)?;
+        if frame.is_empty() {
+            return Err(AppError::NotFound("no video frame extracted".to_string()));
+        }
+        return Ok(frame);
+    }
+    Ok(frame)
+}
+
+/// Run one ffmpeg frame extraction; `seek` None decodes from frame 0.
+fn extract_frame(abs: &Path, width: u32, seek: Option<f64>) -> Result<Vec<u8>, AppError> {
+    let mut cmd = std::process::Command::new("ffmpeg");
+    cmd.args(["-hide_banner", "-loglevel", "error"]);
+    if let Some(seek) = seek {
+        cmd.args(["-ss", &format!("{seek:.2}")]);
+    }
+    cmd.arg("-i");
+    let out = cmd
         .arg(abs)
         .args([
             "-frames:v",
@@ -181,9 +195,6 @@ fn video_frame_jpeg(abs: &Path, width: u32) -> Result<Vec<u8>, AppError> {
         ])
         .output()
         .map_err(|e| AppError::Internal(format!("ffmpeg spawn failed: {e}")))?;
-    if out.stdout.is_empty() {
-        return Err(AppError::NotFound("no video frame extracted".to_string()));
-    }
     Ok(out.stdout)
 }
 

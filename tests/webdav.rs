@@ -4620,3 +4620,81 @@ async fn svg_and_video_previews() {
 
     server._handle.abort();
 }
+
+/// Round 5 (F-2d): clips shorter than the frame-seek point (10% of
+/// duration, clamped to >= 0.5 s; 1.0 s when duration is unknown) made
+/// ffmpeg emit nothing → 404 (live dogfood: a 0.3 s .mov and a 1 s .MPG
+/// answered `no video frame extracted`). The preview now retries from
+/// frame 0 when the seek yields no frame.
+#[actix_web::test]
+async fn short_video_preview_falls_back_to_frame_zero() {
+    let data_dir = temp_data_dir("short-video-preview");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let (username, password, _user_id) = seed_user(&server, "walter").await;
+    let auth = basic(&username, &password);
+    let auth_slice: [(String, String); 1] = [(auth.0.clone(), auth.1.clone())];
+
+    let has_ffmpeg = tokio::process::Command::new("sh")
+        .arg("-c")
+        .arg("command -v ffmpeg")
+        .output()
+        .await
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+    if !has_ffmpeg {
+        eprintln!("ffmpeg not available - skipping");
+        return;
+    }
+
+    // A 0.3 s clip: the 0.5 s minimum seek lands past the last frame.
+    let clip = data_dir.path().join("short.mp4");
+    let out = tokio::process::Command::new("sh")
+        .arg("-c")
+        .arg(format!(
+            "ffmpeg -hide_banner -loglevel error -f lavfi -i testsrc=duration=0.3:size=320x240:rate=10 -y '{}'",
+            clip.display()
+        ))
+        .output()
+        .await
+        .expect("spawn ffmpeg");
+    assert!(
+        out.status.success(),
+        "ffmpeg fixture: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let bytes = std::fs::read(&clip).expect("read clip");
+
+    let (status, _) = http(
+        server.addr,
+        "PUT",
+        "/remote.php/dav/files/walter/short.mp4",
+        &auth_slice,
+        &bytes,
+    )
+    .await;
+    assert_eq!(status, 201);
+
+    let pool = db::init_pool(&server.data_dir).await.expect("pool");
+    let file_id: i64 =
+        sqlx::query_scalar("SELECT file_id FROM files_metadata WHERE rel_path = 'short.mp4'")
+            .fetch_one(&pool)
+            .await
+            .expect("file_id");
+    let (status, body) = http(
+        server.addr,
+        "GET",
+        &format!("/index.php/core/preview?fileId={file_id}&x=256"),
+        &auth_slice,
+        b"",
+    )
+    .await;
+    assert_eq!(
+        status,
+        200,
+        "short video preview: {}",
+        String::from_utf8_lossy(&body)
+    );
+    assert_eq!(&body[..2], &[0xFF, 0xD8], "JPEG magic");
+
+    server._handle.abort();
+}
