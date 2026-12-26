@@ -1292,23 +1292,25 @@ body date cursor, so larger pages are strictly fewer round trips for it
 Format knowledge belongs in `crates/jcloud-media` (AGENTS.md workspace
 rule). Steps:
 
-1. `cargo add rage` at the workspace level (root `Cargo.toml`
-   `[workspace.dependencies]`) and add `rage = { workspace = true }` to
+1. `cargo add heic-rs` at the workspace level (root `Cargo.toml`
+   `[workspace.dependencies]`) and add `heic-rs = { workspace = true }` to
    `crates/jcloud-media/Cargo.toml`. `image` is already a shared workspace
-   dependency consumed by jcloud-media.
+   dependency consumed by jcloud-media. **Correction 2026-12-26 (subagent B
+   research): the crates.io `rage` crate is the age encryptor, not a HEIF
+   decoder. `heic-rs` 0.1.5 is the pure-Rust candidate: `decode(bytes,
+   &DecodeOptions) -> Result<Image { data, width, height, layout }>`;
+   verify the exact API against the crate before committing.**
 2. New public item in `crates/jcloud-media/src/lib.rs` (extends the crate's
    public surface from five items to six — update the module doc's list):
 
 ```rust
 /// Decode image bytes to a DynamicImage, covering the `image` crate's
-/// formats plus HEIF/HEIC (via `rage`). None when undecodable.
+/// formats plus HEIF/HEIC (via `heic-rs`). None when undecodable.
 pub fn decode_image(data: &[u8]) -> Option<image::DynamicImage> {
     // 1. try image::ImageReader::with_guessed_format / load_from_memory
-    // 2. on miss (or mime sniff says heic/heif), try
-    //    rage::HeicDecoder::new(Cursor::new(data)).decode()  — check the
-    //    current rage API (0.11.x): decode() -> Result<Image>; convert with
-    //    DynamicImage::ImageRgba8(ImageBuffer::from_raw(w, h, rgba))
-    //    using Image::to_rgba8()/width()/height() (verify exact names).
+    // 2. on miss (or mime sniff says heic/heif), try heic_rs::decode(...)
+    //    per the crate's current API; convert the decoded RGBA buffer with
+    //    DynamicImage::ImageRgba8(ImageBuffer::from_raw(w, h, rgba)).
 }
 ```
 
@@ -1368,9 +1370,11 @@ ssh cloud1.lan 'sudo cat "/var/lib/my-jcloud/users/jgtaylor/files/<rel_path>"' \
   `{"start":<epoch>,"end":<epoch>}` (epoch ints over member mtimes) per the
   real Nextcloud source (`PropFindPlugin.php` / `AlbumRootBase::
   getDateRange()`). Verify rendering in round 3.
-- **`rage` maturity/API drift**: gated by the fixture test; documented
-  `libheif-rs` fallback. Multi-image HEIC (burst) decodes primary image only
-  — acceptable.
+- **`heic-rs` maturity/API drift**: gated by the fixture test; documented
+  `libheif-rs` fallback — note libheif-dev is NOT installed on the dev host
+  (`sudo apt install libheif-dev` first; Containerfile build stage needs
+  libheif-dev, debian/control needs libheif1). Multi-image HEIC (burst)
+  decodes primary image only — acceptable.
 - **Page-size max()**: token arithmetic must stay consistent (B2 fixes both
   sites); clients that *do* use tokens are unaffected in protocol, only in
   page size.
