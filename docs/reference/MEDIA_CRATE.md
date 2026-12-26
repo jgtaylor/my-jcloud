@@ -2,7 +2,8 @@
 
 > **Status:** REFERENCE · edit in place, keep in sync with code.
 > **Authoritative for:** the `jcloud-media` workspace crate — public API and format ownership.
-> **Last verified:** 2026-12-25 · committed on `main` (`c198388`).
+> **Last verified:** 2026-12-26 · commit `388b3e1` (main; module line counts
+> re-synced — docs-audit pass).
 
 `crates/jcloud-media/` is a workspace member of the my-jcloud repo. It owns
 **all file-format knowledge** for the web viewer's media features: metadata
@@ -50,13 +51,13 @@ crate, 50 in the app). The audit fixes (§2.6y) grew it to 22 crate tests
 crates/jcloud-media/
 ├── Cargo.toml          # edition 2024, rust-version 1.89; image (workspace dep)
 └── src/
-    ├── lib.rs          # public API + extension dispatch (~133 lines)
-    ├── util.rs         # shared binary/number helpers (~73)
-    ├── exif.rs         # EXIF/TIFF + image containers (~502)
-    ├── id3.rs          # ID3v2/v1 + MP3 (~755)
-    ├── audio.rs        # FLAC / Ogg / RIFF-WAVE comments (~525)
-    ├── mp4.rs          # ISO BMFF boxes + iTunes tags (~437)
-    └── ebml.rs         # Matroska/WebM elements (~408)
+    ├── lib.rs          # public API + extension dispatch (~219 lines)
+    ├── util.rs         # shared binary/number helpers (~129)
+    ├── exif.rs         # EXIF/TIFF + image containers (~513)
+    ├── id3.rs          # ID3v2/v1 + MP3 (~756)
+    ├── audio.rs        # FLAC / Ogg / RIFF-WAVE comments (~535)
+    ├── mp4.rs          # ISO BMFF boxes + iTunes tags (~438)
+    └── ebml.rs         # Matroska/WebM elements (~434)
 ```
 
 | Module  | Formats | Key functions | Unit tests |

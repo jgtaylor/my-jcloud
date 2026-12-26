@@ -2,8 +2,9 @@
 
 > **Status:** REFERENCE · edit in place, keep in sync with code.
 > **Authoritative for:** the SQLite schema — tables, indexes, migration order.
-> **Last verified:** 2026-12-25 · commit `103b42f` (main, 0.1.0-9:
-> `public_shares.seq` + migration 0007 documented).
+> **Last verified:** 2026-12-26 · commit `388b3e1` (main; docs-audit sync —
+> favorites column + partial index (migration 0005), namespace URI fix,
+> `last_used_at` semantics, archive naming).
 
 ## 1. Connection & Engine Configuration
 `my-jcloud` uses **SQLite** via **`sqlx` `0.9.1`** with embedded migrations (`sqlx::migrate!("./migrations")`).
@@ -75,7 +76,7 @@ CREATE TABLE app_passwords (
     device_name TEXT NOT NULL,               -- e.g., "Nextcloud Desktop (Work Laptop)"
     token_hash TEXT NOT NULL,                -- Argon2id hash of the generated app password
     lookup_hash TEXT,                        -- HMAC-SHA256(session secret, plaintext), hex (migration 0004)
-    last_used_at TEXT,                       -- Updated periodically on WebDAV activity
+    last_used_at TEXT,                       -- Refreshed (throttled, ~1 h) on successful Basic-auth verification
     created_at TEXT NOT NULL
 );
 
@@ -118,7 +119,7 @@ CREATE TABLE ssh_keys (
     title TEXT NOT NULL,                     -- User-friendly label (e.g., "Home Server Backup Key")
     public_key TEXT NOT NULL,                -- OpenSSH format public key (ed25519, rsa, ecdsa)
     fingerprint TEXT NOT NULL UNIQUE,        -- SHA256 fingerprint for fast lookup during SSH handshake
-    last_used_at TEXT,                       -- Updated when an rsync session completes
+    last_used_at TEXT,                       -- Refreshed at SSH public-key authentication
     created_at TEXT NOT NULL
 );
 
@@ -130,7 +131,7 @@ Indexes the physical filesystem (`/data/users/<username>/files/`) to provide Nex
 
 ```sql
 CREATE TABLE files_metadata (
-    file_id INTEGER PRIMARY KEY AUTOINCREMENT, -- Maps directly to Nextcloud {http://owncloud.org}id
+    file_id INTEGER PRIMARY KEY AUTOINCREMENT, -- Maps directly to Nextcloud {http://owncloud.org/ns}id
     user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     rel_path TEXT NOT NULL,                    -- Path relative to user's files/ root (e.g., "Documents/notes.md")
     parent_path TEXT NOT NULL,                 -- Parent directory relative path ("" for root) for fast PROPFIND Depth:1
@@ -140,10 +141,15 @@ CREATE TABLE files_metadata (
     is_dir BOOLEAN NOT NULL DEFAULT 0,
     updated_at TEXT NOT NULL,
     mtime INTEGER NOT NULL DEFAULT 0,          -- Filesystem mtime, epoch seconds; 0 = unknown (migration 0006)
+    favorite INTEGER NOT NULL DEFAULT 0,       -- 1 = user favorite; PROPPATCH <oc:favorite> toggles (migration 0005)
     UNIQUE(user_id, rel_path)
 );
 
 CREATE INDEX idx_files_user_parent ON files_metadata(user_id, parent_path);
+-- Migration 0005: the favorites filter only ever scans favorites, so index
+-- just those rows (partial index).
+CREATE INDEX idx_files_user_favorite ON files_metadata(user_id, favorite)
+    WHERE favorite = 1;
 ```
 
 `mtime` (migration `0006_mtime.sql`) is the filesystem modification time in
@@ -156,6 +162,12 @@ file is next indexed. A pre-0006 index therefore answers `lt`-only bounds with
 everything (0 passes any upper bound) but `gt`-bounded searches with nothing.
 Heal an upgraded install with `POST /admin/reindex` (full rebuild, ~5 s per
 33k files on cloud1) or by letting an rsync transfer re-index the tree.
+
+`favorite` (migration `0005_favorites.sql`, CS2 `028fdf2`) is a per-user flag
+on the index row: PROPPATCH `<oc:favorite>` toggles it and REPORT
+`oc:filter-files` with `<oc:favorite>1</oc:favorite>` filters on it. The
+partial index `idx_files_user_favorite` keeps that filter cheap — only
+favorite rows are ever scanned.
 
 ### `public_shares`
 Supports Nextcloud-compatible read-only public link sharing (`/s/<token>`) for files and folders.
@@ -231,14 +243,16 @@ back to `original_path`; purge deletes the stored bytes and the row together.
 ## 3. Lifecycle, Archiving & Audit Tables
 
 ### `user_archives`
-Tracks compressed `.tar.zst` archives created during the off-boarding workflow so admins can verify integrity, download archives, or enforce retention purge schedules.
+Tracks compressed `.tar.zstd` archives created during the admin-archive
+(off-boarding) workflow so admins can verify integrity, download archives, or
+enforce retention purge schedules.
 
 ```sql
 CREATE TABLE user_archives (
     id TEXT PRIMARY KEY,                     -- UUIDv7
     user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     username TEXT NOT NULL,                  -- Preserved for audit clarity
-    archive_path TEXT NOT NULL,              -- Relative to /data/archives/ (e.g., "alice_20261213.tar.zst")
+    archive_path TEXT NOT NULL,              -- Relative to /data/archives/ (e.g., "alice-20261226T120000Z.tar.zstd")
     sha256_checksum TEXT NOT NULL,           -- Verified before wiping live /data/users/<username>/files
     size_bytes INTEGER NOT NULL,
     retain_until TEXT,                       -- Scheduled purge date based on retention config

@@ -2,11 +2,13 @@
 
 > **Status:** REFERENCE · edit in place, keep in sync with code.
 > **Authoritative for:** configuration keys, env overrides, and the container deployment.
-> **Last verified:** 2026-12-23 · commit `79fba34` (main).
+> **Last verified:** 2026-12-26 · commit `388b3e1` (main; docs-audit sync —
+> Debian package section, Containerfile healthcheck, deploy-file table,
+> `external_url` trailing-slash trim).
 
 ## 1. Container & Reverse Proxy Versions
 - **Builder Image:** `docker.io/library/rust:1.99-slim-trixie`
-- **Runtime Image:** `docker.io/library/debian:trixie-slim` (includes `rsync`, `ca-certificates`, `sqlite3`, `zstd`)
+- **Runtime Image:** `docker.io/library/debian:trixie-slim` (includes `rsync`, `ca-certificates`, `sqlite3`, `zstd`, `bash` — bash backs the image's `healthcheck.sh`)
 - **Caddy:** `docker.io/library/caddy:2-alpine` (uses native `forward_auth` directive)
 - **Authelia:** `ghcr.io/authelia/authelia:4.39.28`
 
@@ -22,6 +24,8 @@ Settings are loaded via `figment` in the following order (later overrides earlie
 [server]
 bind_address = "0.0.0.0"
 port = 8080
+# Trailing slashes are trimmed at load time (trim_end_matches('/'),
+# src/config/mod.rs), so share/download URLs never double-slash.
 external_url = "https://example.com"
 data_dir = "/data"
 # Version reported by /status.php and OCS capabilities (client feature gates
@@ -103,7 +107,7 @@ can set/reset user passwords and edit accounts in the Admin Console; users
 can change their own password and profile under Settings.
 
 ## 3. Podman Deployment (`Containerfile` & Quadlet)
-- **Containerfile:** Multi-stage build compiling a release binary (`cargo build --release`) and copying it into `debian:trixie-slim` (with `rsync` and `ca-certificates` installed). Runs as non-root UID `1000`.
+- **Containerfile:** Multi-stage build compiling a release binary (`cargo build --release`) and copying it into `debian:trixie-slim` (with `rsync`, `ca-certificates`, `sqlite3`, `zstd`, and `bash` installed). A dependency-cache layer stubs the crate sources so code-only changes skip the compile. The runtime image carries `bash` + an embedded `healthcheck.sh` (podman `HEALTHCHECK`, `/dev/tcp` probe — no curl in slim). Runs as non-root UID `1000`.
 - **Volume Mounts:**
   - `/data:/data:Z` (Persistent SQLite DB, user files, SSH host key, archives)
   - `/config/config.toml:/config/config.toml:ro,Z` (Optional config file)
@@ -141,6 +145,8 @@ A complete reverse-proxy deployment lives in `deploy/`:
 | `deploy/compose.yml` | `my-jcloud` + `authelia` + `caddy` podman compose stack. |
 | `deploy/Caddyfile` | App domain: SSO-protected web UI (`forward_auth`), Nextcloud client endpoints bypass it; separate vhost for the Authelia portal. |
 | `deploy/authelia/config/configuration.yml` | Authelia server config (sessions, storage, ACL rules incl. the `jcloud-admins` gate on `/admin`). |
+| `deploy/authelia_rules.yml` | Standalone reference copy of the Authelia ACL rules (the compose stack loads the copy embedded in `configuration.yml`; keep the two in sync). |
+| `deploy/authelia/config/notification.txt` | Authelia notification template (empty placeholder shipped for the config to reference). |
 | `deploy/authelia/config/users_database.yml` | Authelia users with Argon2id password hashes. |
 | `deploy/my-jcloud/config.toml` | Optional app config (enables `proxy_mode`, which the built-in defaults leave off). |
 | `deploy/README.md` | Quickstart + traffic-flow explanation. |
@@ -179,4 +185,23 @@ existing proxy.
 Port `2222` is published straight from the `my-jcloud` container (Caddy is
 HTTP-only). Clients connect with `ssh -p 2222 <user>@host` using keys
 registered in the web UI; see `docs/reference/SSH_RSYNC_SPEC.md`.
+
+## 6. Debian Package (`debian/`)
+
+The repo also ships a native Debian package (built via the debian-packaging
+workflow; changelog head `my-jcloud (0.1.0-11)`):
+
+- **Binary:** `/usr/bin/my-jcloud`; hardened systemd unit
+  (`debian/my-jcloud.service`) running as the dedicated `my-jcloud` system
+  user.
+- **Config:** `debian/config.toml` installed as the conffile
+  `/etc/my-jcloud/config.toml` — port `8080`, `[ssh_rsync]` port `2222`
+  (host key `/var/lib/my-jcloud/ssh_host_ed25519_key`), `proxy_mode = false`
+  (direct exposure; set `true` behind Caddy + Authelia),
+  `default_quota_gb = 25`, `admin_group = "jcloud-admins"`, retention
+  defaults (90-day archives, 30-day trashbin).
+- **State:** `/var/lib/my-jcloud` (SQLite DB under `db/`, user files, SSH
+  host key, archives).
+- **Dependencies:** `Depends: rsync, adduser` (+ shlibs); `Recommends:
+  sqlite3, zstd, ffmpeg` (ffmpeg backs video-frame thumbnails).
 

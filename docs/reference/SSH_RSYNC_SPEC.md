@@ -2,7 +2,9 @@
 
 > **Status:** REFERENCE · edit in place, keep in sync with code.
 > **Authoritative for:** rsync-over-SSH server behavior, jail rules, host keys.
-> **Last verified:** 2026-12-21 · commit `4318c63` (main).
+> **Last verified:** 2026-12-26 · commit `388b3e1` (main; docs-audit sync —
+> §1 step 7 and §4 rewritten to match the Drop-based re-index in
+> `src/ssh_rsync/mod.rs`).
 
 ## 1. Execution Flow
 `my-jcloud` runs an embedded SSH2 server using `russh` on port `2222` inside the main Tokio runtime. It does **not** run OpenSSH (`sshd`) or require system UNIX user accounts (`/etc/passwd`) for each cloud user.
@@ -19,7 +21,8 @@
   4. Validate & sanitize arguments; rewrite target path to `/data/users/alice/files/`
   5. Spawn `tokio::process::Command::new("rsync")` as container UID 1000
   6. Bridge SSH Channel <-> Child Process `stdin` / `stdout` / `stderr`
-  7. On exit code 0: update `used_bytes` & re-index `files_metadata` for `alice`
+  7. On SSH-channel teardown: update `used_bytes` & re-index `files_metadata`
+     for `alice` (background task; independent of the transfer's exit status)
 ```
 
 ## 2. Host Key Persistence
@@ -48,9 +51,11 @@ Because all users share the single container UID (1000), my-jcloud acts as a str
 
 ## 4. Quota Enforcement & Post-Sync Reconciliation
 
-• Pre-Check: If user.quota_bytes >= 0 and user.used_bytes >= user.quota_bytes, reject push transfers (!argv.contains("--sender")) immediately before spawning rsync.
-• Post-Sync Hook: When rsync exits with status 0 after a write/push operation:
-	1. Update ssh_keys.last_used_at in SQLite.
-	2. Trigger storage::indexer::reconcile_user_files(user_id) in a background Tokio task.
-	3. The indexer walks /data/users/<username>/files/, computes updated ETags and used_bytes, inserts/updates files_metadata rows, and deletes rows for removed files.
-	4. Connected Nextcloud desktop/mobile clients detect the new root folder ETag on their next `PROPFIND` poll and sync the rsynced changes automatically.
+• Pre-Check: If `user.quota_bytes >= 0` and `user.used_bytes >= user.quota_bytes`, reject push transfers (`!argv.contains("--sender")`) immediately before spawning rsync (`src/ssh_rsync/mod.rs`).
+• Key-use tracking: `ssh_keys.last_used_at` is refreshed at SSH public-key **authentication**, not on transfer exit (`src/ssh_rsync/mod.rs::authenticate`).
+• Post-Sync Reconciliation (`impl Drop for RsyncHandler`): when the SSH connection that bridged an `rsync --server` channel goes away — **regardless of the transfer's exit status** — a background Tokio task re-indexes the user:
+	1. Snapshot the user's public shares (the prune below cascade-deletes them with the old index rows even though rsync left the files themselves in place).
+	2. Prune all `files_metadata` rows for the user (rsync may have deleted files on disk).
+	3. Rebuild the index via `webdav::storage::sync_tree` (ETags, sizes, mtimes), restore the share snapshot, and recompute `used_bytes` (quota).
+	Only connections that actually bridged an rsync channel are marked dirty; an auth-only connection or port scan costs nothing. Documented tradeoff (in the code): out-of-band disk drift heals after a real rsync or a manual `POST /admin/reindex`, not on every connection.
+• Connected Nextcloud desktop/mobile clients detect the new root folder ETag on their next `PROPFIND` poll and sync the rsynced changes automatically.

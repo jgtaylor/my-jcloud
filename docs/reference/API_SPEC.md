@@ -2,9 +2,9 @@
 
 > **Status:** REFERENCE · edit in place, keep in sync with code.
 > **Authoritative for:** every HTTP endpoint and its JSON/XML contract.
-> **Last verified:** 2026-12-25 · commit `103b42f` (main, 0.1.0-9: iOS-parity
-> batch — media-search `nc:` fields, files_sharing capabilities,
-> directEditing + shares OCS APIs).
+> **Last verified:** 2026-12-26 · commit `388b3e1` (main; docs-audit sync —
+> adds `/files/details`, `/healthz`, the DAV avatars route; video-frame +
+> SVG preview corrections).
 
 This document is the authoritative inventory of every HTTP surface `my-jcloud`
 exposes, with request/response details for the endpoints that carry structured
@@ -250,18 +250,32 @@ seeking working.
 ### 2.14 `GET /files/thumb?file=<rel>&w=<px>` — cached thumbnail
 
 Returns a cached JPEG thumbnail (`image/jpeg`, with `ETag`; `If-None-Match`
-revalidation gets 304). `w` is the target width in pixels. `404` for missing
-files, directories, non-media types, and audio without cover art — the UI
-hides the image and falls back to the download URL. The cached copy is
+revalidation gets 304). `w` is the target width in pixels. Media handling:
+images are decoded/resized directly; **video files** get one representative
+frame via the system `ffmpeg` (seek point from the parsed `Duration`
+metadata; absent ffmpeg degrades to a placeholder); **SVGs** are rasterized
+with `resvg`. `404` for missing files, directories, non-media types, and
+audio without cover art — the UI hides the image and falls back to the
+download URL. The cached copy is
 validated before the source file is read, so a repeat request never re-reads
 the original.
 
 ### 2.15 `GET /index.php/core/preview?fileId=<id>&x=<px>&y=<px>` — Nextcloud core preview
 
-The same cached JPEG, addressed by `oc:fileid` instead of a path (the iOS
-Photos grid). `x`/`y` default to 1024; the larger dimension is used as the
-target width. `400` without `fileId`, `404` for unknown ids or non-previewable
-types (no video frame extraction).
+The same cached JPEG pipeline as `/files/thumb` (including video frames via
+ffmpeg and SVG rasterization), addressed by `oc:fileid` instead of a path
+(the iOS Photos grid). `x`/`y` default to 1024; the larger dimension is used
+as the target width (clamped 16–1024). `400` without `fileId`, `404` for
+unknown ids or non-previewable types.
+
+### 2.16 `GET /files/details?file=<rel>` — details-pane fragment
+
+HTML fragment backing the file browser's details pane
+(`src/web/files/media.rs::details_fragment`): name, MIME, size, mtime,
+permission octal, a `/files/thumb` link for image/audio kinds, and the
+gathered media-metadata rows (EXIF/ID3/BMFF/EBML via `jcloud-media`, cached
+under `<data_dir>/` keyed by mtime+size). `400` without `file`; `404` for a
+missing path or a directory ("details expect a file").
 
 ---
 
@@ -285,6 +299,9 @@ A download (root file, child file, or folder zip) increments the share's
 
 ## 4. WebDAV, OCS, discovery, Login Flow
 
+- `GET /healthz` — health probe (database connectivity): `200
+  {"status":"ok"}` or `503 {"status":"degraded"}`; backs the container
+  `HEALTHCHECK` (`src/api/status.rs`).
 - `GET /status.php` — installation status (`installed=true`).
 - `/remote.php/dav/files/{username}/**` — files tree (PROPFIND/GET/PUT/HEAD/
   DELETE/MKCOL/MOVE/COPY/POST file-moves, ranges, `If`/`If-Match`/
@@ -319,11 +336,14 @@ A download (root file, child file, or folder zip) increments the share's
   (a stock Nextcloud folds them into the DAV root the same way). Other
   methods on unknown paths keep the default empty 404. API prefixes are
   never storage paths: unknown `ocs/` URLs answer the OCS 404 envelope
-  (`<status>failed</status>`, `<statuscode>404</statuscode>`), and unknown
-  `index.php/` / `apps/` / `core/` URLs a plain empty 404 (CS5).
-- `/index.php/avatar/{user}/{size}` and legacy `/avatar/{user}/{size}` —
+  (`<status>failed</status>`, `<statuscode>404</statuscode>`) for any
+  method, and unknown `index.php/` / `apps/` / `core/` URLs a plain empty
+  404 (CS5).
+- `/index.php/avatar/{user}/{size}`, legacy `/avatar/{user}/{size}`, and
+  `/remote.php/dav/avatars/{user}/{size}` (the iOS share-sheet shape) —
   generated initials-on-color PNG avatars (CS3), public, size clamped
-  16–1024, strong ETag + 304, unknown user 404.
+  16–1024 (smaller clamps up, larger clamps down so a crafted URL cannot
+  allocate an unbounded image), strong ETag + 304, unknown user 404.
 - `/ocs/v2.php/apps/dashboard/api/v1/widgets` and `.../widget-items` —
   protocol-valid empty data (CS4); unknown `/ocs/{v1,v2}.php/apps/...`
   routes answer the OCS 404 envelope.

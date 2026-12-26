@@ -2,10 +2,15 @@
 
 > **Status:** REFERENCE · edit in place, keep in sync with code.
 > **Authoritative for:** how the system is wired together (topology, protocols, data flow).
-> **Last verified:** 2026-12-25 · commit `c198388` (main).
+> **Last verified:** 2026-12-26 · commit `388b3e1` (main; docs-audit sync —
+> namespace URIs, module list, rsync reconciliation, archive naming,
+> deploy paths).
 
 ## 1. High-Level Topology
 `my-jcloud` runs as a single rootless Podman container behind Caddy and Authelia.
+It can equally run as a native Debian package (`/usr/bin/my-jcloud`, hardened
+systemd unit, state in `/var/lib/my-jcloud` — see
+`docs/reference/CONFIG_AND_PODMAN.md` §6); the topology below is unchanged.
 
 ```text
 [Nextcloud Desktop/Mobile] ──(HTTPS + Basic Auth/App Token)──┐
@@ -23,7 +28,7 @@
 ```
 
 ## 2. Caddy & Authelia Integration Strategy
-Rather than compiling external plugins into Caddy or Authelia, `my-jcloud` integrates cleanly via standard reverse-proxy patterns and ships ready-to-use configuration modules (`deploy/caddy/` and `deploy/authelia/`):
+Rather than compiling external plugins into Caddy or Authelia, `my-jcloud` integrates cleanly via standard reverse-proxy patterns and ships ready-to-use configuration modules (`deploy/Caddyfile` and `deploy/authelia/`):
 - **Web UI (`/` and `/admin/*`):** Protected by Caddy's `forward_auth` pointing to Authelia. Authelia injects `Remote-User`, `Remote-Email`, and `Remote-Groups`. `my-jcloud` auto-provisions or maps the user on login.
 - **Authelia-optional fallback:** Authelia is supported but not required. When no `Remote-User` headers arrive (Authelia down, or a direct connection), the web UI serves its own Nextcloud-style login page at `/login`: passwords are Argon2id-hashed on the `users` row (`password_hash`), and successful logins issue an HMAC-signed session cookie (`auth.session_secret`, persisted under `<data_dir>/db/session_secret`). All pages require SSO headers *or* a local session; otherwise they redirect to `/login`. While no local password exists, the first login bootstraps the admin account.
 - **Files browser JSON API:** the All Files page is a client-rendered shell; its tree view, detail pane, context menu, drag-and-drop upload, and in-browser editor talk to a small JSON API under `/files/*` (`/files/tree`, `/files/meta`, `/files/edit`, `/files/share`, `/files/share-delete`, plus JSON-mode responses from the existing mkdir/delete/upload/share forms via `Accept: application/json`) — full contracts in `docs/reference/API_SPEC.md`.
@@ -39,15 +44,15 @@ To support official Nextcloud desktop/mobile clients without full Nextcloud bloa
    - `POST /index.php/login/v2` (generates poll token + login URL)
    - `POST /index.php/login/v2/poll` (returns server URL, loginName, appPassword)
 3. **WebDAV Storage Engine (`/remote.php/dav/files/{user}/*`):**
-   - Standard methods: `PROPFIND`, `GET`, `PUT`, `DELETE`, `MKCOL`, `COPY`, `MOVE`, `HEAD`.
-   - Nextcloud custom XML properties: `{http://owncloud.org}id`, `{http://owncloud.org}permissions`, `{http://owncloud.org}size`, `{http://nextcloud.org}has-preview`, `{DAV:}getetag`, `{DAV:}getlastmodified`.
+   - Standard methods: `PROPFIND`, `GET`, `PUT`, `DELETE`, `MKCOL`, `COPY`, `MOVE`, `HEAD`, `PROPPATCH` (toggles `oc:favorite`); `SEARCH`/`REPORT` (`d:basicsearch`, `oc:search-files`, `oc:filter-files`) answered from the index (`src/webdav/reports.rs`). Full inventory: `docs/reference/API_SPEC.md` §4.
+   - Nextcloud custom XML properties: `{http://owncloud.org/ns}id`, `{http://owncloud.org/ns}permissions`, `{http://owncloud.org/ns}size`, `{http://nextcloud.org/ns}has-preview`, `{DAV:}getetag`, `{DAV:}getlastmodified`.
    - Chunked Uploads (`/remote.php/dav/uploads/{user}/{upload_id}/*`): Required by Nextcloud desktop/mobile clients for large files.
 
 ## 4. Rsync-over-SSH Capability
 - Runs an embedded, lightweight SSH server (`russh`) on port `2222` (configurable) inside the Actix/Tokio runtime, spawning the container's native `rsync --server` binary over stdio.
 - **Security & Isolation:** Users authenticate via SSH public keys managed in the `my-jcloud` web UI.
 - **Command Restriction:** Only `rsync --server` commands are permitted. All paths are chrooted/jailed strictly to `/data/users/<username>/files/`.
-- **Sync Reconciliation:** Upon rsync completion, a post-transfer hook triggers a lightweight directory scan for that user to update SQLite ETags and file IDs so Nextcloud WebDAV clients immediately detect changes made via rsync.
+- **Sync Reconciliation:** When the SSH connection that bridged the transfer goes away (independent of the transfer's exit status), a background task re-indexes the user's tree — prune stale rows, rebuild ETags/sizes, restore the share snapshot, recompute quota — so Nextcloud WebDAV clients immediately detect changes made via rsync (`impl Drop for RsyncHandler`, `src/ssh_rsync/mod.rs`).
 
 ## 5. Directory Structure on Disk
 
@@ -62,7 +67,7 @@ To support official Nextcloud desktop/mobile clients without full Nextcloud bloa
 │       ├── uploads/            # Temporary chunks for WebDAV chunked uploads
 │       └── trashbin/           # Soft-deleted files (optional retention)
 └── archives/
-    └── <username>_<ts>.tar.zst # Off-boarded user archives
+    └── <username>-<ts>.tar.zstd # Admin-archive user trees (zstd tarballs)
 ```
 
 ## 6. Repository Layout (Workspace)
@@ -73,8 +78,8 @@ plus one library member:
 ```text
 my-jcloud/
 ├── Cargo.toml                  # workspace manifest + [workspace.dependencies]
-├── src/                        # the my-jcloud binary crate (api/, webdav/,
-│                               #   admin/, auth/, db/, ssh_rsync/, config/, web/)
+├── src/                        # the my-jcloud binary crate (api/, auth/,
+│                               #   config/, db/, ssh_rsync/, web/, webdav/)
 ├── crates/
 │   └── jcloud-media/           # media metadata extraction (EXIF/ID3/MP4/
 │                               #   EBML/RIFF/FLAC), no ffmpeg — see

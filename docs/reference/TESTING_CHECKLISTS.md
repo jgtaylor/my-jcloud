@@ -2,7 +2,8 @@
 
 > **Status:** REFERENCE · **Authoritative for:** how to stand up a pristine
 > test instance and what to verify by hand ·
-> **Last verified:** 2026-12-21 · commit `4318c63` (main)
+> **Last verified:** 2026-12-26 · commit `388b3e1` (main; docs-audit sync —
+> cited automation test names re-verified against `tests/web_ui.rs`)
 
 Extracted on 2026-12-21 from `docs/history/IRL_TESTS.md` during the docs
 reorg so the session log stays log-shaped. Section refs like "§2.6t" point
@@ -77,7 +78,9 @@ coverage lives in `tests/web_ui.rs` (`files_tree_and_meta_json`,
 `file_editor_roundtrip`, `share_json_create_and_revoke`,
 `upload_multi_file_interleaved_mtimes`,
 `upload_directory_tree_preserves_structure`,
-`files_create_rename_delete_flow`, `trashbin_restore_and_purge`).
+`files_create_rename_delete_flow`, `trashbin_restore_and_purge`); the suite
+has since grown to 29 tests — the names above are the ones covering these
+checklist items.
 
 Sign in (SSO headers, `/login`, or bootstrap), then open `/files`.
 
