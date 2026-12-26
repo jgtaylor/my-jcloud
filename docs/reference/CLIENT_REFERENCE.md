@@ -1,8 +1,9 @@
 # CLIENT_REFERENCE — Nextcloud client dogfood (iOS Photos/Media focus)
 
-**Last verified:** 2026-12-26 @ `8a84f7c` (RC-7 video-preview OOM fix
-committed; 0.1.0-16 packaging + deploy pending — see §6 RC-7 + §7 F-6;
-member wire-format capture + on-device confirmation still open)
+**Last verified:** 2026-12-26 @ `154c60d` (0.1.0-16 deployed on cloud1
+21:51 CET and production-proven — OOM averted; album pipeline verified
+end-to-end server-side, Round 3 addendum under §7 F-2 — on-device album
+confirmation + member wire-format capture still open)
 **Status:** living investigation log + memory for client-compat work. This doc
 is the working record of the 2026-12-26 dogfood session: what the clients did,
 what the server answered, why the iOS Photos experience is wrong, and the fix
@@ -218,6 +219,38 @@ Verified: webdav suite 42/42, `cargo test --workspace` 145/145, clippy 0
 warnings, `cargo fmt --check` clean at `b2e09c2`. **Still open:** member
 add/remove wire format (501 + journal, unchanged) and on-device
 confirmation of album rendering — rides the next dogfood session / V5 gate.
+
+**Round 3 addendum (2026-12-26, dogfood of `0.1.0-16` / `154c60d`, client
+log 22:13–22:15 CET):** the album pipeline is now verified end-to-end
+against production — the server side is proven correct; only on-device
+confirmation remains.
+
+- User-created albums from the album tab work: `MKCOL
+  …/albums/Fake%20dates/` and `…/I%20did%20open%20yhe%20album%20thing/` →
+  **201** (~16 ms each); rows land in `photos_albums` (ids 7, 8).
+  `photos_album_members` still empty — member add/remove remains 501/unobserved.
+- The album PROPFIND listing grows with each creation: 2511 B (5 albums) →
+  2948 B (6) → 3425 B (7). Both new albums list with correct hrefs
+  (`Fake%20dates/`, `I%20did%20open%20yhe%20album%20thing/`) and 200
+  propstats (`d:displayname`, `d:resourcetype`, `nc:nbItems`); the grouped
+  404 propstat covers `nc:last-photo`/`location`/`dateRange`/`collaborators`.
+- Wire-shape proof: the server serves a **fixed propstat set** regardless of
+  the request (a `nc:nbItems`-only PROPFIND returns a byte-identical body);
+  the bundled 35.3.1 client requests 5 `nc:` properties, current NextcloudKit
+  main requests 6 (+`nc:original-name`) — both are satisfied.
+- Client source audit (NextcloudKit `NextcloudKit+Albums.swift`
+  `parseAlbumsXML`; iOS client `AlbumsManager.refreshAlbums`,
+  `NCManageDatabase+Albums.replaceAlbums/getAlbums`): no capability gate —
+  the Album tab is unconditional in `Main.storyboard`; no filtering —
+  `parseAlbumsXML` skips only the collection itself (pathComponents
+  equality) and reads the first 200 propstat, ignoring 404s; album id is
+  derived from account+href, so `oc:id` is not required.
+- `sharedalbums/` and `places/` collections answer 207 with an empty
+  collection — graceful; the client keeps its cached shared list on failure.
+
+**Still open (supersedes the Round 2 note):** on-device confirmation that
+the album grid renders — every server-observable link of the chain is now
+proven; and the member add/remove wire format (501 + journal, unchanged).
 
 ### RC-4 (data hygiene): 3 `jpg~` conflict leftovers, server-only
 
