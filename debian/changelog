@@ -1,3 +1,19 @@
+my-jcloud (0.1.0-17) unstable; urgency=medium
+
+  * F-2c album propstat fix (e3c65ec): the iOS Albums tab rendered its
+    empty state despite the server listing every album. Root cause: the
+    client release that ships (Nextcloud iOS 35.3.1, pinned
+    NextcloudKit 7.8.2) reads element["d:propstat"] once per response;
+    with two <d:propstat> children SwiftyXMLParser yields a sequence
+    accessor, the follow-up subscript fails, the status check sees "" and
+    EVERY album is silently skipped. album_propstat now emits exactly one
+    200 propstat per response; value-less properties (nc:location,
+    nc:collaborators, nc:last-photo/nc:dateRange on empty albums) go in
+    as empty elements inside it. F-2b test assertions flipped RED first,
+    then GREEN; suite 162/162, clippy clean.
+
+ -- Joshua Taylor <sonicbphuct@gmail.com>  Sat, 26 Dec 2026 22:35:22 +0100
+
 my-jcloud (0.1.0-16) unstable; urgency=medium
 
   * RC-7 video-preview OOM fix (8a84f7c): the iOS grid's preview burst
