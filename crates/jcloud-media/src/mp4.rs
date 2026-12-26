@@ -158,6 +158,22 @@ fn mvhd_timescale_duration(box_body: &[u8]) -> Option<(u32, u64)> {
     }
 }
 
+/// Duration in seconds from a whole ISO BMFF container (`moov` → `mvhd`).
+pub(crate) fn mp4_duration(data: &[u8]) -> Option<f64> {
+    let moov = first_child(data, b"moov")?;
+    mp4_duration_from_moov_body(moov)
+}
+
+/// Duration in seconds from a `moov` box BODY — for windowed callers that
+/// located the box first (RC-7: an 11 GB phone video's `moov` sits at the
+/// end of the file, and slurping the whole file just to read one `mvhd`
+/// OOMed the 15 GB host).
+pub(crate) fn mp4_duration_from_moov_body(moov_body: &[u8]) -> Option<f64> {
+    let mvhd = first_child(moov_body, b"mvhd")?;
+    let (timescale, duration) = mvhd_timescale_duration(mvhd)?;
+    (timescale != 0).then(|| duration as f64 / timescale as f64)
+}
+
 #[derive(Default)]
 struct TrackData {
     handler: String,
@@ -434,5 +450,36 @@ mod tests {
         v.extend_from_slice(&bx(b"free", b"coverageXXXX"));
         v.extend_from_slice(&data_box(1, b"GARBAGE"));
         assert!(mp4_cover(&v).is_none());
+    }
+
+    // ---- RC-7: bounded duration lookup (video-preview OOM fix) ----
+
+    fn synth_mvhd(timescale: u32, duration: u32) -> Vec<u8> {
+        // mvhd v0 body: version/flags + ctime + mtime + timescale + duration
+        let mut body = vec![0u8; 12];
+        body.extend_from_slice(&timescale.to_be_bytes());
+        body.extend_from_slice(&duration.to_be_bytes());
+        bx(b"mvhd", &body)
+    }
+
+    #[test]
+    fn mp4_duration_reads_mvhd_from_whole_buffer() {
+        let mut v = bx(b"ftyp", b"isom\0\0\0\0isom");
+        v.extend_from_slice(&bx(b"moov", &synth_mvhd(1000, 42_000)));
+        assert_eq!(mp4_duration(&v), Some(42.0));
+    }
+
+    #[test]
+    fn mp4_duration_from_moov_body_skips_box_header() {
+        // Windowed callers hand over the moov BODY (its 8-byte header is
+        // consumed before the bounded read); mvhd must still be found.
+        let moov_body = synth_mvhd(90_000, 180_000);
+        assert_eq!(mp4_duration_from_moov_body(&moov_body), Some(2.0));
+    }
+
+    #[test]
+    fn mp4_duration_none_without_moov() {
+        let v = bx(b"ftyp", b"isom\0\0\0\0isom");
+        assert_eq!(mp4_duration(&v), None);
     }
 }

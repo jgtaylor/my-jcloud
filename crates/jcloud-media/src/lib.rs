@@ -12,6 +12,10 @@
 //! - **Video/containers**: ISO BMFF (MP4/M4A/MOV) box walk (brands,
 //!   duration, codec entries with dimensions, iTunes tags), Matroska/WebM
 //!   EBML walk (codec names, duration, title tags, video dimensions).
+//! - **Bounded duration**: [`duration_secs`] reads head/tail windows
+//!   instead of the whole file, so previewing a multi-GB phone video does
+//!   not OOM the host (RC-7); [`gather`] degrades oversized files to a
+//!   duration-only entry for the same reason.
 //!
 //! Everything is best-effort: unparseable files simply yield no entries, and
 //! the viewer always renders what it got.
@@ -148,8 +152,99 @@ pub fn media_kind(name: &str, mime: &str) -> Option<&'static str> {
         })
 }
 
+/// Files up to this size are metadata-scanned with a single whole-file
+/// read; larger ones take the bounded window path instead (RC-7: a 12 GB
+/// phone video preview used to slurp the whole file and OOM the 15 GB
+/// host). Containers the bounded lookup covers degrade to duration-only
+/// entries; other oversized formats yield no entries.
+const GATHER_INLINE_LIMIT: u64 = 64 << 20;
+
+/// Head/tail window sizes for the bounded duration lookup (RC-7).
+const HEAD_WINDOW: usize = 1 << 20; // 1 MiB — covers fast-start `moov`
+const TAIL_WINDOW: usize = 32 << 20; // 32 MiB — camera-recorded `moov`-at-end
+const MOOV_BODY_READ: usize = 1 << 20; // `mvhd` is the first `moov` child
+
+/// Container duration in seconds with BOUNDED reads (RC-7 OOM fix):
+/// ISO BMFF via a head window (fast-start `moov`) or a backwards tail
+/// scan (camera recordings write `mdat` first, `moov` last — iPhone
+/// videos); Matroska/WebM via a head-window element scan. `None` for
+/// unknown or unparseable containers — callers fall back (the preview
+/// path seeks to 1 s). Never slurps the whole file.
+pub fn duration_secs(path: &Path) -> Option<f64> {
+    let ext = path
+        .extension()
+        .map(|e| e.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    let mut file = std::fs::File::open(path).ok()?;
+    let len = file.metadata().map(|m| m.len()).ok()?;
+    match ext.as_str() {
+        "mp4" | "m4a" | "m4v" | "mov" | "mp4v" | "3gp" | "3g2" => {
+            mp4_duration_bounded(&mut file, len)
+        }
+        "mkv" | "webm" | "mka" | "ogv" => {
+            use std::io::{Read, Seek};
+            let mut head = vec![0u8; HEAD_WINDOW.min(len as usize)];
+            file.seek(std::io::SeekFrom::Start(0)).ok()?;
+            file.read_exact(&mut head).ok()?;
+            ebml::ebml_duration(&head)
+        }
+        _ => None,
+    }
+}
+
+/// Windowed ISO BMFF duration: head window first (fast-start `moov`),
+/// then a backwards scan of the tail window for a plausible `moov` box
+/// header (camera recordings put `moov` last). The located box's first
+/// [`MOOV_BODY_READ`] bytes are read — `mvhd` is `moov`'s first child,
+/// so the whole (potentially hundreds-of-MB) `moov` never has to be.
+fn mp4_duration_bounded(file: &mut std::fs::File, len: u64) -> Option<f64> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut head = vec![0u8; HEAD_WINDOW.min(len as usize)];
+    file.seek(SeekFrom::Start(0)).ok()?;
+    file.read_exact(&mut head).ok()?;
+    if len <= HEAD_WINDOW as u64 {
+        return mp4::mp4_duration(&head);
+    }
+    if let Some(d) = mp4::mp4_duration(&head) {
+        return Some(d);
+    }
+    // `moov`-at-end: scan the tail window for a plausible box header.
+    let tail_len = TAIL_WINDOW.min(len as usize);
+    let mut tail = vec![0u8; tail_len];
+    file.seek(SeekFrom::End(-(tail_len as i64))).ok()?;
+    file.read_exact(&mut tail).ok()?;
+    let tail_start = len - tail_len as u64;
+    // A candidate `moov` fourcc at offset `f` implies the box header
+    // (size field) at `f - 4` and the box body at `f + 4`.
+    let mut i = tail.len();
+    while i >= 12 {
+        if tail[i - 8..i - 4] == *b"moov" {
+            let box_start = tail_start + (i - 12) as u64;
+            let size = util::be_u32(&tail, i - 12) as u64;
+            if size >= 8 && size <= len - box_start {
+                let body_len = (size - 8).min(MOOV_BODY_READ as u64) as usize;
+                let mut body = vec![0u8; body_len];
+                if file.seek(SeekFrom::Start(box_start + 8)).is_ok()
+                    && file.read_exact(&mut body).is_ok()
+                    && let Some(d) = mp4::mp4_duration_from_moov_body(&body)
+                {
+                    return Some(d);
+                }
+            }
+        }
+        i -= 1;
+    }
+    None
+}
+
 /// Collect text-based metadata for a media file (see module docs). Empty
 /// when the format is unknown or carries no parseable metadata.
+///
+/// Files above [`GATHER_INLINE_LIMIT`] are NOT slurped (RC-7): containers
+/// the bounded [`duration_secs`] lookup covers answer with a single
+/// duration entry; everything else yields no entries. In practice the
+/// oversized files are phone videos, and the viewer only needs the
+/// duration there.
 pub fn gather(path: &Path) -> Vec<MetaEntry> {
     let ext = path
         .extension()
@@ -158,6 +253,12 @@ pub fn gather(path: &Path) -> Vec<MetaEntry> {
     let Some(parser) = PARSERS.iter().find(|(e, _)| *e == ext).map(|(_, p)| p) else {
         return Vec::new();
     };
+    let len = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    if len > GATHER_INLINE_LIMIT {
+        return duration_secs(path)
+            .map(|s| vec![util::entry("Duration", util::fmt_duration(s))])
+            .unwrap_or_default();
+    }
     let data = match std::fs::read(path) {
         Ok(d) => d,
         Err(_) => return Vec::new(),
@@ -257,5 +358,101 @@ mod tests {
                 "gather parses {ext:?} but RECOGNIZED_EXTS does not classify it"
             );
         }
+    }
+
+    // ---- RC-7: bounded duration lookup + large-file gather ----
+
+    fn fixture(name: &str) -> std::path::PathBuf {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures")
+            .join(name)
+    }
+
+    fn tmp_file(name: &str, bytes: &[u8]) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("jcloud-media-tests-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(name);
+        std::fs::write(&path, bytes).unwrap();
+        path
+    }
+
+    #[test]
+    fn duration_secs_faststart_mov() {
+        // moov at offset 24 of the fixture: the head window finds it
+        // directly (fast-start muxing).
+        let d = duration_secs(&fixture("video_faststart.mov")).expect("faststart duration");
+        assert!((d - 3.0).abs() < 0.5, "got {d}");
+    }
+
+    #[test]
+    fn duration_secs_moov_at_end_mov() {
+        // moov at 99.8% of the fixture (camera-style muxing): the head
+        // window misses it and the tail scan must locate the box.
+        let d = duration_secs(&fixture("video_moov_end.mov")).expect("moov-end duration");
+        assert!((d - 60.0).abs() < 1.0, "got {d}");
+    }
+
+    #[test]
+    fn duration_secs_none_for_garbage_and_unknown_ext() {
+        let junk = tmp_file("junk.mov", b"not an mp4 at all, just bytes");
+        assert_eq!(duration_secs(&junk), None);
+        std::fs::remove_file(&junk).ok();
+        let txt = tmp_file("notes.txt", b"hello");
+        assert_eq!(duration_secs(&txt), None);
+        std::fs::remove_file(&txt).ok();
+    }
+
+    #[test]
+    fn duration_secs_tail_scan_on_synthetic_file() {
+        // ftyp + 2 MiB mdat + moov[mvhd]: the 1 MiB head window misses the
+        // moov; the tail scan must find it. ts=1000, dur=42000 -> 42 s.
+        fn box_(fourcc: &[u8; 4], body: &[u8]) -> Vec<u8> {
+            let mut v = Vec::with_capacity(8 + body.len());
+            v.extend_from_slice(&((8 + body.len()) as u32).to_be_bytes());
+            v.extend_from_slice(fourcc);
+            v.extend_from_slice(body);
+            v
+        }
+        let mut mvhd_body = vec![0u8; 12];
+        mvhd_body.extend_from_slice(&1000u32.to_be_bytes());
+        mvhd_body.extend_from_slice(&42_000u32.to_be_bytes());
+        let mvhd = box_(b"mvhd", &mvhd_body);
+        let moov = box_(b"moov", &mvhd);
+        let mdat_len = 2 * 1024 * 1024;
+        let mut buf = box_(b"ftyp", b"isom\0\0\0\0isom");
+        buf.extend_from_slice(&box_(b"mdat", &vec![0u8; mdat_len]));
+        buf.extend_from_slice(&moov);
+        let path = tmp_file("synthetic_tailscan.mov", &buf);
+        let d = duration_secs(&path).expect("tail-scan duration");
+        assert!((d - 42.0).abs() < 0.01, "got {d}");
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn gather_large_file_is_bounded_to_duration() {
+        // RC-7: above GATHER_INLINE_LIMIT the viewer metadata path must not
+        // slurp the file — it answers with the duration-only entry instead.
+        fn box_(fourcc: &[u8; 4], body: &[u8]) -> Vec<u8> {
+            let mut v = Vec::with_capacity(8 + body.len());
+            v.extend_from_slice(&((8 + body.len()) as u32).to_be_bytes());
+            v.extend_from_slice(fourcc);
+            v.extend_from_slice(body);
+            v
+        }
+        let mut mvhd_body = vec![0u8; 12];
+        mvhd_body.extend_from_slice(&1000u32.to_be_bytes());
+        mvhd_body.extend_from_slice(&42_000u32.to_be_bytes());
+        let moov = box_(b"moov", &box_(b"mvhd", &mvhd_body));
+        let mut buf = box_(b"ftyp", b"isom\0\0\0\0isom");
+        buf.extend_from_slice(&moov);
+        // Pad past the 64 MiB inline limit with a trailing mdat.
+        let pad = (65 * 1024 * 1024) - buf.len();
+        buf.extend_from_slice(&box_(b"mdat", &vec![0u8; pad]));
+        let path = tmp_file("synthetic_large.mp4", &buf);
+        let entries = gather(&path);
+        assert_eq!(entries.len(), 1, "{entries:?}");
+        assert_eq!(entries[0].label, "Duration");
+        assert_eq!(entries[0].value, "0:42");
+        std::fs::remove_file(&path).ok();
     }
 }

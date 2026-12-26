@@ -214,6 +214,47 @@ fn ebml_string(body: &[u8]) -> String {
         .to_string()
 }
 
+/// Bounded duration lookup over an EBML head window (RC-7): scans for the
+/// `Duration` element (id 0x4489, 8-byte float) and an optional
+/// `TimestampScale` (id 0x2AD7B1) instead of walking the whole document —
+/// the video-preview path must not slurp a multi-GB Matroska file just for
+/// the seek point. `seconds = ticks * scale / 1e9` (same formula as
+/// [`ebml_meta`]); `None` when the window carries no usable Duration
+/// (live/misordered muxes) — callers fall back to a default seek.
+pub(crate) fn ebml_duration(head: &[u8]) -> Option<f64> {
+    let mut ticks: Option<f64> = None;
+    let mut scale: Option<f64> = None;
+    let mut i = 0;
+    while i + 2 < head.len() {
+        // Duration: id [0x44 0x89], size VINT 0x88 (8 bytes), 8-byte float.
+        if head[i] == 0x44 && head[i + 1] == 0x89 && i + 11 <= head.len() && head[i + 2] == 0x88 {
+            let mut b = [0u8; 8];
+            b.copy_from_slice(&head[i + 3..i + 11]);
+            ticks = Some(f64::from_bits(u64::from_be_bytes(b)));
+            i += 11;
+            continue;
+        }
+        // TimestampScale: id [0x2A 0xD7 0xB1], size VINT (1..=8 bytes), BE int.
+        if head[i] == 0x2A && head[i + 1] == 0xD7 && head[i + 2] == 0xB1 && i + 4 <= head.len() {
+            let size_byte = head[i + 3];
+            if (0x80..=0x8F).contains(&size_byte) {
+                let len = (size_byte & 0x7F) as usize;
+                if (1..=8).contains(&len) && i + 4 + len <= head.len() {
+                    let mut b = [0u8; 8];
+                    b[8 - len..].copy_from_slice(&head[i + 4..i + 4 + len]);
+                    scale = Some(u64::from_be_bytes(b) as f64);
+                    i += 4 + len;
+                    continue;
+                }
+            }
+        }
+        i += 1;
+    }
+    let ticks = ticks?;
+    let seconds = ticks * scale.unwrap_or(1_000_000.0) / 1e9;
+    (seconds.is_finite() && seconds > 0.0).then_some(seconds)
+}
+
 /// Walk an EBML/Matroska/WebM document and extract metadata: duration,
 /// title, muxer info, track codec names and video dimensions, plus any
 /// `SimpleTag` name/value pairs. Best-effort — unparseable files yield an
@@ -430,5 +471,34 @@ mod tests {
                 (n & 0xFF) as u8,
             ]
         }
+    }
+
+    // ---- RC-7: bounded (head-window) duration scan ----
+
+    #[test]
+    fn ebml_duration_scans_head_window_default_scale() {
+        // Duration (id 0x4489, size VINT 0x88 = 8 bytes, 8-byte float) in
+        // TimestampScale ticks; without a TimestampScale element the scale
+        // defaults to 1e6 ns/tick: 5000 ticks -> 5.0 s.
+        let mut buf = vec![0x44, 0x89, 0x88];
+        buf.extend_from_slice(&5000.0f64.to_bits().to_be_bytes());
+        assert_eq!(ebml_duration(&buf), Some(5.0));
+    }
+
+    #[test]
+    fn ebml_duration_honours_timestamp_scale() {
+        // Duration 7 ticks with TimestampScale (id 0x2AD7B1) = 1e9 ns/tick
+        // -> 7.0 s.
+        let mut buf = vec![0x44, 0x89, 0x88];
+        buf.extend_from_slice(&7.0f64.to_bits().to_be_bytes());
+        buf.extend_from_slice(&[0x2A, 0xD7, 0xB1, 0x84]); // size VINT 0x84 = 4 bytes
+        buf.extend_from_slice(&1_000_000_000u32.to_be_bytes());
+        assert_eq!(ebml_duration(&buf), Some(7.0));
+    }
+
+    #[test]
+    fn ebml_duration_none_without_duration_element() {
+        let buf = b"some ebml bytes without a duration element".to_vec();
+        assert_eq!(ebml_duration(&buf), None);
     }
 }

@@ -11,7 +11,7 @@
 use std::path::Path;
 
 use actix_web::{HttpRequest, HttpResponse, ResponseError, web};
-use jcloud_media::{cover_art, decode_image, gather, media_kind, parse_duration_secs};
+use jcloud_media::{cover_art, decode_image, duration_secs, media_kind};
 
 use crate::{config::AppConfig, error::AppError, web::web_context, webdav::storage};
 
@@ -148,13 +148,12 @@ pub async fn thumb(
 /// One representative video frame as JPEG via the system `ffmpeg`
 /// (debian/control Recommends; absent ffmpeg → the caller's error
 /// mapping degrades the grid to a placeholder, as before). Seeks to ~10%
-/// of the container duration (jcloud-media metadata) so the frame skips
-/// the fade-in; 1s when the duration is unknown or unparseable.
+/// of the container duration via the bounded `duration_secs` lookup (RC-7:
+/// the old whole-file `gather` slurp OOMed the host on multi-GB phone
+/// videos) so the frame skips the fade-in; 1s when the duration is
+/// unknown or unparseable.
 fn video_frame_jpeg(abs: &Path, width: u32) -> Result<Vec<u8>, AppError> {
-    let seek = gather(abs)
-        .iter()
-        .find(|e| e.label == "Duration")
-        .and_then(|e| parse_duration_secs(&e.value))
+    let seek = duration_secs(abs)
         .map(|d| (d * 0.1).clamp(0.5, 30.0))
         .unwrap_or(1.0);
     let out = std::process::Command::new("ffmpeg")
