@@ -1,3 +1,29 @@
+my-jcloud (0.1.0-15) unstable; urgency=medium
+
+  * Round 2 album-rendering fixes (post-deploy dogfood of 0.1.0-14):
+    album 207 XML prolog stray backslash (697f64d), percent-decoded
+    album names at MKCOL (efb45a0), client-requested property set
+    incl. nc:last-photo / nc:nbItems / nc:location / nc:dateRange /
+    nc:collaborators with a grouped 404 propstat for value-less
+    properties (f87066d). Fixes the empty Albums tab.
+  * SEARCH page-size override (b4baa8d, e091d6f): effective page =
+    max(X-NC-Paginate-Count, d:nresults) — the iOS client's 1000-row
+    pages are no longer truncated to 200 (~47 -> ~10 round trips for a
+    9,000-file library; the client never echoes the paginate token).
+    MAX_LIMIT 500 -> 2000, which also lifts the cap for non-paginate
+    nresults>500 requests.
+  * HEIC previews (e18164b): crates/jcloud-media gains decode_image via
+    heic-rs 0.1.5 (pure Rust — single-binary rule holds, no libheif);
+    the image crate cannot decode HEIF/HEVC, so 183 preview requests
+    previously answered 400.
+  * Behaviour change: undecodable preview/resize requests now answer
+    404 (placeholder tile) instead of 400 (failed request); oversized
+    HEIC (>400 Mpx) also 404s. Test suite 145 -> 151 (new
+    tests/media_backfill.rs suite: page-size override + date-cursor +
+    HEIC fixture tests).
+
+ -- Joshua Taylor <sonicbphuct@gmail.com>  Sat, 26 Dec 2026 21:07:20 +0100
+
 my-jcloud (0.1.0-14) unstable; urgency=medium
 
   * RC-1 timestamp semantics (3eb82f1): SEARCH d:getlastmodified and
