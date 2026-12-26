@@ -3380,6 +3380,108 @@ async fn search_getlastmodified_is_filesystem_mtime_not_index_time() {
     server._handle.abort();
 }
 
+/// F-2: album CRUD on the photos DAV tree. MKCOL creates (201), PROPFIND
+/// lists with `nc:nbItems`, DELETE removes (204). Membership is DB-side:
+/// inserted directly (the add-member wire format is a post-deploy discovery).
+#[actix_web::test]
+async fn photos_albums_crud_and_membership() {
+    let data_dir = temp_data_dir("photos-albums");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let (username, password, user_id) = seed_user(&server, "walter").await;
+    let auth = basic(&username, &password);
+    let auth_slice: [(String, String); 1] = [(auth.0.clone(), auth.1.clone())];
+
+    // A photo in the library.
+    let (status, _) = http(
+        server.addr, "PUT", "/remote.php/dav/files/walter/pic.jpg", &auth_slice, b"jpeg",
+    )
+    .await;
+    assert_eq!(status, 201);
+
+    // MKCOL creates the album.
+    let (status, _) = http(
+        server.addr, "MKCOL", "/remote.php/dav/photos/walter/albums/Doggies/",
+        &auth_slice, &[],
+    )
+    .await;
+    assert_eq!(status, 201, "MKCOL album -> 201");
+
+    // Duplicate MKCOL -> 405 (DAV: collection already exists).
+    let (status, _) = http(
+        server.addr, "MKCOL", "/remote.php/dav/photos/walter/albums/Doggies/",
+        &auth_slice, &[],
+    )
+    .await;
+    assert_eq!(status, 405, "duplicate MKCOL -> 405");
+
+    // PROPFIND the albums collection: the album is listed with nc:nbItems.
+    // NOTE: the real http_with_headers takes ONE header slice and returns a
+    // 3-tuple (u16, String, Vec<u8>) — combine Depth + Basic auth into a
+    // single slice and take the body from element [2] (copy the existing
+    // Depth-test call shape at tests/webdav.rs:338). The closure must be
+    // `async move` (E0373), so the auth slice is cloned per call.
+    let addr = server.addr;
+    let propfind = |path: &'static str, depth: &'static str| {
+        let auth_slice = auth_slice.clone();
+        async move {
+            let mut headers: Vec<(String, String)> =
+                vec![("Depth".to_string(), depth.to_string())];
+            headers.extend(auth_slice.iter().cloned());
+            let (status, _text, resp) = http_with_headers(
+                addr, "PROPFIND", path, &headers, &[],
+            )
+            .await;
+            assert_eq!(status, 207, "PROPFIND {path} -> 207");
+            String::from_utf8_lossy(&resp).into_owned()
+        }
+    };
+    let list = propfind("/remote.php/dav/photos/walter/albums/", "1").await;
+    assert!(list.contains("Doggies"), "album listed: {list}");
+    assert!(list.contains("<nc:nbItems>0</nc:nbItems>"), "nbItems: {list}");
+
+    // Add a membership directly (DB side; wire format discovered post-deploy).
+    // NOTE: sqlx 0.9.1 — an INSERT...SELECT yields no row, so query_scalar
+    // + fetch_one() returns Err(RowNotFound); use execute + rows_affected.
+    let pool = db::init_pool(&server.data_dir).await.expect("pool");
+    let res = sqlx::query(
+        "INSERT INTO photos_album_members (album_id, file_id, added_at) \
+         SELECT a.id, f.file_id, strftime('%Y-%m-%dT%H:%M:%SZ','now') \
+         FROM photos_albums a, files_metadata f \
+         WHERE a.user_id = ? AND a.name = 'Doggies' \
+           AND f.user_id = ? AND f.rel_path = 'pic.jpg'",
+    )
+    .bind(&user_id).bind(&user_id)
+    .execute(&pool).await.expect("insert membership");
+    assert_eq!(res.rows_affected(), 1);
+
+    // Album PROPFIND now lists the member with its file id.
+    let album = propfind("/remote.php/dav/photos/walter/albums/Doggies/", "1").await;
+    assert!(album.contains("pic.jpg"), "member listed: {album}");
+    assert!(album.contains("<oc:fileid>"), "member carries fileid: {album}");
+    assert!(album.contains("<nc:nbItems>1</nc:nbItems>"), "nbItems=1: {album}");
+
+    // DELETE removes the album; members cascade.
+    let (status, _) = http(
+        server.addr, "DELETE", "/remote.php/dav/photos/walter/albums/Doggies/",
+        &auth_slice, &[],
+    )
+    .await;
+    assert_eq!(status, 204, "DELETE album -> 204");
+    let orphaned: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM photos_album_members")
+        .fetch_one(&pool).await.expect("count");
+    assert_eq!(orphaned, 0, "members cascaded with the album");
+
+    // DELETE a missing album -> 404.
+    let (status, _) = http(
+        server.addr, "DELETE", "/remote.php/dav/photos/walter/albums/Doggies/",
+        &auth_slice, &[],
+    )
+    .await;
+    assert_eq!(status, 404);
+
+    server._handle.abort();
+}
+
 /// `GET /index.php/core/preview` (Nextcloud core preview) resolves a
 /// file id to a cached JPEG thumbnail for the iOS Photos grid.
 #[actix_web::test]
