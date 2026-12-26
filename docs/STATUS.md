@@ -3,9 +3,8 @@
 > **Status:** STATUS — current snapshot only. Rewrite wholesale; the full
 > work log lives in `docs/history/PROJECT_STATUS.md` (append-only).
 > **Authoritative for:** where the project stands right now.
-> **Last verified:** 2026-12-26 · docs-audit sync (passes `97de32a`,
-> `a626b3d`, `a0c04dd`) re-verified against `388b3e1` · clean tree ·
-> 3 commits ahead of `origin/main` (push pending)
+> **Last verified:** 2026-12-26 · commit `f03b76e` (main; per-user
+> thumbnail cache; docs re-synced in the same pass) · clean tree
 
 ## Commit-hash convention (new, 2026-12-23)
 
@@ -121,19 +120,21 @@ Detail and rationale: `docs/history/PROJECT_STATUS.md` §§3–4.
 
 ## Verified state (latest)
 
-- **Tests:** 138/138 green on `main` — `cargo test
-  --workspace` re-run 2026-12-26 at the docs-audit baseline `388b3e1`
-  (my-jcloud 113: lib unit 34, `auth_flow` 6, `discovery` 3,
-  `ssh_rsync` 4, `web_ui` 29, `webdav` 37; plus
-  `crates/jcloud-media` 25, incl. the `parse_duration_secs`
-  round-trip tests). Breakdown: `docs/history/PROJECT_STATUS.md` §3 +
-  the 2026-12-25 work-log entry.
+- **Tests:** 140/140 green on `main` at `f03b76e` — `cargo test
+  --workspace` re-run 2026-12-26 (my-jcloud 115: lib unit 34,
+  `auth_flow` 6, `discovery` 3, `ssh_rsync` 4, `web_ui` 31, `webdav`
+  37; plus `crates/jcloud-media` 25, incl. the `parse_duration_secs`
+  round-trip tests). web_ui 29→31: per-user thumbnail cache
+  (`f03b76e`) — new `thumb_cache_migrates_legacy_partition` +
+  `sweep_thumb_cache_walks_per_user_trees`; thumbnails and gather
+  sidecars now live under `<data>/users/<username>/thumbs/` instead of
+  the shared `<data>/thumbs/` tree. Breakdown:
+  `docs/history/PROJECT_STATUS.md` §3 + the 2026-12-26 work-log entry.
 - **Clippy:** `--workspace --all-targets` clean — 0 warnings (re-run
   2026-12-25 after the restructure). `cargo fmt --check` clean for the
   whole tree; `cargo doc -p jcloud-media` zero warnings.
-- **Working tree:** clean at `a0c04dd` (docs-audit sync passes 1–3 +
-  this snapshot); 3 commits ahead of `origin/main` (`388b3e1`) — push
-  pending.
+- **Working tree:** clean at `f03b76e` (per-user thumbnail cache) + the
+  docs re-sync riding in the next commit; `origin/main` at `2d34adc`.
 - **Production `0.1.0-9` (2026-12-25):** installed on `cloud1` behind the
   Apache2 proxy; migrations 0005–0007 applied (`success=1`); server-side
   curl verification of the iOS-parity surface — `files_sharing`

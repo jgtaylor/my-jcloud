@@ -2,9 +2,8 @@
 
 > **Status:** REFERENCE · edit in place, keep in sync with code.
 > **Authoritative for:** every HTTP endpoint and its JSON/XML contract.
-> **Last verified:** 2026-12-26 · commit `388b3e1` (main; docs-audit sync —
-> adds `/files/details`, `/healthz`, the DAV avatars route; video-frame +
-> SVG preview corrections).
+> **Last verified:** 2026-12-26 · commit `f03b76e` (main; per-user
+> thumbnail cache locations in §2.14/§2.16).
 
 This document is the authoritative inventory of every HTTP surface `my-jcloud`
 exposes, with request/response details for the endpoints that carry structured
@@ -258,7 +257,9 @@ with `resvg`. `404` for missing files, directories, non-media types, and
 audio without cover art — the UI hides the image and falls back to the
 download URL. The cached copy is
 validated before the source file is read, so a repeat request never re-reads
-the original.
+the original. Caches are per user: `<data_dir>/users/<username>/thumbs/`
+(the legacy shared `<data_dir>/thumbs/` tree migrates lazily on first
+request — one rename per user; the 30-day startup sweep prunes both trees).
 
 ### 2.15 `GET /index.php/core/preview?fileId=<id>&x=<px>&y=<px>` — Nextcloud core preview
 
@@ -274,7 +275,8 @@ HTML fragment backing the file browser's details pane
 (`src/web/files/media.rs::details_fragment`): name, MIME, size, mtime,
 permission octal, a `/files/thumb` link for image/audio kinds, and the
 gathered media-metadata rows (EXIF/ID3/BMFF/EBML via `jcloud-media`, cached
-under `<data_dir>/` keyed by mtime+size). `400` without `file`; `404` for a
+under the user's own `<data_dir>/users/<username>/thumbs/gather/` keyed by
+mtime+size). `400` without `file`; `404` for a
 missing path or a directory ("details expect a file").
 
 ---

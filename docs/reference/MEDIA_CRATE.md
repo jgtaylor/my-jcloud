@@ -2,8 +2,8 @@
 
 > **Status:** REFERENCE · edit in place, keep in sync with code.
 > **Authoritative for:** the `jcloud-media` workspace crate — public API and format ownership.
-> **Last verified:** 2026-12-26 · commit `388b3e1` (main; module line counts
-> re-synced — docs-audit pass).
+> **Last verified:** 2026-12-26 · commit `f03b76e` (main; per-user
+> thumbnail cache path).
 
 `crates/jcloud-media/` is a workspace member of the my-jcloud repo. It owns
 **all file-format knowledge** for the web viewer's media features: metadata
@@ -107,7 +107,7 @@ How `src/web/files/` consumes them (the only consumer):
   page (`/files/edit?dir=…&file=…`), rendered as label/value rows.
 - `cover_art(&abs)` → the pixel source for audio thumbnails in the
   `/files/thumb` handler (decoded + Lanczos-resized + JPEG-encoded server-side,
-  cached under `<data_dir>/thumbs/`).
+  cached under the user's own `<data_dir>/users/<username>/thumbs/`).
 - `media_kind(&name, &mime)` → UI branching: which player element the preview
   page mounts, whether a thumbnail is attempted, and the `media_kind` field
   in the `/files/tree` JSON.

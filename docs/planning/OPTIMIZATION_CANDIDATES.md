@@ -15,6 +15,10 @@ Status legend: `[ ]` pending · `[x]` done · `[~]` partial/decided differently.
 - [x] **C1 — Thumb cache key has no user id.** Shared `data_dir/thumbs/`, key =
   `FNV1a(rel)-mtime-size-w`; two rsync'd accounts with identical paths (same
   mtime+size) serve each other's thumbnails. (`src/web/files.rs` thumb_key)
+  Delivered (`f03b76e`): each user now owns a `users/<username>/thumbs/`
+  cache tree (gather sidecars under `<user>/thumbs/gather/`); the legacy
+  shared partition migrates lazily by rename on first request, and the
+  30-day sweep walks the per-user trees.
 - [x] **C2 — Trashbin insert→rename→update is un-transactional.** Rename failure
   leaves an orphan row with empty `storage_path`, counted against quota forever.
   (`src/webdav/trashbin.rs`)

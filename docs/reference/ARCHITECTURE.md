@@ -2,9 +2,8 @@
 
 > **Status:** REFERENCE · edit in place, keep in sync with code.
 > **Authoritative for:** how the system is wired together (topology, protocols, data flow).
-> **Last verified:** 2026-12-26 · commit `388b3e1` (main; docs-audit sync —
-> namespace URIs, module list, rsync reconciliation, archive naming,
-> deploy paths).
+> **Last verified:** 2026-12-26 · commit `f03b76e` (main; per-user
+> thumbnail cache — §5 data tree updated).
 
 ## 1. High-Level Topology
 `my-jcloud` runs as a single rootless Podman container behind Caddy and Authelia.
@@ -65,7 +64,8 @@ To support official Nextcloud desktop/mobile clients without full Nextcloud bloa
 │   └── <username>/
 │       ├── files/              # Active user files (WebDAV & Rsync root)
 │       ├── uploads/            # Temporary chunks for WebDAV chunked uploads
-│       └── trashbin/           # Soft-deleted files (optional retention)
+│       ├── trashbin/           # Soft-deleted files (optional retention)
+│       └── thumbs/             # Per-user thumbnail + gather sidecar cache
 └── archives/
     └── <username>-<ts>.tar.zstd # Admin-archive user trees (zstd tarballs)
 ```
