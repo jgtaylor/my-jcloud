@@ -2,9 +2,9 @@
 
 > **Status:** REFERENCE · edit in place, keep in sync with code.
 > **Authoritative for:** the SQLite schema — tables, indexes, migration order.
-> **Last verified:** 2026-12-26 · commit `388b3e1` (main; docs-audit sync —
-> favorites column + partial index (migration 0005), namespace URI fix,
-> `last_used_at` semantics, archive naming).
+> **Last verified:** 2026-12-26 · commit `3eb82f1` (main; SEARCH timestamp
+> contract — `mtime` backs `d:getlastmodified`/ordering/date bounds,
+> `updated_at` is emitted as `nc:upload_time`).
 
 ## 1. Connection & Engine Configuration
 `my-jcloud` uses **SQLite** via **`sqlx` `0.9.1`** with embedded migrations (`sqlx::migrate!("./migrations")`).
@@ -153,10 +153,14 @@ CREATE INDEX idx_files_user_favorite ON files_metadata(user_id, favorite)
 ```
 
 `mtime` (migration `0006_mtime.sql`) is the filesystem modification time in
-epoch seconds and backs the WebDAV SEARCH date bounds (`d:lt`/`d:gt` on
-`d:getlastmodified`) — unlike `updated_at`, which is the index-write time and
-moves on every re-index. It is written from `stat()` on every index path
-(`sync_entry_row`, `sync_subtree`). **Upgrade note:** the migration only adds
+epoch seconds — the file's real date, source of truth for clients. It backs
+the WebDAV SEARCH date bounds (`d:lt`/`d:gt` on `d:getlastmodified`), the
+emitted `d:getlastmodified` value, and result ordering (the
+`COALESCE(NULLIF(mtime,0), updated_at)` expression) — unlike `updated_at`,
+which is the index-write time (when the entry appeared / was re-indexed on
+this server), moves on every re-index, is emitted as `nc:upload_time`, and
+serves only as the fallback for `mtime = 0` rows. Both are written from
+`stat()` on every index path (`sync_entry_row`, `sync_subtree`). **Upgrade note:** the migration only adds
 the column (`DEFAULT 0`); rows indexed before it keep `mtime = 0` until their
 file is next indexed. A pre-0006 index therefore answers `lt`-only bounds with
 everything (0 passes any upper bound) but `gt`-bounded searches with nothing.

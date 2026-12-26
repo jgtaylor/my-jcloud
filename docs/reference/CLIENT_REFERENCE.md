@@ -1,6 +1,6 @@
 # CLIENT_REFERENCE — Nextcloud client dogfood (iOS Photos/Media focus)
 
-**Last verified:** 2026-12-26 @ `e62094f`
+**Last verified:** 2026-12-26 @ `3eb82f1`
 **Status:** living investigation log + memory for client-compat work. This doc
 is the working record of the 2026-12-26 dogfood session: what the clients did,
 what the server answered, why the iOS Photos experience is wrong, and the fix
@@ -112,7 +112,7 @@ the client's queries parse correctly —
 
 ## 6. Root causes
 
-### RC-1 (primary — "client completely wrong on Photos"): three different "last modified" clocks
+### RC-1 (primary — "client completely wrong on Photos"): three different "last modified" clocks — fixed, `3eb82f1`
 
 The search handler emits and sorts on the **index stamp**, filters on the
 **file mtime**, and the files tree reports the **filesystem mtime**:
@@ -141,14 +141,25 @@ Evidence: DB rows for file_id 218156 (`1999-10-16 16-39-6.JPG`):
 replayed response shows `getlastmodified = Sat, 26 Dec 2026 08:57:19 GMT` and
 `nc:upload_time = 946392568` for that file.
 
+**Fixed — `3eb82f1`.** The schema already held both clocks (`mtime` = filesystem
+date, `updated_at` = index-write stamp — migration 0006 documents exactly
+this); the handler ignored its own contract. `render_multistatus` now emits
+`d:getlastmodified` from the filesystem-mtime expression (the same
+`COALESCE(NULLIF(mtime,0), updated_at)` the date bounds filter on) and orders
+by it; `nc:upload_time` now carries `updated_at` (Nextcloud semantics:
+server-side write time = "when it appeared here"). Regression test:
+`search_getlastmodified_is_filesystem_mtime_not_index_time` (back-dated files
+keep their dates; ordering follows mtime, not file_id/index order). Not yet
+deployed to cloud1 — re-run the replay recipe (§8) after the next release.
+
 ### RC-2: any full reindex resets the whole Photos timeline
 
 `POST /admin/reindex` (`src/web/admin.rs:425–445`) = `remove_metadata` +
 `sync_tree` → every row's `updated_at = now()`. Observed 09:57:22 CET, 5.28 s,
 8,936 rows re-stamped in two one-second batches. The rsync path
 (`sync_tree`, `src/webdav/storage.rs:602`, called from `ssh_rsync`) does the
-same. With RC-1 fixed this stops mattering for the timeline (mtime is stable),
-but `updated_at` remains the fallback for `mtime = 0` rows.
+same. RC-1 is fixed (`3eb82f1`), so this no longer affects the timeline
+(mtime is stable), but `updated_at` remains the fallback for `mtime = 0` rows.
 
 ### RC-3: photos DAV tree is a PROPFIND-only stub → album MKCOL 404
 
@@ -181,14 +192,13 @@ parser also copes with NextcloudKit's unclosed
 
 ## 7. Fix plan (priority order)
 
-1. **F-1 — align SEARCH timestamps with PROPFIND (the primary fix).**
-   Emit `d:getlastmodified` from the same expression the filter uses
-   (`COALESCE(NULLIF(mtime,0), strftime('%s',updated_at))`) at
-   `reports.rs:546`, and `ORDER BY` the same expression at `reports.rs:162`.
-   Then filter/output/sort all agree, the Photos timeline shows file dates,
-   and date-cursor paging converges. Verify with the replay recipe (§8):
-   `getlastmodified` must equal the `nc:upload_time` epoch for the same file,
-   and a same-day window query must return that day's files.
+1. **F-1 — align SEARCH timestamps with PROPFIND (the primary fix) — done,
+   `3eb82f1`.** `d:getlastmodified` and `ORDER BY` now use the filesystem-mtime
+   expression (`COALESCE(NULLIF(mtime,0), strftime('%s',updated_at))`);
+   `nc:upload_time` carries `updated_at` (server write time). Regression test
+   in `tests/webdav.rs`. Remaining: build/deploy to cloud1 and re-run the
+   replay recipe (§8) — after deploy `getlastmodified` must equal the file's
+   on-disk mtime, and a same-day window query must return that day's files.
 2. **F-2 — albums on the photos tree** (MKCOL/PUT/DELETE/PROPFIND), or at
    minimum return 201/501 instead of 404 so album creation stops erroring.
    Tracked in `planning/FEATURE_TRIAGE.md`.
