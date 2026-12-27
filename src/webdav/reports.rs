@@ -194,7 +194,9 @@ fn date_literal_to_epoch(lit: &str) -> Option<i64> {
 }
 
 /// Escape `%`, `_` and `\` so a literal term matches literally in `LIKE`.
-fn escape_like(term: &str) -> String {
+/// Shared with the WebDAV storage subtree clauses (S-1/C-9): folder names
+/// containing `%`/`_` must not match sibling folders through the wildcards.
+pub(crate) fn escape_like(term: &str) -> String {
     term.replace('\\', "\\\\")
         .replace('%', "\\%")
         .replace('_', "\\_")

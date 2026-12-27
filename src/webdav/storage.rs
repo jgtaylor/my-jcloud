@@ -630,11 +630,11 @@ pub async fn remove_metadata(
     } else {
         sqlx::query(
             "DELETE FROM files_metadata WHERE user_id = ? AND \
-             (rel_path = ? OR rel_path LIKE ?)",
+             (rel_path = ? OR rel_path LIKE ? ESCAPE '\\')",
         )
         .bind(user_id)
         .bind(rel_path)
-        .bind(format!("{rel_path}/%"))
+        .bind(format!("{}/%", super::reports::escape_like(rel_path)))
         .execute(pool)
         .await?;
     }
@@ -651,11 +651,11 @@ pub async fn subtree_used_bytes(
 ) -> Result<i64, AppError> {
     let total: i64 = sqlx::query_scalar(
         "SELECT COALESCE(SUM(size_bytes), 0) FROM files_metadata WHERE user_id = ? AND \
-         (rel_path = ? OR rel_path LIKE ?)",
+         (rel_path = ? OR rel_path LIKE ? ESCAPE '\\')",
     )
     .bind(user_id)
     .bind(rel_path)
-    .bind(format!("{rel_path}/%"))
+    .bind(format!("{}/%", super::reports::escape_like(rel_path)))
     .fetch_one(pool)
     .await?;
     Ok(total)
@@ -724,11 +724,11 @@ pub async fn snapshot_shares(
              ps.download_count, ps.created_at \
              FROM public_shares ps \
              JOIN files_metadata fm ON fm.file_id = ps.file_id \
-             WHERE ps.user_id = ? AND (fm.rel_path = ? OR fm.rel_path LIKE ?)",
+             WHERE ps.user_id = ? AND (fm.rel_path = ? OR fm.rel_path LIKE ? ESCAPE '\\')",
         )
         .bind(user_id)
         .bind(prefix)
-        .bind(format!("{prefix}/%"))
+        .bind(format!("{}/%", super::reports::escape_like(prefix)))
         .fetch_all(pool)
         .await?
     };
