@@ -1206,6 +1206,12 @@ async fn share_directory_tree() {
         cookie.starts_with(&format!("mj_share_{locked}=")),
         "cookie name scoped to the share"
     );
+    // Batch-2 item: the unlock cookie carries the stored hash, not the
+    // plaintext password (hash-at-rest in the cookie jar).
+    assert!(
+        !cookie.contains("s3cret"),
+        "cookie value is the hash, not the plaintext password: {cookie}"
+    );
 
     // The cookie alone unlocks later requests — no password in any URL.
     let cookie_pair = cookie.split(';').next().unwrap_or_default();
