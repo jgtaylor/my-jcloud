@@ -596,11 +596,23 @@ pub(crate) async fn serve(
     )
 }
 
+/// Escape a string for inclusion in DAV/OCS XML. Single pass with one
+/// reserved-capacity buffer (O-2): the historical implementation chained
+/// four `str::replace` calls, each allocating an intermediate String. The
+/// escape set (`& < > "`) is unchanged from every prior copy — it matches
+/// Nextcloud's DAV XML escaping, which leaves apostrophes alone.
 pub(crate) fn xml_escape(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            _ => out.push(c),
+        }
+    }
+    out
 }
 
 /// Compare a client-supplied entity-tag list against the current ETag,
@@ -1706,4 +1718,35 @@ async fn copy_resource(
         )));
     }
     Ok(HttpResponse::Created().finish())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::xml_escape;
+
+    /// The consolidated single-pass escape (O-2) must produce exactly what
+    /// the historical four-replace chain produced at every call site: the
+    /// escape set is `& < > "` and apostrophes are left alone.
+    #[test]
+    fn xml_escape_matches_the_historical_replace_chain() {
+        let samples = [
+            "plain",
+            "",
+            "a & b",
+            "<tag>",
+            "\"quoted\"",
+            "&amp; already",
+            "mixed <a href=\"x\">&'</a>",
+            "unicode ✓ ünïcödé 日本語",
+            "&&&<<<>>>\"\"\"",
+        ];
+        for s in samples {
+            let expected = s
+                .replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;")
+                .replace('"', "&quot;");
+            assert_eq!(xml_escape(s), expected, "input: {s:?}");
+        }
+    }
 }

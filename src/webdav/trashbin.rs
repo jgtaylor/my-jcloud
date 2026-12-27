@@ -27,7 +27,7 @@ use crate::{
     },
     config::AppConfig,
     error::AppError,
-    webdav::storage,
+    webdav::{handlers::xml_escape, storage},
 };
 
 /// One `trashbin` row (as listed by PROPFIND).
@@ -361,13 +361,6 @@ pub async fn restore(
         .execute(pool)
         .await?;
     Ok(())
-}
-
-fn xml_escape(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
 }
 
 /// Authenticate a trashbin request and verify path ownership.

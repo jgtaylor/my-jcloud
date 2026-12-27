@@ -8,6 +8,7 @@ use crate::{
     auth::{extractor::authenticate_dav, users::UserRow},
     config::AppConfig,
     error::AppError,
+    webdav::handlers::xml_escape,
 };
 
 /// The wire format the client asked for, negotiated exactly the way real
@@ -445,11 +446,4 @@ pub async fn ocs_user_by_id(
         .await?
         .ok_or_else(|| AppError::NotFound(format!("user {target_username} not found")))?;
     Ok(render_user_profile(&req, &user))
-}
-
-fn xml_escape(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
 }

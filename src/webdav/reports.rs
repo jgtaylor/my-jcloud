@@ -14,7 +14,7 @@ use serde::Deserialize;
 use crate::{
     auth::users::UserRow,
     error::AppError,
-    webdav::{dav_oc_id, storage},
+    webdav::{dav_oc_id, handlers::xml_escape, storage},
 };
 
 /// Default result cap when the request names no `d:limit` / `oc:limit`.
@@ -757,11 +757,4 @@ pub(crate) fn http_date_from_epoch(epoch: i64) -> String {
     chrono::DateTime::<chrono::Utc>::from_timestamp(epoch, 0)
         .map(|dt| dt.format("%a, %d %b %Y %H:%M:%S GMT").to_string())
         .unwrap_or_else(|| "Thu, 01 Jan 1970 00:00:00 GMT".to_string())
-}
-
-fn xml_escape(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
 }
