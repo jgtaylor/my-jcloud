@@ -576,14 +576,22 @@ pub(crate) async fn serve(
                 file.seek(std::io::SeekFrom::Start(start)).await?;
                 return Ok(resp
                     .status(actix_web::http::StatusCode::PARTIAL_CONTENT)
-                    .streaming(tokio_util::io::ReaderStream::new(file.take(len))));
+                    .streaming(tokio_util::io::ReaderStream::with_capacity(
+                        file.take(len),
+                        256 * 1024,
+                    )));
             }
         }
     }
 
     // Stream the file from disk; ReaderStream yields `Result<Bytes, io::Error>`.
     let file = tokio::fs::File::open(abs).await?;
-    Ok(response.streaming(tokio_util::io::ReaderStream::new(file)))
+    Ok(
+        response.streaming(tokio_util::io::ReaderStream::with_capacity(
+            file,
+            256 * 1024,
+        )),
+    )
 }
 
 pub(crate) fn xml_escape(s: &str) -> String {

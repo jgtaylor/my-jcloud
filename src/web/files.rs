@@ -188,14 +188,17 @@ pub async fn download(
                         }
                         return response
                             .status(actix_web::http::StatusCode::PARTIAL_CONTENT)
-                            .streaming(tokio_util::io::ReaderStream::new(file.take(len)));
+                            .streaming(tokio_util::io::ReaderStream::with_capacity(
+                                file.take(len),
+                                256 * 1024,
+                            ));
                     }
                 }
             }
             match tokio::fs::File::open(&abs).await {
-                Ok(tokio_file) => {
-                    Ok(response.streaming(tokio_util::io::ReaderStream::new(tokio_file)))
-                }
+                Ok(tokio_file) => Ok(response.streaming(
+                    tokio_util::io::ReaderStream::with_capacity(tokio_file, 256 * 1024),
+                )),
                 Err(err) => Err(AppError::Io(err)),
             }
             .error_response_fallback()

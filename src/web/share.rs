@@ -588,7 +588,10 @@ async fn stream_file(req: &HttpRequest, abs: &Path) -> HttpResponse {
                 }
                 return response
                     .status(actix_web::http::StatusCode::PARTIAL_CONTENT)
-                    .streaming(tokio_util::io::ReaderStream::new(file.take(len)));
+                    .streaming(tokio_util::io::ReaderStream::with_capacity(
+                        file.take(len),
+                        256 * 1024,
+                    ));
             }
         }
     }
@@ -597,7 +600,10 @@ async fn stream_file(req: &HttpRequest, abs: &Path) -> HttpResponse {
         Ok(f) => f,
         Err(err) => return AppError::Io(err).error_response(),
     };
-    response.streaming(tokio_util::io::ReaderStream::new(file))
+    response.streaming(tokio_util::io::ReaderStream::with_capacity(
+        file,
+        256 * 1024,
+    ))
 }
 
 /// `GET /s/{token}/download.zip` — stream the whole shared folder as a zip.
