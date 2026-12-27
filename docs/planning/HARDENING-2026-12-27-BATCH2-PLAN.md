@@ -253,7 +253,7 @@ Neither agent: pushes, deploys, touches production (`cloud1.lan`), runs
 |---|---|---|---|
 | 3 re-index batching (+C-3) | A | DONE | 19f55f8 |
 | 9 xml_escape single-pass | A | DONE | 3a5d45f |
-| chunked quota bypass | A | pending | |
+| chunked quota bypass | A | DONE | 3614ee7 |
 | N2 ServeMode | A | pending | |
 | N3 DavTarget | A | pending | |
 | S-2/C-6 mtime overflow | A | pending | |

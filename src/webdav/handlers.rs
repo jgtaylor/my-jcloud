@@ -446,8 +446,8 @@ async fn run(
             )
             .await
         }
-        "GET" => serve(&headers, &abs, false).await,
-        "HEAD" => serve(&headers, &abs, true).await,
+        "GET" => serve(&headers, &abs, ServeMode::Get).await,
+        "HEAD" => serve(&headers, &abs, ServeMode::Head).await,
         "PUT" => put(payload, &headers, pool, &user, &root, &abs, tree).await,
         "MKCOL" => mkcol(pool, &user, &root, &abs, tree).await,
         "DELETE" => delete(pool, config, &user, tree, &root, &abs, &rel).await,
@@ -496,10 +496,20 @@ fn options() -> HttpResponse {
         .finish()
 }
 
+/// Whether `serve` sends a response body (N2, readability report §1.3):
+/// `Head` stops after the headers — no body, no range handling — while
+/// `Get` streams the body (single range or whole file). A two-variant enum
+/// replaces the `head_only: bool` flag so call sites say what they mean.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ServeMode {
+    Get,
+    Head,
+}
+
 pub(crate) async fn serve(
     headers: &HeaderMap,
     abs: &Path,
-    head_only: bool,
+    mode: ServeMode,
 ) -> Result<HttpResponse, AppError> {
     let meta = tokio::fs::metadata(abs)
         .await
@@ -509,12 +519,15 @@ pub(crate) async fn serve(
         // desktop client's connection check HEADs the user root and reads
         // 404 as "root missing", then fails on the follow-up MKCOL. Real
         // Nextcloud returns 200 here; GET on a collection stays 404.
-        if head_only {
-            let mut response = HttpResponse::Ok();
-            response
-                .insert_header(("Content-Length", 0))
-                .insert_header(("Accept-Ranges", "bytes"));
-            return Ok(response.finish());
+        match mode {
+            ServeMode::Head => {
+                let mut response = HttpResponse::Ok();
+                response
+                    .insert_header(("Content-Length", 0))
+                    .insert_header(("Accept-Ranges", "bytes"));
+                return Ok(response.finish());
+            }
+            ServeMode::Get => {}
         }
         return Err(AppError::NotFound(format!(
             "{} is a directory (use PROPFIND)",
@@ -549,7 +562,7 @@ pub(crate) async fn serve(
         // a script-less CSP neutralises the stored XSS (SEC-ARCH review #7).
         response.insert_header(("Content-Security-Policy", storage::INLINE_XSS_CSP));
     }
-    if head_only {
+    if matches!(mode, ServeMode::Head) {
         return Ok(response.finish());
     }
 

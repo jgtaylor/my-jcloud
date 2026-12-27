@@ -540,7 +540,12 @@ pub async fn trashbin_entry(
                 // carries ETag/Last-Modified and honors `Range` (the old
                 // hand-rolled response advertised Accept-Ranges but ignored
                 // Range, so resume-after-interrupt restarted from scratch).
-                crate::webdav::handlers::serve(req.headers(), path, false).await
+                crate::webdav::handlers::serve(
+                    req.headers(),
+                    path,
+                    crate::webdav::handlers::ServeMode::Get,
+                )
+                .await
             }
             "PUT" => {
                 restore(pool.get_ref(), &user, &config, entry).await?;
