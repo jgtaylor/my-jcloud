@@ -3,16 +3,15 @@
 > **Status:** STATUS — current snapshot only. Rewrite wholesale; the full
 > work log lives in `docs/history/PROJECT_STATUS.md` (append-only).
 > **Authoritative for:** where the project stands right now.
-> **Last verified:** 2026-12-26 · commit `a4db4ae` (main; F-2 photos
-> albums + Round 2/2b/3/4 fixes (`697f64d`, `efb45a0`, `f87066d`,
-> `b4baa8d`, `e091d6f`, `e18164b`, `8a84f7c`, `e3c65ec`) + **Round 5:**
-> album write ops — COPY add-member 201/204, MOVE rename with
-> Overwrite/412/merge, DELETE member 204 (`4c43e67`), video-preview
-> short-clip retry (`cb9aca4`), NK `direct` OCS endpoint (`a4db4ae`) —
-> gate 167/167, clippy clean, fmt clean · **0.1.0-17 deployed** (pid
-> 111940); album-grid wire confirmation at 22:44 CET (top-level
-> PROPFIND 207/2830 B); 0.1.0-18 packaging + deploy + on-device album
-> write-op confirmation pending · clean tree
+> **Last verified:** 2026-12-27 · commit `0ddfa09` (main; **0.1.0-22
+> deployed** to production ~03:10 CET — canonical `<oc:id>` on every DAV
+> identity surface `c813dac`, wire-verified live; gate **179/179** at
+> `c813dac`, clippy 0, fmt clean · V5 dogfood arc 0.1.0-14→22 recorded
+> below · **one open on-device defect:** in-album photo tap shows the
+> "Unable to load photos" banner — diagnosed as stale pre-fix `oc:id`
+> rows in the iOS client's local cache; the client's full re-sync ran
+> *after* the failed tap, so a fresh re-test is the next step · tree
+> clean, **56 commits unpushed** (origin/main `51c2c5a`)
 
 ## Commit-hash convention (new, 2026-12-23)
 
@@ -44,7 +43,9 @@ SQLite indexing. Full statement: `docs/history/PROJECT_STATUS.md` §1.
 **"MVP done"** requires: (1) an official desktop client completes a live sync
 session, (2) Android completes Login Flow v2 without the spurious alert (M9),
 (3) all six roadmap phases implemented and wired. **Achieved 2026-12-24 —
-user sign-off; see "Bottom line".**
+user sign-off; see "Bottom line".** The project is now in the
+**dogfood-and-fix** phase: the official iOS client (35.3.1 / NextcloudKit
+7.8.2) runs against production under the rule *"clients should not break"*.
 
 ## Where we are
 
@@ -54,56 +55,81 @@ user sign-off; see "Bottom line".**
 | MVP protocol parity (M1–M11) | 100% | Source-verified; live client verification complete: V1 done (2026-12-23 sign-off); **V2 signed off (2026-12-24)** — iOS completed Login Flow v2 end to end on production `0.1.0-3` (`88ff6ea`, `ee92e4e`, `b94cdf4`, `e5d2828`, `d1dd158`) |
 | Web UI | ~97% | Tree view, detail pane, context menu, DnD upload, editor, trashbin, share panels; live-verified at 100k-file scale; in-UI move missing |
 | rsync-over-SSH | ~100% | Working + indexed on disconnect; D24/D25 done (`c255f5a`, `d8fdd2c`) |
-| Deployment (Caddy/Authelia/Podman) | ~100% | Templates + Containerfile + compose + dev-pod stack (`ca46b12`) + Debian package (`c4f8271`, feature D26 — produced on every build); production runs **`0.1.0-17`** (installed 2026-12-26, pid 111940) behind an **Apache2 reverse proxy** (Caddy + Authelia configured in-repo, not yet deployed); no known gaps |
+| Deployment (Caddy/Authelia/Podman) | ~100% | Templates + Containerfile + compose + dev-pod stack (`ca46b12`) + Debian package (`c4f8271`, feature D26 — produced on every build); production runs **`0.1.0-22`** (installed 2026-12-27 ~03:10 CET, service active, `instance_id = oc7dg27jdg5s`, journal clean) behind an **Apache2 reverse proxy** (Caddy + Authelia configured in-repo, not yet deployed); no known gaps |
 | Protocol hardening (D1–D15) | ~60% | D1–D3, D5–D8, D11, D15 done; M8 done (`6b8b64c`, flipped 2026-12-25); 6 low-impact items remain |
 | Product features (D16–D26) | ~40% | D18 favorites (`028fdf2`), D24/D25 (`c255f5a`, `d8fdd2c`), D26 Debian package (`c4f8271`) done; D20 partial; rest optional |
-| iOS Photos albums (F-2) | code done | MKCOL/PROPFIND/DELETE on the photos DAV tree + DB-backed album membership with FK cascades (`503e0a3`, `800a007`, `f7343c7`, `974cb24`, `adee3a5`); Round 2 album-rendering fixes — XML prolog (`697f64d`), percent-decoded album names (`efb45a0`), client-requested property set incl. `nc:last-photo`/`nc:dateRange` (`f87066d`, red test `4fba99a`); Round 3 (2026-12-26): pipeline verified end-to-end on 0.1.0-16 (`CLIENT_REFERENCE.md` Round 3 addendum); Round 4 (2026-12-26): album root cause found + fixed (`e3c65ec`, single 200 propstat) — wire-confirmed 22:44 CET (top-level PROPFIND 207/2830 B); **Round 5 (2026-12-26): album write ops per client wire format (`4c43e67`)** — COPY add-member 201/204, MOVE rename (Overwrite F→412, merge→204), member DELETE 204 (files stay; albums are views); gate 167/167; on-device album write-op confirmation pending (0.1.0-18) |
-| Video previews (RC-7) | done | Bounded `duration_secs` head/tail-window lookup replaces the whole-file `gather` slurp on the video-preview path (the iOS grid OOM-killed the 15 GB host on multi-GB `.mov`, 2026-12-26 21:18); `gather()` itself bounded above 64 MiB; 11 regression tests (`8a84f7c`) — **deployed as 0.1.0-16, production-proven** (cold preview 200/0.45 s, RSS flat 566 MB, NRestarts 0); Round 5: short-clip retry from frame 0 fixes the remaining preview 404s (`cb9aca4`) |
-| Verification plan | V1+V2 done | V1 desktop sync (2026-12-23 sign-off); V2 mobile Login Flow v2 (2026-12-24 sign-off); V4 pending — re-verify after the Caddy + Authelia cutover; V5 pending — on-device iOS confirmation of the 0.1.0-10 parity surface |
+| iOS Photos albums (F-2) | code done, one open on-device defect | Full arc: F-2 album CRUD (`503e0a3`, `800a007`, `f7343c7`, `974cb24`, `adee3a5`); Round 2 rendering fixes (`697f64d`, `efb45a0`, `f87066d`, red `4fba99a`); Round 4 propstat root cause (`e3c65ec`); Round 5 write ops (`4c43e67`) + MOVE membership preservation (`f7a1e69`, plan gap fixed by RED test); V5 media fixes — `nc-token` signed URLs (`7828921`), DNG IFD1 previews (`5f3a383`), member-DELETE by basename (`7cfdc05`), DNG strip-JPEG fallback (`5c1eecb`); **canonical `<oc:id> = {file_id:08}{instance_id}` on every identity surface** (`c813dac`, docs `87999e9`) — deployed as 0.1.0-22 (`0ddfa09`) and wire-verified live. **Open:** in-album tap banner — stale client-side `oc:id` cache, see "Open items" |
+| Video previews (RC-7) | done | Bounded `duration_secs` head/tail-window lookup (`8a84f7c`); short-clip retry (`cb9aca4`); DNG preview path fixed twice (`5f3a383`, `5c1eecb`) — user-confirmed on-device 2026-12-27: videos play, DNG previews render |
+| Verification plan | V1+V2 done; V5 in progress | V1 desktop sync (2026-12-23 sign-off); V2 mobile Login Flow v2 (2026-12-24 sign-off); **V5 (iOS dogfood) in progress** — videos, previews, album covers, album MOVE user-confirmed working on 0.1.0-21/22 (2026-12-27); in-album tap re-test pending (stale-cache diagnosis, see Open items); V4 pending — re-verify after the Caddy + Authelia cutover |
 
-Detail and rationale: `docs/history/PROJECT_STATUS.md` §§3–4.
+Detail and rationale: `docs/history/PROJECT_STATUS.md` §§3–4 and the
+2026-12-26/27 work-log entries; iOS wire-contract findings in
+`docs/reference/CLIENT_REFERENCE.md` §10.
 
 ## Open items (blocking MVP first)
 
 - [x] **V1** — live desktop-client sync session. Complete against the
-  production deployment `https://papertigerautomatons.ch/` on 2026-12-23
-  (whole-client sync, all 16 folders, user sign-off; front end is an
-  Apache2 reverse proxy — Caddy + Authelia not yet deployed). Evidence:
-  `docs/history/IRL_TESTS.md` §"V1 verification" + screenshot
-  `docs/assets/irl-tests/Screenshot_20261223_195614-Nextcloud-client-sync-running.png`.
-  (Supersedes the 2026-12-19/20 :8081 session that rebooted at ~14k files.)
-- [x] **V2** — Mobile Login Flow v2 sign-off. Complete 2026-12-24: the
-  user installed `0.1.0-3` on production and the iOS client
-  (`Nextcloud-iOS/35.3.1`) completed Login Flow v2 end to end — handshake,
-  approval page, poll, OCS profile, account sign-in — and confirmed all
-  verification items complete. Server-side delivery: `88ff6ea` (M9
-  404-while-pending semantics, the Android spurious-alert path), `ee92e4e`
-  (query-string poll token, path-style approval URL, nextcloud/server#50619),
-  `b94cdf4` (external_url trailing-slash trim), `e5d2828` (text/html
-  approval page), `d1dd158` (OCS Accept-header negotiation, NextcloudKit
-  profile fields, `/cloud/users/{user_id}`). Evidence:
+  production deployment on 2026-12-23 (whole-client sync, all 16 folders,
+  user sign-off; front end is an Apache2 reverse proxy — Caddy + Authelia
+  not yet deployed). Evidence: `docs/history/IRL_TESTS.md`
+  §"V1 verification".
+- [x] **V2** — Mobile Login Flow v2 sign-off. Complete 2026-12-24
+  (`88ff6ea`, `ee92e4e`, `b94cdf4`, `e5d2828`, `d1dd158`). Evidence:
   `docs/history/IRL_TESTS.md` §"V2 verification".
-- [x] **Push:** `git push origin main` — done 2026-12-25
-  (`3d16889..e418ad0`: `23b6241`, `80478dd`, `103b42f`, `e418ad0`); second
-  push same day (`f71e4cc..262aa1a`: `4ab57bc`, `ca3b3b7`, `262aa1a`) —
-  `origin/main` now at `262aa1a`.
+- [ ] **In-album photo tap (V5, open defect — re-test first).** On
+  0.1.0-21 the user confirmed "everything plays back and displays
+  wonderfully" **except** tapping a photo inside an album, which shows the
+  `_albums_photos_error_msg_` banner ("Unable to load photos. Please try
+  again later!"). The canonical-`<oc:id>` server fix (`c813dac`, deployed
+  0.1.0-22 `0ddfa09`) is **wire-verified correct** on album contents, the
+  files tree, and SEARCH-by-`oc:fileid`. Diagnosis (2026-12-27 ~03:50
+  client log + server journal, tree at `0ddfa09`): the tap fails
+  **client-side before any image GET** — the iOS Realm cache still holds
+  pre-fix `oc:id` rows (bare `00234663`, one `"oc"`-part) which
+  `NCUtility.splitOcId` rejects (requires exactly two parts), so the
+  `PhotosGridView.openPhotoViewer` guard shows the banner. The client's
+  full-tree re-sync (`updateMetadatasFilesAsync`, unconditional
+  delete+re-insert) ran at 03:50:45/47 — *after* the failed tap at
+  03:50:18–32 — so it should have re-keyed the rows. **Next step: fresh
+  re-test on-device; if the banner persists, force a complete re-sync or
+  reset app data. No further server change needed for this defect.**
+  Sanitised diagnosis document for external review: `~/tmp/FOR_GOOGLE.md`
+  (untracked, outside the repo).
+- [ ] **SEARCH by `oc:id` string is unfiltered** (tree at `0ddfa09`).
+  `src/webdav/reports.rs` special-cases `eq`/`oc:fileid` only; an equality
+  on the composite `oc:id` string falls through to the generic query and
+  returns the whole tree in reverse-mtime order (reproduced by curl on
+  production 2026-12-27). Not the live bug — NCK's `getFileFromFileId`
+  sends numeric `oc:fileid`, which works — but any client searching by the
+  `oc:id` string gets wrong results. Fix = add an `eq`/`oc:id` branch
+  matching `dav_oc_id(file_id, instance_id)`. User decision pending.
+- [ ] **On-device confirmation that member removal stays removed** (tree
+  at `0ddfa09`). The basename fix (`7cfdc05`, 0.1.0-20) has test coverage
+  but no production wire replay yet; last open V5 write-op item.
+- [ ] **Stray `PROPFIND …/albums/Doggies/ → 404`** (tree at `0ddfa09`).
+  One client-log line, 2026-12-26; never explained — confirm or dismiss in
+  the next device session.
+- [x] **Push:** `git push origin main` — three pushes done (2026-12-25
+  `3d16889..e418ad0`; 2026-12-25 `f71e4cc..262aa1a`; 2026-12-26 up to
+  `51c2c5a`). **origin/main is at `51c2c5a`** (remote-verified via
+  `git ls-remote` 2026-12-27; the previous claim "origin at `262aa1a`" was
+  stale). Local `0ddfa09` is **56 commits ahead** (`537aedf`…`0ddfa09`,
+  the whole F-2 + V5 dogfood arc) — push is a user decision ("no pushing
+  yet").
 - [x] **Security review fixes** — 7 critical/high from the frozen SEC-ARCH
   review (`docs/reviews/Muse-Glimmer-SEC-ARCH-REVIEW.md`) all fixed and
   regression-tested; committed `c255f5a` (fixes) + `2bc8228` (triage/docs).
   Per-finding evidence: `docs/planning/SECURITY_TRIAGE.md` #1–#7.
 - [x] **`jcloud-media` audit fixes** — all 12 findings from
   `docs/reviews/JCLOUD-MEDIA-AUDIT-2026-12-22.md` fixed and regression-
-  tested (EXIF panics, LE rationals, Ogg channels/sample-rate, full MP4
-  rewrite, dispatch + ID3 fragility); committed `ca46b12`. See §2.6y.
-- [x] **Audit suite (2026-12-23)** — five frozen reviews committed `75a354f`
-  (`MY-JCLOUD-{DOC-AMBIGUITY,ERRORS,GUIDES,LSP-DOCS,NAMING}-AUDIT-2026-12-23.md`);
+  tested; committed `ca46b12`.
+- [x] **Audit suite (2026-12-23)** — five frozen reviews committed `75a354f`;
   findings absorbed into `planning/SECURITY_TRIAGE.md` #8–#14 and
   `planning/OPTIMIZATION_CANDIDATES.md` §6 (E8–E16) + §7 (LDP1–LDP5).
-  **All triage points now closed:** #8–#9 fixed `a2118e7` (flip `6d15af9`),
+  **All triage points closed:** #8–#9 fixed `a2118e7` (flip `6d15af9`),
   #10–#14 fixed `35ac3aa` (flip `c1e71e8`), E8–E16 fixed `008b3af` (flip
-  `456da00`), LDP1–LDP5 fixed `2981254`/`68c84dd`/`4b70e91`. `#![warn(missing_docs)]`
-  is enabled and enforced. No jail-escape or auth-bypass class findings;
-  worst single defect was the editor 32 KiB cap (triage #8, fixed).
+  `456da00`), LDP1–LDP5 fixed `2981254`/`68c84dd`/`4b70e91`.
+  `#![warn(missing_docs)]` is enabled and enforced.
 
 ## Remaining work (non-blocking)
 
@@ -118,103 +144,75 @@ Detail and rationale: `docs/history/PROJECT_STATUS.md` §§3–4.
   `d8fdd2c`).
 - **UI gaps:** shared-links page, modified-date column, per-user
   re-index/purge/quota controls, app-password revoke UI, in-UI file move.
-- **Audit follow-ups (2026-12-23):** all closed — triage #8–#14,
-  §6 E8–E16 and §7 LDP1–LDP5 fixed and flipped in the planning files
-  (`a2118e7`, `35ac3aa`, `008b3af`, `2981254`, `68c84dd`, `4b70e91`).
 - **V4 — re-verify desktop-client sync after the Caddy + Authelia
   cutover** (V1 rode an Apache2 proxy; the official client has not yet
   exercised the Caddy `Remote-*`/`forward_auth` path — see
   `planning/FEATURE_TRIAGE.md` verification item 4).
 - **Performance:** Tier 3/4 candidates in
   `planning/OPTIMIZATION_CANDIDATES.md` (deferred).
+- **Five-dimension codebase audit (2026-12-27, in progress):** security,
+  correctness, readability, optimisation, performance — delegated to
+  subagents; reports land in `docs/reviews/AUDIT-2026-12-27-*.md` when
+  they land.
 
 ## Verified state (latest)
 
-- **Tests:** 151/151 green on `main` at `9df313c` — `cargo test
-  --workspace` re-run 2026-12-26 after the Round 2b fixes (my-jcloud 126:
-  lib unit 34, `auth_flow` 6, `discovery` 3, `ssh_rsync` 4, `web_ui` 31,
-  `webdav` 42, `media_backfill` 6; plus `crates/jcloud-media` 25).
-  `media_backfill` is the new Round 2b suite: 4 page-size/date-cursor
-  tests (red first, `b4baa8d`) + 2 HEIC fixture tests (`e18164b`).
-  Previous: 145/145 at `b2e09c2` (Round 2 album-rendering fixes; the work
-  extended the existing album test rather than adding one, so webdav stays
-  42); 145/145 at `adee3a5` (F-2 album CRUD: `503e0a3`, `f7343c7`,
-  `974cb24`, `adee3a5`); 140/140 at `f03b76e` (per-user thumbnail cache).
-  Breakdown: `docs/history/PROJECT_STATUS.md` §3 + the 2026-12-26
-  work-log entries.
-- **Clippy:** `--workspace --all-targets` clean — 0 warnings (re-run
-  2026-12-26 after the Round 2b fixes + `9df313c` gate commit).
-  `cargo fmt --check` clean for the whole tree; `cargo doc -p jcloud-media`
-  zero warnings.
-- **Working tree:** clean at `8a84f7c` + its docs commit (RC-7 fix +
-  write-up); push is a user decision (the F-2 + Round 2 + Round 2b +
-  RC-7 commits are local-only for now).
-- **Deploy:** 0.1.0-15 live on cloud1 since 2026-12-26 ~21:15 CET.
-  Wire-level smoke (all pass): SEARCH `nresults=1000` +
-  `X-NC-Paginate-Count: 200` returns **1000** responses (was 200) with a
-  correct next-offset token; HEIC preview `fileId=210007` → **200 JPEG
-  246 KB** (was 400); album PROPFIND returns the full client property set
-  (`nc:last-photo`/`nc:nbItems`/`nc:location`/`nc:dateRange`/
-  `nc:collaborators`) with a clean 207 prolog; RC-1 date cursor intact
-  (55 responses, all ≤ 2000-01-01, under the new page-size semantics);
-  journal clean post-restart; album `Test%204ish` renamed to `Test 4ish`
-  (href now single-encoded). On-device confirmation is the user's next
-  step; member add/remove wire-format capture follows it.
-- **RC-7 video-preview OOM (2026-12-26 21:18 CET):** the first 0.1.0-15
-  session ended in a `global_oom` kill (anon-rss 14.9 GB, `NRestarts=1`,
-  auto-restarted in 6 s) while the iOS grid previewed multi-GB `.mov`
-  files (largest 11.9 GB) — the preview path slurped whole files via
-  `gather()` just to read the duration. Fixed `8a84f7c`: bounded
-  `duration_secs` head/tail-window lookup (fast-start `moov` head window;
-  camera `moov`-at-end tail scan; EBML head scan), both call sites
-  migrated, `gather()` bounded above 64 MiB; 11 regression tests, gate
-  162/162 + clippy 0 + fmt clean. 0.1.0-16 packaging + cloud1 deploy
-  pending; after deploy, re-run the Photos grid and confirm RSS stays
-  flat and video tiles render.
-- **Production `0.1.0-9` (2026-12-25):** installed on `cloud1` behind the
-  Apache2 proxy; migrations 0005–0007 applied (`success=1`); server-side
-  curl verification of the iOS-parity surface — `files_sharing`
-  capabilities (XML+JSON), `directEditing` capabilities/open/create
-  (idempotent), shares OCS CRUD incl. camelCase fields + attribute
-  removal, `/sharees`, and SEARCH hits carrying `nc:has-preview`,
-  `nc:upload_time`, `nc:metadata-files-live-photo` (HEIC+MOV live-photo
-  pair confirmed) — all passing; `seq` survives a full re-index
-  (`103b42f`). On-device iOS confirmation rides the V5 gate.
-- **Live stress test (2026-12-19):** 100,686 files / 9,625 dirs / 5.79 GB drop
-  in 111.8 s, zero WARN/ERROR; DB = disk = source byte-for-byte; forced
-  re-index converged; quota byte-exact; RSS flat at 592 MB.
+- **Tests:** **179/179 green** at `c813dac` — the gate for the canonical
+  `<oc:id>` work (two new tests: `ocid_is_canonical_fileid_plus_instance_id_on_every_surface`
+  and the album-member contract; instance id pinned to `ocb1smt20ext3` in
+  tests). `0ddfa09` is a packaging-only bump (debian/changelog + rules), so
+  the gate carries. Previous gates: 177/177 at `5c1eecb` (DNG strip
+  fallback), 167/167 at `4c43e67` (Round 5 write ops), 162/162 at `8a84f7c`
+  (RC-7), 151/151 at `9df313c` (Round 2b). Breakdown:
+  `docs/history/PROJECT_STATUS.md` §3 + work-log entries.
+- **Clippy:** `--workspace --all-targets` clean — 0 warnings (re-run at
+  `c813dac`). `cargo fmt --check` clean for the whole tree.
+- **Working tree:** clean at `0ddfa09`; **56 commits ahead of origin/main**
+  (`51c2c5a`, remote-verified) — push is a user decision.
+- **Deploy:** **0.1.0-22 live on cloud1 since 2026-12-27 ~03:10 CET**
+  (`dpkg` 0.1.0-22, service `active`, journal `-p err` empty,
+  `instance_id = oc7dg27jdg5s` mode 0600 at `/var/lib/my-jcloud/db/instance_id`).
+  Wire-level verification (all pass, production curl 2026-12-27): album
+  contents PROPFIND carries canonical `<oc:id>00234663oc7dg27jdg5s</oc:id>`
+  alongside `<oc:fileid>`; files-tree PROPFIND canonical on every member +
+  `root-<username>` sentinel; SEARCH by numeric `<oc:fileid>234662</oc:fileid>`
+  returns exactly the right file with canonical `<oc:id>`. Release history
+  this arc: 0.1.0-18 (`66866f4`), 0.1.0-19 (`8eddf31`), 0.1.0-20
+  (`bca404a`), 0.1.0-21 (`82e9cb7`), 0.1.0-22 (`0ddfa09`).
+- **V5 on-device results (2026-12-26→27, iOS 35.3.1 / NCK 7.8.2):**
+  user-confirmed working — video playback, preview generation incl. DNG
+  (via the IFD1 + strip-JPEG fallbacks, `5f3a383`/`5c1eecb`), album cover
+  art, album MOVE, avatar, search, file-tree browsing. **Open:** in-album
+  tap (stale-cache diagnosis above; re-test pending). Client wire-contract
+  findings recorded in `docs/reference/CLIENT_REFERENCE.md` §10.1/§10.2
+  (`117d813`, `87999e9`).
+- **Live stress test (2026-12-19):** 100,686 files / 9,625 dirs / 5.79 GB
+  drop in 111.8 s, zero WARN/ERROR; DB = disk = source byte-for-byte;
+  forced re-index converged; quota byte-exact; RSS flat at 592 MB.
 - **IRL:** Dolphin/KIO WebDAV mount verified end-to-end
   (`docs/history/IRL_TESTS.md`); bulk-transfer + CPU analyses with graphs.
-  V1 desktop-client sync (2026-12-23) and V2 mobile Login Flow v2
-  (2026-12-24, iOS on production `0.1.0-3`) signed off.
 
 ## Bottom line
 
-**MVP complete (2026-12-24, user sign-off).** All three MVP criteria are
-met: (1) the Nextcloud desktop client completed a whole-client sync
-session against production (`https://papertigerautomatons.ch/`, V1,
-2026-12-23 — evidence in `docs/history/IRL_TESTS.md`); (2) mobile Login
-Flow v2 completed end to end on the iOS client against production
-`0.1.0-3` (V2, 2026-12-24 — same file, §"V2 verification"); (3) every
-roadmap phase is implemented and wired, backed by a live 100k-file stress
-test. Every roadmap-phase and M-item is implemented and tested; the frozen
-security review's 7 critical/high findings are **all fixed** (`c255f5a` —
-see `docs/planning/SECURITY_TRIAGE.md`), and the 2026-12-23 audit suite's
-follow-ups are **all closed**: triage #8–#14 (`a2118e7`, `35ac3aa`),
-optimization E8–E16 (`008b3af`) and LSP-docs LDP1–LDP5 (`2981254`,
-`68c84dd`, `4b70e91`) — no new correctness-critical or security-critical
-defects were found beyond those. What remains is optional polish
-(D4, D9–D14), optional product features (D16–D23; D24–D26 done), UI gaps, and V4/V5
-(re-verify desktop sync after the Caddy + Authelia cutover; on-device iOS
-confirmation of the 0.1.0-10 parity surface) — none of it blocks
-official-client sync.
+**MVP complete (2026-12-24, user sign-off); project is in the dogfood-and-fix
+phase.** The official iOS client has been run against production since
+2026-12-26 under the "clients should not break" rule. The F-2 photos-albums
+surface went from 404-on-MKCOL to a working, wire-conformant implementation
+across five fix rounds (F-2 → Round 2 → Round 2b → Round 4 → Round 5 → V5
+media fixes → canonical `<oc:id>`), taking production from 0.1.0-13 to
+**0.1.0-22** (deployed 2026-12-27, wire-verified). The user has confirmed on
+device that videos, previews (incl. DNG), album covers and album MOVE all
+work.
 
-Post-MVP, **`0.1.0-9` shipped 2026-12-25** (`103b42f`): the iOS-client
-parity batch — media-search `nc:` fields + live-photo sidecars,
-`files_sharing` capabilities, the `directEditing` apps API, and the
-public-link shares OCS API (numeric share ids, migration 0007) — deployed
-to production and curl-verified server-side; on-device confirmation rides
-the V5 gate.
+**One open on-device defect:** tapping a photo inside an album shows the
+"Unable to load photos" banner. The server side is fixed and verified
+(`c813dac`); the failure is stale pre-fix `oc:id` rows in the client's local
+cache, and the client's own full re-sync ran *after* the failed tap — a fresh
+re-test is the next step (diagnosis: `~/tmp/FOR_GOOGLE.md`, Open items above).
+Also open: the unfiltered SEARCH-by-`oc:id` fall-through (`0ddfa09`, not a
+live bug), on-device member-removal confirmation (`7cfdc05`), the stray
+`albums/Doggies/` 404, and **56 unpushed commits** (origin/main `51c2c5a`).
 
-Recommended path: push → V4 when the Caddy + Authelia cutover happens →
-D9 → pick P3 features by demand.
+Recommended path: **morning re-test of the in-album tap → push the 56
+commits → V4 when the Caddy + Authelia cutover happens** → D9 → pick P3
+features by demand.
