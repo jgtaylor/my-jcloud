@@ -1,3 +1,34 @@
+my-jcloud (0.1.0-20) unstable; urgency=medium
+
+  * DNG previews (5f3a383): the iOS album tile and in-album view for
+    DNG members 404'd — decode_image() had no RAW path, so the two
+    IMG_568x.DNG album members answered core/preview 404 ~20x each and
+    the album opened blank. jcloud-media now classifies .dng as image
+    and previews fall back to the IFD1 embedded JPEG every DNG carries
+    (new tiff_ifd1_jpeg/tiff_meta in exif.rs, reusing the TIFF IFD
+    walk); undecodable input still 404s, never 500s. Red tests:
+    decode_image_falls_back_to_dng_ifd1_preview + dng_classifies.
+  * Album-member removal (7cfdc05): the client removes members through
+    the flat album view, so it DELETEs the member's FILE NAME while the
+    indexed rel_path carries directories — V5 on-device, DELETE
+    .../albums/V5 Test Rename/IMG_5686.DNG 404'd against
+    Photos/2026/12/IMG_5686.DNG, the membership row survived, and the
+    "removed" photo reappeared on the next album sync. member_entry now
+    resolves through photos_album_members: exact rel_path wins,
+    otherwise basename match. Red test
+    photos_album_member_delete_by_basename_nested.
+  * Headerless media playback (7828921): VLC fetches the direct
+    endpoint's URL with no Authorization header — five 401s per clip on
+    DSCN0744.MOV. The direct endpoint now appends a stateless
+    HMAC-SHA256 nc-token bound to one (user, file), 2h TTL, keyed on
+    auth.session_secret (new src/auth/direct_token.rs); the DAV
+    files-tree handler accepts it when no header auth is present and
+    403s a token replayed on a different path. Red test
+    direct_url_token_plays_without_auth_headers; the direct-URL test
+    now asserts the token. Gate 176/176, clippy and fmt clean.
+
+ -- Joshua Taylor <sonicbphuct@gmail.com>  Sun, 27 Dec 2026 01:48:36 +0100
+
 my-jcloud (0.1.0-19) unstable; urgency=medium
 
   * Album membership survives WebDAV MOVE (f7a1e69): the MOVE handler
