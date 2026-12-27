@@ -3,15 +3,17 @@
 > **Status:** STATUS — current snapshot only. Rewrite wholesale; the full
 > work log lives in `docs/history/PROJECT_STATUS.md` (append-only).
 > **Authoritative for:** where the project stands right now.
-> **Last verified:** 2026-12-27 · commit `0ddfa09` (main; **0.1.0-22
-> deployed** to production ~03:10 CET — canonical `<oc:id>` on every DAV
-> identity surface `c813dac`, wire-verified live; gate **179/179** at
-> `c813dac`, clippy 0, fmt clean · V5 dogfood arc 0.1.0-14→22 recorded
-> below · **one open on-device defect:** in-album photo tap shows the
-> "Unable to load photos" banner — diagnosed as stale pre-fix `oc:id`
-> rows in the iOS client's local cache; the client's full re-sync ran
-> *after* the failed tap, so a fresh re-test is the next step · tree
-> clean, **56 commits unpushed** (origin/main `51c2c5a`)
+> **Last verified:** 2026-12-27 · commit `169348f` (main; **0.1.0-23
+> deployed** to production ~08:40 CET — album-member PROPFIND property
+> parity + SEARCH `d:eq`/`oc:id` `16bd25c`, wire-verified live on the
+> Kitties album (full property set on all 22 members, member etag ==
+> tree etag, canonical `oc:id` SEARCH → 1 hit, foreign-instance → 0
+> hits); gate **181/181** via `cargo test --workspace` at `16bd25c` ·
+> in-album tap **resolved**: user confirmed deleting the iOS app cache
+> fixed it 2026-12-27 (stale pre-canonical `oc:id` rows, client-side);
+> the two server gaps found alongside are fixed, deployed, and
+> wire-verified · tree clean, **65 commits unpushed** (origin/main
+> `51c2c5a`)
 
 ## Commit-hash convention (new, 2026-12-23)
 
@@ -55,12 +57,12 @@ user sign-off; see "Bottom line".** The project is now in the
 | MVP protocol parity (M1–M11) | 100% | Source-verified; live client verification complete: V1 done (2026-12-23 sign-off); **V2 signed off (2026-12-24)** — iOS completed Login Flow v2 end to end on production `0.1.0-3` (`88ff6ea`, `ee92e4e`, `b94cdf4`, `e5d2828`, `d1dd158`) |
 | Web UI | ~97% | Tree view, detail pane, context menu, DnD upload, editor, trashbin, share panels; live-verified at 100k-file scale; in-UI move missing |
 | rsync-over-SSH | ~100% | Working + indexed on disconnect; D24/D25 done (`c255f5a`, `d8fdd2c`) |
-| Deployment (Caddy/Authelia/Podman) | ~100% | Templates + Containerfile + compose + dev-pod stack (`ca46b12`) + Debian package (`c4f8271`, feature D26 — produced on every build); production runs **`0.1.0-22`** (installed 2026-12-27 ~03:10 CET, service active, `instance_id = oc7dg27jdg5s`, journal clean) behind an **Apache2 reverse proxy** (Caddy + Authelia configured in-repo, not yet deployed); no known gaps |
+| Deployment (Caddy/Authelia/Podman) | ~100% | Templates + Containerfile + compose + dev-pod stack (`ca46b12`) + Debian package (`c4f8271`, feature D26 — produced on every build); production runs **`0.1.0-23`** (installed 2026-12-27 ~08:40 CET, service active, `instance_id = oc7dg27jdg5s`, journal clean) behind an **Apache2 reverse proxy** (Caddy + Authelia configured in-repo, not yet deployed); no known gaps |
 | Protocol hardening (D1–D15) | ~60% | D1–D3, D5–D8, D11, D15 done; M8 done (`6b8b64c`, flipped 2026-12-25); 6 low-impact items remain |
 | Product features (D16–D26) | ~40% | D18 favorites (`028fdf2`), D24/D25 (`c255f5a`, `d8fdd2c`), D26 Debian package (`c4f8271`) done; D20 partial; rest optional |
-| iOS Photos albums (F-2) | code done, one open on-device defect | Full arc: F-2 album CRUD (`503e0a3`, `800a007`, `f7343c7`, `974cb24`, `adee3a5`); Round 2 rendering fixes (`697f64d`, `efb45a0`, `f87066d`, red `4fba99a`); Round 4 propstat root cause (`e3c65ec`); Round 5 write ops (`4c43e67`) + MOVE membership preservation (`f7a1e69`, plan gap fixed by RED test); V5 media fixes — `nc-token` signed URLs (`7828921`), DNG IFD1 previews (`5f3a383`), member-DELETE by basename (`7cfdc05`), DNG strip-JPEG fallback (`5c1eecb`); **canonical `<oc:id> = {file_id:08}{instance_id}` on every identity surface** (`c813dac`, docs `87999e9`) — deployed as 0.1.0-22 (`0ddfa09`) and wire-verified live. **Open:** in-album tap banner — stale client-side `oc:id` cache, see "Open items". Album-member propstat parity + SEARCH `d:eq`/`oc:id` fixed `16bd25c` (FROM_GOOGLE.md gaps) |
+| iOS Photos albums (F-2) | done | Full arc: F-2 album CRUD (`503e0a3`, `800a007`, `f7343c7`, `974cb24`, `adee3a5`); Round 2 rendering fixes (`697f64d`, `efb45a0`, `f87066d`, red `4fba99a`); Round 4 propstat root cause (`e3c65ec`); Round 5 write ops (`4c43e67`) + MOVE membership preservation (`f7a1e69`, plan gap fixed by RED test); V5 media fixes — `nc-token` signed URLs (`7828921`), DNG IFD1 previews (`5f3a383`), member-DELETE by basename (`7cfdc05`), DNG strip-JPEG fallback (`5c1eecb`); **canonical `<oc:id> = {file_id:08}{instance_id}` on every identity surface** (`c813dac`, docs `87999e9`) — deployed as 0.1.0-22 (`0ddfa09`); album-member propstat parity + SEARCH `d:eq`/`oc:id` (`16bd25c`) — deployed as 0.1.0-23 (`169348f`), wire-verified 2026-12-27. In-album tap resolved (client cache, user-confirmed 2026-12-27); see "Open items" |
 | Video previews (RC-7) | done | Bounded `duration_secs` head/tail-window lookup (`8a84f7c`); short-clip retry (`cb9aca4`); DNG preview path fixed twice (`5f3a383`, `5c1eecb`) — user-confirmed on-device 2026-12-27: videos play, DNG previews render |
-| Verification plan | V1+V2 done; V5 in progress | V1 desktop sync (2026-12-23 sign-off); V2 mobile Login Flow v2 (2026-12-24 sign-off); **V5 (iOS dogfood) in progress** — videos, previews, album covers, album MOVE user-confirmed working on 0.1.0-21/22 (2026-12-27); in-album tap re-test pending (stale-cache diagnosis, see Open items); V4 pending — re-verify after the Caddy + Authelia cutover |
+| Verification plan | V1+V2 done; V5 nearly done | V1 desktop sync (2026-12-23 sign-off); V2 mobile Login Flow v2 (2026-12-24 sign-off); **V5 (iOS dogfood)** — videos, previews, album covers, album MOVE user-confirmed working on 0.1.0-21/22 (2026-12-27); in-album tap resolved (client cache, user-confirmed 2026-12-27); member-removal persistence still open (see Open items); V4 pending — re-verify after the Caddy + Authelia cutover |
 
 Detail and rationale: `docs/history/PROJECT_STATUS.md` §§3–4 and the
 2026-12-26/27 work-log entries; iOS wire-contract findings in
@@ -76,30 +78,21 @@ Detail and rationale: `docs/history/PROJECT_STATUS.md` §§3–4 and the
 - [x] **V2** — Mobile Login Flow v2 sign-off. Complete 2026-12-24
   (`88ff6ea`, `ee92e4e`, `b94cdf4`, `e5d2828`, `d1dd158`). Evidence:
   `docs/history/IRL_TESTS.md` §"V2 verification".
-- [ ] **In-album photo tap (V5, open defect — re-test first).** On
+- [x] **In-album photo tap (V5) — resolved.** On
   0.1.0-21 the user confirmed "everything plays back and displays
-  wonderfully" **except** tapping a photo inside an album, which shows the
-  `_albums_photos_error_msg_` banner ("Unable to load photos. Please try
-  again later!"). The canonical-`<oc:id>` server fix (`c813dac`, deployed
-  0.1.0-22 `0ddfa09`) is **wire-verified correct** on album contents, the
-  files tree, and SEARCH-by-`oc:fileid`. Diagnosis (2026-12-27 ~03:50
-  client log + server journal, tree at `0ddfa09`): the tap fails
-  **client-side before any image GET** — the iOS Realm cache still holds
-  pre-fix `oc:id` rows (bare `00234663`, one `"oc"`-part) which
+  wonderfully" **except** tapping a photo inside an album, which showed
+  the `_albums_photos_error_msg_` banner ("Unable to load photos. Please
+  try again later!"). Root cause was client-side: the iOS Realm cache
+  held pre-fix `oc:id` rows (bare `00234663`, one `"oc"`-part) which
   `NCUtility.splitOcId` rejects (requires exactly two parts), so the
-  `PhotosGridView.openPhotoViewer` guard shows the banner. The client's
-  full-tree re-sync (`updateMetadatasFilesAsync`, unconditional
-  delete+re-insert) ran at 03:50:45/47 — *after* the failed tap at
-  03:50:18–32 — so it should have re-keyed the rows. **Next step: fresh
-  re-test on-device; if the banner persists, force a complete re-sync or
-  reset app data. No further server change needed for this defect.**
-  Sanitised diagnosis document for external review: `~/tmp/FOR_GOOGLE.md`
-  (untracked, outside the repo). Google's reply (`~/tmp/FROM_GOOGLE.md`,
-  2026-12-27) confirmed the diagnosis and flagged two client-visible
-  server gaps, both fixed in `16bd25c`: SEARCH `d:eq` on `oc:id` (was
-  unfiltered) and album-member PROPFIND property parity (member listing
-  omitted `oc:permissions`/`d:getetag`/`d:getcontenttype`/`oc:size`).
-  Re-test the tap on-device after the next release carries `16bd25c`.
+  `PhotosGridView.openPhotoViewer` guard showed the banner before any
+  image GET. **User confirmed 2026-12-27: deleting the app cache fixed
+  it.** The server was already wire-correct (`c813dac`, 0.1.0-22). The
+  two client-visible gaps Google's reply (`~/tmp/FROM_GOOGLE.md`) found
+  alongside were fixed in `16bd25c`, deployed in 0.1.0-23 (`169348f`),
+  and wire-verified on production 2026-12-27. Sanitised diagnosis
+  documents: `~/tmp/FOR_GOOGLE.md` + `~/tmp/FROM_GOOGLE.md` (untracked,
+  outside the repo).
 - [x] **SEARCH by `oc:id` string is unfiltered** — fixed in `16bd25c`.
   `src/webdav/reports.rs` special-cases `eq`/`oc:fileid` only; an equality
   on the composite `oc:id` string falls through to the generic query and
@@ -110,7 +103,9 @@ Detail and rationale: `docs/history/PROJECT_STATUS.md` §§3–4 and the
   resolving the canonical `dav_oc_id(file_id, instance_id)` (plus the
   legacy bare-number shape); a foreign-instance suffix now matches
   nothing instead of the whole tree. Test:
-  `search_by_oc_id_resolves_single_file`.
+  `search_by_oc_id_resolves_single_file`. Deployed in 0.1.0-23
+  (`169348f`); production wire-verified 2026-12-27 (canonical `oc:id` →
+  1 hit, foreign-instance suffix → 0 hits).
 - [x] **Album-member PROPFIND property parity** — fixed in `16bd25c`.
   Google's reply (`~/tmp/FROM_GOOGLE.md`, 2026-12-27) confirmed the
   album-tap diagnosis and flagged that the album-member listing
@@ -124,8 +119,10 @@ Detail and rationale: `docs/history/PROJECT_STATUS.md` §§3–4 and the
   `oc:size`, `oc:fileid`, `oc:id`, `oc:favorite`, `oc:owner-id`,
   `nc:has-preview`). Test:
   `album_member_propfind_carries_full_file_properties` (asserts the
-  member etag equals the main-tree etag for the same file). Not yet
-  deployed — re-test on-device after the next release.
+  member etag equals the main-tree etag for the same file). Deployed in
+  0.1.0-23 (`169348f`) and wire-verified on production 2026-12-27: all
+  22 Kitties members carry the full set, member etag == tree etag
+  (`364fa9b0054b56c5` for fileid 234663).
 - [ ] **On-device confirmation that member removal stays removed** (tree
   at `0ddfa09`). The basename fix (`7cfdc05`, 0.1.0-20) has test coverage
   but no production wire replay yet; last open V5 write-op item.
