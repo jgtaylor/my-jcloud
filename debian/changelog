@@ -1,3 +1,55 @@
+my-jcloud (0.1.0-25) unstable; urgency=medium
+
+  * Hardening batch 2 (2026-12-27), two parallel queues on top of
+    0.1.0-24. Gate at merge f6ad3ef: 207 workspace tests / 0 failed,
+    clippy 0 warnings, fmt clean.
+
+    dav-core queue (worktree work/dav-core, 19f55f8..53163bf):
+    - re-index batching + C-3 drop-site cleanup (19f55f8)
+    - O-2 xml_escape single canonical pass (3a5d45f)
+    - chunked-upload quota bypass closed (3614ee7)
+    - N2 ServeMode replaces the head_only bool (aeb4a31)
+    - N3 DavTarget groups DAV handler path args; run -> dispatch_dav
+      (8244e8f)
+    - S-2/C-6 mtime overflow: 400 + unsigned_abs (a608770)
+    - C-7 Depth: infinity accepted, bounded at 64 (448493d)
+    - S-3 saturating pagination arithmetic (73ed101)
+    - P-8 index-served ETag fast path, byte-identical (71bbb16)
+    - C-10 first-wins token collision + tracing::warn (4893c2c)
+    - O-6 trashbin listing capped at 1000 + X-OC-Total-Files (2716b5c)
+    - symlink-cycle seen-set guard in the re-index walk (7534af5)
+    - O-3 drops the two shadowed indexes (migration 0009, 944415a)
+    - P-10 composite expression index for SEARCH sort (migration
+      0010, 6d39844)
+    - photos: stale comment at handlers.rs:205 fixed (6bd48d4)
+
+    web-api queue (worktree work/web-api, d996ca8..f3e266f):
+    - N1 StagingOutcome names the upload staging/quota loop (d996ca8)
+    - N4 random_token deduplicated into app_passwords (4ee5ea7)
+    - etag_list_matches unified on the index path (fe5cc61)
+    - S-4 OCS XML escaping at the interpolation site (9151ae1)
+    - O-8 conditional OCS ETag; skip per-row SHA256 (4b09ba8)
+    - O-5 create_share resolved via the index at both share-create
+      sites (85a68c9, 4f1d1af)
+    - P-12 THUMB_FLIGHTS capped at 1024 oldest-unlocked eviction
+      (4729c9c)
+    - P-13 bounded thumbnail source reads, 512 MB cap (cf754ef)
+    - P-11 max DAV body size config (default 16 MiB) with 413
+      (325658a)
+    - CSRF: logout is POST-only (ecc1593)
+    - Login Flow v2 rate limiting: 20 tries / 5 min keyed on
+      (client IP, username), pre-verification lockout (8c12a03)
+    - public-share unlock cookie carries the stored hash, not the
+      password (de92143)
+    - N5 jcloud-media parser cursors renamed descriptively (f3e266f)
+
+    docs slice (0b97a4c): API_SPEC Photos/albums line rewritten +
+    C-8 nc-token indexed-file note; CLIENT_REFERENCE §10.1; MEDIA_CRATE
+    §3 public surface 5->7 items; OPTIMIZATION_CANDIDATES N1-N5
+    handoff section; batch-2 plan tracker completed.
+
+ -- Joshua Taylor <sonicbphuct@gmail.com>  Sun, 27 Dec 2026 19:00:00 +0100
+
 my-jcloud (0.1.0-24) unstable; urgency=medium
 
   * Hardening batch 1 from the 2026-12-27 five-dimension audit:
