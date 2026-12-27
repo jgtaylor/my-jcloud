@@ -619,3 +619,56 @@ fileId 234663/234665 → 200 `image/jpeg` (125,367 B / 102,581 B, was
 photo view for the DNG members, and a member removal that stays
 removed (the basename fix has no production wire replay yet; it is
 covered by `photos_album_member_delete_by_basename_nested`).
+
+### 10.2 V5 round 3 — in-album photo tap: canonical `<oc:id>` (2026-12-27, 0.1.0-22)
+
+User report against 0.1.0-21: everything plays back and displays; the
+album MOVE works; the only remaining failure is opening a photo
+*inside* an album — a large "try again later" banner
+(`_albums_photos_error_msg_`). Client log window 02:11:49→02:12:30:
+181 lines, zero errors, **no request at all** for the tapped photo.
+
+**Root cause (from the real 35.3.1 sources, not guessed).** The iOS
+client stores each entry's `<oc:id>` and recovers the file id with
+`NCUtility.splitOcId` (`iOSClient/Utility/NCUtility.swift:26`): it
+splits the stored string on `"oc"` and requires **exactly two parts**,
+returning `(nil, nil)` otherwise. The album photo tap guard
+(`Albums/Presentation/Details/PhotosGridView.swift:168`) fails
+*silently* when that guard returns nil — no request, no log line,
+just the banner. my-jcloud emitted three mutually inconsistent shapes
+and never emitted the property at all for album members:
+
+| surface | emitted `<oc:id>` | iOS outcome |
+|---|---|---|
+| tree PROPFIND (`handlers.rs`) | `{file_id:08}` bare | 0 "oc" parts → nil |
+| SEARCH (`reports.rs`) | `files/{owner}/{rel_path}` | >2 "oc" parts (e.g. "jgtaylor" has none, but paths with "oc" break; "0" parts here) → nil |
+| album-member PROPFIND (`albums.rs`) | **absent** | `NKPhotoAlbum.id = ""` → nil |
+
+The captured album PROPFIND (`scratch/album_propfind.xml`, replayed
+from the client's own wire shape) confirmed members carry `oc:fileid`
+but no `oc:id`.
+
+**Fix — `c813dac` (0.1.0-22).** One canonical emitter,
+`webdav::dav_oc_id(file_id, instance_id)` = `{file_id:08}{instance_id}`
+(Nextcloud's own shape: `SyncJournalDb::formatDavFileIdPrefix`,
+`minimumDavFileIdWidth = 8`; example `00234663oc9l3j5ur4db`). All
+three emitters plus the MOVE `OC-FileID` header route through it. The
+instance id is a persisted random `oc` + 10 lowercase alphanumerics at
+`<data_dir>/db/instance_id` (mirrors the `session_secret` pattern,
+overridable via `[server] instance_id`); the tail deliberately
+excludes `"oc"` so `splitOcId` always sees exactly two parts, and the
+prefix is pure digits so it parses back as the file id.
+
+**Churn note:** the re-key changes every `<oc:id>` the clients have
+stored. iOS `updateMetadatasFilesAsync` deletes and re-inserts by
+`ocId`, and `TableAlbum.photos` is keyed by `ocId` — expect one
+re-sync after deploy (possibly a full re-download of photos); album
+membership itself is `file_id`-keyed server-side and unaffected.
+Desktop compares `_fileId` for equality only in the propagation
+path, and the MOVE `OC-FileID` header now matches `<oc:id>`, so
+journal identity stays aligned.
+
+**Gate:** 179/179 tests (2 new: instance-id generate/persist/
+idempotence; canonical `<oc:id>` across album/tree/SEARCH + the
+`splitOcId` two-part contract), clippy and fmt clean. On-device
+re-test of the in-album tap is the remaining verification step.
