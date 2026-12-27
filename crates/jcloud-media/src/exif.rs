@@ -244,16 +244,22 @@ pub(crate) fn tiff_meta(data: &[u8]) -> Vec<MetaEntry> {
     out
 }
 
-/// The embedded IFD1 JPEG preview of a TIFF-family file (DNG, CR2, NEF,
+/// The embedded JPEG of a TIFF-family file (DNG, CR2, NEF,
 /// JPEG-compressed TIFF), or `None` when there is none.
 ///
-/// DNG is TIFF: the header points at IFD0, whose entries end in a u32
-/// "next IFD" pointer to IFD1 — the thumbnail directory. IFD1 carries tag
-/// `0x0201` (JPEGInterchangeFormat, the byte offset of the embedded JPEG)
-/// and `0x0202` (its length). The `image` crate cannot decode a DNG's raw
-/// strip, so this preview is the only raster a RAW member has — without
-/// it every DNG preview 404s (V5 on-device, 2026-12-27).
-pub(crate) fn tiff_ifd1_jpeg(tiff: &[u8]) -> Option<Vec<u8>> {
+/// Two shapes occur in the wild. Most DNGs carry a small JPEG
+/// thumbnail in IFD1 — the header points at IFD0, whose entries end in
+/// a u32 "next IFD" pointer to IFD1, the thumbnail directory carrying
+/// tag `0x0201` (JPEGInterchangeFormat, the byte offset of the
+/// embedded JPEG) and `0x0202` (its length). The `image` crate cannot
+/// decode a DNG's raw strip, so without this every DNG preview 404s
+/// (V5 on-device, 2026-12-27).
+///
+/// Phone DNGs instead carry NO IFD1: the whole image is a baseline
+/// JPEG in the IFD0 strip (Compression tag `0x0103` = 6/7), with
+/// single-LONG StripOffsets/StripByteCounts — that strip is the
+/// preview (the two V5 album members 404'd ~20x each for want of it).
+pub(crate) fn tiff_embedded_jpeg(tiff: &[u8]) -> Option<Vec<u8>> {
     if tiff.len() < 8 {
         return None;
     }
@@ -284,6 +290,10 @@ pub(crate) fn tiff_ifd1_jpeg(tiff: &[u8]) -> Option<Vec<u8>> {
         return None; // not plain TIFF (BigTIFF is out of scope)
     }
     let mut ifd_off = rd32(4) as usize;
+    let first_ifd = ifd_off;
+    let mut comp: Option<u32> = None;
+    let mut strip_off: Option<u32> = None;
+    let mut strip_len: Option<u32> = None;
 
     // Follow the next-IFD chain until an IFD carrying the JPEG preview
     // tags (0x0201/0x0202) turns up — in practice always IFD1, but the
@@ -310,6 +320,10 @@ pub(crate) fn tiff_ifd1_jpeg(tiff: &[u8]) -> Option<Vec<u8>> {
             match tag {
                 0x0201 => jpeg_off = Some(value as usize),
                 0x0202 => jpeg_len = Some(value as usize),
+                // IFD0 strip tags of JPEG-compressed DNGs (no IFD1).
+                0x0103 if ifd_off == first_ifd && dtype == 3 => comp = Some(value),
+                0x0111 if ifd_off == first_ifd && dtype == 4 => strip_off = Some(value),
+                0x0117 if ifd_off == first_ifd && dtype == 4 => strip_len = Some(value),
                 _ => {}
             }
         }
@@ -323,11 +337,32 @@ pub(crate) fn tiff_ifd1_jpeg(tiff: &[u8]) -> Option<Vec<u8>> {
         }
         let next = rd32(ifd_off + 2 + count * 12) as usize;
         if next == 0 || next <= ifd_off {
-            return None;
+            return jpeg_strip(tiff, comp, strip_off, strip_len);
         }
         ifd_off = next;
     }
-    None
+    jpeg_strip(tiff, comp, strip_off, strip_len)
+}
+
+/// A DNG whose whole image is a baseline JPEG (Compression `0x0103` = 6
+/// old-style / 7 new-style) keeps it in the IFD0 strip. Only single-LONG
+/// offset/count entries are honoured — multi-strip arrays store an
+/// offset instead of a value, and the FFD8 magic check declines those
+/// (and any non-JPEG strip) as `None`.
+fn jpeg_strip(
+    tiff: &[u8],
+    comp: Option<u32>,
+    off: Option<u32>,
+    len: Option<u32>,
+) -> Option<Vec<u8>> {
+    if !matches!(comp?, 6 | 7) {
+        return None;
+    }
+    let (off, len) = (off? as usize, len? as usize);
+    if len < 2 || off + len > tiff.len() || tiff[off] != 0xFF || tiff[off + 1] != 0xD8 {
+        return None;
+    }
+    Some(tiff[off..off + len].to_vec())
 }
 
 /// Extract EXIF metadata from a JPEG file (APP1/Exif segment), falling back

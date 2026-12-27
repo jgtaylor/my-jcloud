@@ -307,10 +307,12 @@ pub fn decode_image(data: &[u8]) -> Option<image::DynamicImage> {
         return Some(img);
     }
     // TIFF-family RAW fallback (DNG & friends): neither the `image` tree
-    // nor heic-rs reads a DNG's raw strip, but every DNG carries a small
-    // JPEG preview in IFD1 — extract and decode it (V5 on-device,
-    // 2026-12-27: the iOS album's RAW members 404'd without it).
-    if let Some(jpeg) = exif::tiff_ifd1_jpeg(data)
+    // nor heic-rs reads a DNG's raw strip, but a DNG carries a JPEG
+    // either as an IFD1 thumbnail or — on phone DNGs — as the whole
+    // image in the IFD0 strip (Compression 6/7); extract and decode it
+    // (V5 on-device, 2026-12-27: the iOS album's RAW members 404'd
+    // without it).
+    if let Some(jpeg) = exif::tiff_embedded_jpeg(data)
         && let Ok(img) = image::load_from_memory(&jpeg)
     {
         return Some(img);
@@ -519,6 +521,50 @@ mod tests {
         let img = decode_image(&tiff).expect("DNG IFD1 preview decodes");
         assert_eq!(img.width(), 4);
         assert_eq!(img.height(), 3);
+    }
+
+    #[test]
+    fn decode_image_falls_back_to_dng_jpeg_strip() {
+        // Phone DNGs (the V5 album members) have NO IFD1: the whole
+        // image is a baseline JPEG in the IFD0 strip (Compression
+        // 0x0103 = 7). decode_image must serve that strip, not 404.
+        let mut jpeg = Vec::new();
+        image::DynamicImage::new_rgb8(5, 2)
+            .write_to(
+                &mut std::io::Cursor::new(&mut jpeg),
+                image::ImageFormat::Jpeg,
+            )
+            .unwrap();
+
+        // Little-endian TIFF: header -> IFD0 (Compression=7,
+        // StripOffsets, StripByteCounts; next-IFD 0) -> JPEG.
+        let jpeg_off = 8 + (2 + 3 * 12 + 4);
+        let mut tiff = Vec::new();
+        tiff.extend_from_slice(b"II\x2a\x00");
+        tiff.extend_from_slice(&8u32.to_le_bytes());
+        tiff.extend_from_slice(&3u16.to_le_bytes()); // 3 entries
+        // 0x0103 Compression = 7 (new-style JPEG), SHORT.
+        tiff.extend_from_slice(&0x0103u16.to_le_bytes());
+        tiff.extend_from_slice(&3u16.to_le_bytes());
+        tiff.extend_from_slice(&1u32.to_le_bytes());
+        tiff.extend_from_slice(&7u16.to_le_bytes());
+        tiff.extend_from_slice(&[0u8; 2]);
+        // 0x0111 StripOffsets = jpeg_off, LONG.
+        tiff.extend_from_slice(&0x0111u16.to_le_bytes());
+        tiff.extend_from_slice(&4u16.to_le_bytes());
+        tiff.extend_from_slice(&1u32.to_le_bytes());
+        tiff.extend_from_slice(&(jpeg_off as u32).to_le_bytes());
+        // 0x0117 StripByteCounts = jpeg.len(), LONG.
+        tiff.extend_from_slice(&0x0117u16.to_le_bytes());
+        tiff.extend_from_slice(&4u16.to_le_bytes());
+        tiff.extend_from_slice(&1u32.to_le_bytes());
+        tiff.extend_from_slice(&(jpeg.len() as u32).to_le_bytes());
+        tiff.extend_from_slice(&0u32.to_le_bytes()); // no IFD1
+        tiff.extend_from_slice(&jpeg);
+
+        let img = decode_image(&tiff).expect("DNG JPEG strip decodes");
+        assert_eq!(img.width(), 5);
+        assert_eq!(img.height(), 2);
     }
 
     #[test]
