@@ -919,6 +919,78 @@ async fn report_search_paginate_count_saturates() {
     server._handle.abort();
 }
 
+/// O-6: the trashbin listing is capped; a truncated multistatus reports
+/// the full entry count via `X-OC-Total-Files` (Nextcloud's convention).
+#[actix_web::test]
+async fn trashbin_listing_capped_with_total_header() {
+    let data_dir = temp_data_dir("o6-trashbin");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let (username, password, user_id) = seed_user(&server, "o6trash").await;
+    let auth = basic(&username, &password);
+    let auth_slice: [(String, String); 1] = [(auth.0.clone(), auth.1.clone())];
+
+    // One real entry via DELETE, then enough direct rows to exceed the cap.
+    let (status, _) = http(
+        server.addr,
+        "PUT",
+        "/remote.php/dav/files/o6trash/victim.txt",
+        &auth_slice,
+        b"data",
+    )
+    .await;
+    assert_eq!(status, 201, "PUT, got {status}");
+    let (status, _) = http(
+        server.addr,
+        "DELETE",
+        "/remote.php/dav/files/o6trash/victim.txt",
+        &auth_slice,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 204, "DELETE, got {status}");
+
+    let pool = db::init_pool(&server.data_dir).await.expect("pool");
+    for i in 0..1000 {
+        sqlx::query(
+            "INSERT INTO trashbin (user_id, original_path, storage_path, is_dir, \
+             size_bytes, deleted_at, expires_at) VALUES (?, ?, ?, 0, 1, ?, '2099-01-01T00:00:00Z')",
+        )
+        .bind(&user_id)
+        .bind(format!("fake-{i}.txt"))
+        .bind(format!("/tmp/o6-trashbin/{i}"))
+        .bind(format!("2026-12-27T00:{:02}:{:02}Z", i / 60, i % 60))
+        .execute(&pool)
+        .await
+        .expect("insert trashbin row");
+    }
+
+    let (status, head, body) = http_with_headers(
+        server.addr,
+        "PROPFIND",
+        "/remote.php/dav/trashbin/o6trash/trash",
+        &auth_slice,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 207, "PROPFIND, got {status}");
+    let xml = String::from_utf8_lossy(&body);
+    let responses = xml.matches("<d:response>").count();
+    assert_eq!(responses, 1001, "entry responses, got {responses}");
+
+    // 1001 entries exceed the 1000 cap: the listing truncates and says so.
+    let total = head
+        .lines()
+        .find_map(|l| {
+            let (k, v) = l.split_once(':')?;
+            k.eq_ignore_ascii_case("x-oc-total-files")
+                .then(|| v.trim().to_string())
+        })
+        .expect("X-OC-Total-Files header on a truncated listing");
+    assert_eq!(total, "1001", "total count, got {total}");
+
+    server._handle.abort();
+}
+
 /// C-10: token collisions on restore must resolve deterministically
 /// (first-wins) — this pins the resolution the `tracing::warn` reports: a
 /// token duplicated inside a snapshot keeps the first share; a token
