@@ -135,16 +135,20 @@ pub(crate) fn ocs_response(
 /// Final OCS response construction: optional ETag/304 handling. Real
 /// Nextcloud sends no `OCS-ApiRequest` response header (clients signal the
 /// requirement on the request side only), so none is emitted here.
+///
+/// O-8: the content hash is only paid for when the client actually sent
+/// `If-None-Match` — an unconditional response carries no ETag, so hashing
+/// one is pure waste. A matching INM still gets its 304; a non-matching one
+/// a 200 with the fresh ETag so conditional caching can start.
 fn ocs_reply(req: &HttpRequest, content_type: &str, body: String, with_etag: bool) -> HttpResponse {
-    let etag = format!("\"{}\"", hex::encode(&Sha256::digest(body.as_bytes())[..8]));
-
-    if with_etag {
-        if let Some(inm) = req
+    if with_etag
+        && let Some(inm) = req
             .headers()
             .get("If-None-Match")
             .and_then(|v| v.to_str().ok())
-            && crate::webdav::handlers::etag_list_matches(inm, &etag)
-        {
+    {
+        let etag = format!("\"{}\"", hex::encode(&Sha256::digest(body.as_bytes())[..8]));
+        if crate::webdav::handlers::etag_list_matches(inm, &etag) {
             return HttpResponse::NotModified()
                 .content_type(content_type)
                 .insert_header(("ETag", etag))

@@ -1173,7 +1173,9 @@ async fn ocs_hardening() {
     .await;
     assert_eq!(status, 412, "OCS-APIRequest: false -> 412");
 
-    // With the header: 200, ETag present, no stray response header.
+    // With the header: 200, no ETag on the unconditional response (O-8 —
+    // the content hash is only paid for when the client sent INM), and no
+    // stray response header.
     let (status, headers, body) = http_with_headers(
         server.addr,
         "GET",
@@ -1187,29 +1189,15 @@ async fn ocs_hardening() {
         !headers.to_lowercase().contains("ocs-apirequest:"),
         "no stray OCS-ApiRequest response header: {headers}"
     );
-    let etag = headers
-        .lines()
-        .find(|l| l.to_lowercase().starts_with("etag:"))
-        .and_then(|l| l.split_once(':').map(|(_, v)| v.trim().to_string()))
-        .expect("ETag header on capabilities");
     assert!(
-        etag.starts_with('"') && etag.ends_with('"'),
-        "quoted etag: {etag}"
+        !headers.to_lowercase().contains("etag:"),
+        "unconditional capabilities carry no ETag (O-8): {headers}"
     );
     let _ = body;
 
-    // If-None-Match with the current etag -> 304; a stale one -> 200.
-    let (status, _, _) = http_with_headers(
-        server.addr,
-        "GET",
-        "/ocs/v2.php/cloud/capabilities",
-        &[("OCS-APIRequest", "true"), ("If-None-Match", etag.as_str())],
-        b"",
-    )
-    .await;
-    assert_eq!(status, 304, "matching If-None-Match -> 304");
-
-    let (status, _, _) = http_with_headers(
+    // A conditional request pays for the hash: a stale INM -> 200 with the
+    // fresh ETag so caching can start.
+    let (status, headers, _) = http_with_headers(
         server.addr,
         "GET",
         "/ocs/v2.php/cloud/capabilities",
@@ -1221,6 +1209,26 @@ async fn ocs_hardening() {
     )
     .await;
     assert_eq!(status, 200, "stale If-None-Match -> 200");
+    let etag = headers
+        .lines()
+        .find(|l| l.to_lowercase().starts_with("etag:"))
+        .and_then(|l| l.split_once(':').map(|(_, v)| v.trim().to_string()))
+        .expect("ETag header on conditional capabilities");
+    assert!(
+        etag.starts_with('"') && etag.ends_with('"'),
+        "quoted etag: {etag}"
+    );
+
+    // If-None-Match with the current etag -> 304.
+    let (status, _, _) = http_with_headers(
+        server.addr,
+        "GET",
+        "/ocs/v2.php/cloud/capabilities",
+        &[("OCS-APIRequest", "true"), ("If-None-Match", etag.as_str())],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 304, "matching If-None-Match -> 304");
 
     // If-None-Match: * matches any current representation (RFC 9110).
     // The OCS path now shares the RFC-correct `etag_list_matches` from
