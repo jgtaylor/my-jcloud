@@ -854,6 +854,54 @@ async fn x_oc_mtime_out_of_range_rejected() {
     server._handle.abort();
 }
 
+/// C-7: `Depth: infinity` used to walk exactly one level, so nested
+/// children never appeared in the response. It must now return the full
+/// nested subtree (bounded at PROPFIND_INFINITY_MAX_DEPTH levels).
+#[actix_web::test]
+async fn propfind_infinity_returns_nested_children() {
+    let data_dir = temp_data_dir("depthinf");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let (username, password, _user_id) = seed_user(&server, "depthinf").await;
+    let auth = basic(&username, &password);
+
+    // Nested structure written straight to disk: a/b/c.txt.
+    let files = data_dir.path().join("users/depthinf/files");
+    std::fs::create_dir_all(files.join("a/b")).expect("mkdir");
+    std::fs::write(files.join("a/b/c.txt"), b"deep").expect("write");
+
+    // Depth: 1 lists the immediate child directory only.
+    let (status, body) = http(
+        server.addr,
+        "PROPFIND",
+        "/remote.php/dav/files/depthinf/a",
+        &[("Depth", "1"), (auth.0.as_str(), auth.1.as_str())],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 207, "PROPFIND Depth:1, got {status}");
+    let xml = String::from_utf8_lossy(&body);
+    assert!(xml.contains("<d:collection"), "Depth:1 lists the child dir");
+    assert!(!xml.contains("c.txt"), "Depth:1 must not recurse: {xml}");
+
+    // Depth: infinity returns the nested child too.
+    let (status, body) = http(
+        server.addr,
+        "PROPFIND",
+        "/remote.php/dav/files/depthinf/a",
+        &[("Depth", "infinity"), (auth.0.as_str(), auth.1.as_str())],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 207, "PROPFIND Depth:infinity, got {status}");
+    let xml = String::from_utf8_lossy(&body);
+    assert!(
+        xml.contains("c.txt"),
+        "Depth:infinity returns the nested child: {xml}"
+    );
+
+    server._handle.abort();
+}
+
 /// Quota enforcement: mid-write PUT over the limit is rejected with 507,
 /// and a chunked upload whose declared OC-Total-Length exceeds the quota is
 /// rejected up front (also 507, per real Nextcloud's QuotaPlugin).

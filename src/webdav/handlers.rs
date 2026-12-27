@@ -523,6 +523,12 @@ pub(crate) enum ServeMode {
     Head,
 }
 
+/// Upper bound on the levels `Depth: infinity` recurses (C-7). Beyond
+/// this the response is truncated and a warning is logged — the bound
+/// keeps a pathological deep tree (or a symlink cycle, until the
+/// dedicated loop guard lands) from growing the response without limit.
+const PROPFIND_INFINITY_MAX_DEPTH: u32 = 64;
+
 pub(crate) async fn serve(
     headers: &HeaderMap,
     abs: &Path,
@@ -967,9 +973,17 @@ async fn propfind(
     tree: DavTree,
     instance_id: &str,
 ) -> Result<HttpResponse, AppError> {
-    let depth_level: u32 = match depth {
-        "0" => 0,
-        _ => 1, // "1" and "infinity" both walk one level
+    // C-7: `Depth: infinity` used to walk exactly one level like `Depth: 1`,
+    // so nested children never appeared. It now recurses, bounded by
+    // PROPFIND_INFINITY_MAX_DEPTH with a warn when truncation cuts levels.
+    let infinity = depth.eq_ignore_ascii_case("infinity");
+    let depth_level: u32 = if infinity {
+        PROPFIND_INFINITY_MAX_DEPTH
+    } else {
+        match depth {
+            "0" => 0,
+            _ => 1,
+        }
     };
 
     let dav_base = match tree {
@@ -1014,64 +1028,29 @@ async fn propfind(
     );
 
     if depth_level >= 1 {
-        let meta = std::fs::metadata(abs).map_err(|e| fs_error(e, abs))?;
-        if meta.is_dir() {
-            let mut children: Vec<PathBuf> = std::fs::read_dir(abs)
-                .map_err(|e| fs_error(e, abs))?
-                .filter_map(|e| e.ok())
-                .map(|e| e.path())
-                .collect();
-            children.sort();
-            // Batch one indexed query for the whole listing: the old
-            // per-child lookup made every directory PROPFIND cost one query
-            // per entry (and the UI polls these constantly).
-            let child_rows: std::collections::HashMap<String, ListingRow> = if tree
-                == DavTree::Files
-            {
-                sqlx::query_as::<_, ListingRow>(
-                        "SELECT rel_path, file_id, etag, favorite, size_bytes, is_dir, mime_type, mtime \
-                         FROM files_metadata \
-                         WHERE user_id = ? AND parent_path = ?",
-                    )
-                    .bind(&user.id)
-                    .bind(&target_rel)
-                    .fetch_all(pool)
-                    .await?
-                    .into_iter()
-                    .map(|r| {
-                        let key = r.rel_path.clone();
-                        (key, r)
-                    })
-                    .collect()
-            } else {
-                std::collections::HashMap::new()
-            };
-            for child in children {
-                let child_rel = child
-                    .strip_prefix(root)
-                    .unwrap_or(&child)
-                    .to_string_lossy()
-                    .to_string();
-                let row = if tree == DavTree::Files {
-                    child_rows.get(&child_rel).cloned()
-                } else {
-                    None
-                };
-                xml.push_str(
-                    &propstat(
-                        pool,
-                        user,
-                        root,
-                        username,
-                        &dav_base,
-                        &child,
-                        row,
-                        tree == DavTree::Staging,
-                        instance_id,
-                    )
-                    .await?,
-                );
-            }
+        let mut truncated = false;
+        walk_subtree(
+            pool,
+            user,
+            root,
+            username,
+            &dav_base,
+            abs,
+            &target_rel,
+            tree,
+            instance_id,
+            depth_level,
+            infinity,
+            &mut xml,
+            &mut truncated,
+        )
+        .await?;
+        if truncated {
+            tracing::warn!(
+                path = %abs.display(),
+                max_depth = PROPFIND_INFINITY_MAX_DEPTH,
+                "PROPFIND Depth:infinity truncated — deeper levels omitted"
+            );
         }
     }
     xml.push_str("</d:multistatus>");
@@ -1083,6 +1062,113 @@ async fn propfind(
     Ok(response
         .content_type("application/xml; charset=utf-8")
         .body(xml))
+}
+
+/// Recursively append PROPFIND responses for `dir`'s subtree (C-7).
+/// `budget` is how many more levels below `dir` may still be listed: each
+/// recursion consumes one. At `budget == 1` a child directory cannot be
+/// descended into; an `infinity` request then sets `truncated` so the
+/// caller can warn. `parent_rel` is `dir`'s index path (the
+/// `files_metadata.parent_path` key for the batched child-row lookup).
+#[allow(clippy::too_many_arguments)]
+async fn walk_subtree(
+    pool: &sqlx::SqlitePool,
+    user: &UserRow,
+    root: &Path,
+    username: &str,
+    dav_base: &str,
+    dir: &Path,
+    parent_rel: &str,
+    tree: DavTree,
+    instance_id: &str,
+    budget: u32,
+    infinity: bool,
+    xml: &mut String,
+    truncated: &mut bool,
+) -> Result<(), AppError> {
+    let meta = std::fs::metadata(dir).map_err(|e| fs_error(e, dir))?;
+    if !meta.is_dir() {
+        return Ok(());
+    }
+    let mut children: Vec<PathBuf> = std::fs::read_dir(dir)
+        .map_err(|e| fs_error(e, dir))?
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .collect();
+    children.sort();
+    // Batch one indexed query per directory for the whole listing: the old
+    // per-child lookup made every directory PROPFIND cost one query per
+    // entry (and the UI polls these constantly).
+    let child_rows: std::collections::HashMap<String, ListingRow> = if tree == DavTree::Files {
+        sqlx::query_as::<_, ListingRow>(
+            "SELECT rel_path, file_id, etag, favorite, size_bytes, is_dir, mime_type, mtime \
+                 FROM files_metadata \
+                 WHERE user_id = ? AND parent_path = ?",
+        )
+        .bind(&user.id)
+        .bind(parent_rel)
+        .fetch_all(pool)
+        .await?
+        .into_iter()
+        .map(|r| {
+            let key = r.rel_path.clone();
+            (key, r)
+        })
+        .collect()
+    } else {
+        std::collections::HashMap::new()
+    };
+    for child in children {
+        let child_rel = child
+            .strip_prefix(root)
+            .unwrap_or(&child)
+            .to_string_lossy()
+            .to_string();
+        let row = if tree == DavTree::Files {
+            child_rows.get(&child_rel).cloned()
+        } else {
+            None
+        };
+        xml.push_str(
+            &propstat(
+                pool,
+                user,
+                root,
+                username,
+                dav_base,
+                &child,
+                row,
+                tree == DavTree::Staging,
+                instance_id,
+            )
+            .await?,
+        );
+        let child_is_dir = std::fs::metadata(&child)
+            .map(|m| m.is_dir())
+            .unwrap_or(false);
+        if child_is_dir && budget > 1 {
+            // Recursive async fn: Box::pin breaks the infinite future size.
+            Box::pin(walk_subtree(
+                pool,
+                user,
+                root,
+                username,
+                dav_base,
+                &child,
+                &child_rel,
+                tree,
+                instance_id,
+                budget - 1,
+                infinity,
+                xml,
+                truncated,
+            ))
+            .await?;
+        } else if child_is_dir && infinity {
+            *truncated = true;
+        }
+    }
+    Ok(())
 }
 
 async fn put(
