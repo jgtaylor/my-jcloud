@@ -58,10 +58,15 @@
 
 ## Backlog (after batch 2)
 
-- FEATURE_TRIAGE: D10, D12-remainder, D13, D14, D16 versioning, D17 file
-  drop, D19, D20 feed, D21, D22, D23.
+- **ACTIVE: web-UI overhaul + admin analytics** —
+  `planning/WEBUI-OVERHAUL-2026-12-27-PLAN.md` (FEATURE_TRIAGE W1–W6);
+  two agents in worktrees off a Phase 0 foundation commit.
+- FEATURE_TRIAGE (ON HOLD per user 2026-12-27): D10, D12-remainder, D13,
+  D14, D16 versioning, D17 file drop, D19, D20 feed, D21, D22, D23;
+  remaining V5 on-device observations (avatar/search/dashboard).
 - SECURITY_TRIAGE remainder.
-- Dogfood: V4 desktop re-sync, album member-removal on-device confirmation.
+- Dogfood: V4 desktop re-sync. Album member-removal CONFIRMED working
+  (user sign-off 2026-12-27, production 0.1.0-25; `7cfdc05` proven).
 
 ## Conventions (carry forward)
 

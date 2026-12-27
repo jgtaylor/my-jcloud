@@ -360,6 +360,34 @@ degrades a core feature; the rest fix documented-but-unwired behavior.
   `no-manual-page` (initial-upload artefacts). Containerfile
   (`ca46b12`-era) remains the second delivery artefact.
 
+### Web UI overhaul + admin analytics (added 2026-12-27)
+
+Execution vehicle: `docs/planning/WEBUI-OVERHAUL-2026-12-27-PLAN.md`
+(two parallel agents in worktrees off a Phase 0 foundation commit; per-task
+tracker in that file). These triage entries track the *features*; the plan
+tracks the *execution*.
+
+- **W1. Drag-and-drop file explorer** — move/copy/delete/rename/restore
+  actions on the files page, multi-select, keyboard navigation, breadcrumbs,
+  compress-download (tar/zip), trash restore. — **PLANNED** (plan A1/A2).
+- **W2. Office preview via Collabora CODE** — WOPI host (`CheckFileInfo`,
+  `GetFile`, `PutFile`, `Lock`/`Unlock`/`RefreshLock`, HMAC access tokens),
+  discovery XML with live health check, iframe host page. New external
+  service dependency; `wopi` config section. — **PLANNED** (plan A3/A5).
+- **W3. Image editing** — crop/rotate/flip/resize/filter with original
+  preserved + non-destructive derived copies. — **PLANNED** (plan A4).
+- **W4. Internal sharing** — user-to-user shares (incl. groups),
+  shared-with-me inbox, public-link management with passwords/expiration,
+  notifications for shares. New `groups`/`group_members` tables (migration
+  0011). — **PLANNED** (plan A6/B5/B6).
+- **W5. Admin analytics + operational logs** — traffic/attack/login
+  analytics from a new `telemetry` table (classifier + retention), admin
+  module refactor, user notifications (bell + email digests). — **PLANNED**
+  (plan B1–B4/B6).
+- **W6. Help center + branding** — in-app help with admin-editable content,
+  `[branding]` config section (`app_name`, `github_url`, `tagline`),
+  full-viewport shell, lightbox preview. — **PLANNED** (plan A8/A9/Phase 0).
+
 ### Client API gaps (iOS/mobile surface, added 2026-12-24)
 
 Source for all three: `docs/planning/CLIENT_API_GAPS.md` (CS items, with
@@ -454,10 +482,13 @@ the desktop client never probes.
 5. **V5 — Re-run the iOS client against production after CS1–CS4.**
    Confirm the avatar, search, and dashboard endpoints no longer 404 and
    the features work (see CS6 in `docs/planning/CLIENT_API_GAPS.md`).
-   **Open, gated on deploy + user sign-off on device** — the gate is the
-   observation, not the deploy. **Blocked by:** — (CS1–CS4 landed:
-   `05cbd7f`, `028fdf2`, `2b9f9e5`, `782cce9`; what remains is the
-   production deploy + the on-device observation).
+   **Partially confirmed:** on-device album **member removal works** on the
+   latest build (user sign-off 2026-12-27, production 0.1.0-25; the
+   basename-resolution fix `7cfdc05` is production-proven). The remaining
+   V5 observations (avatar/search/dashboard on-device) are **ON HOLD** per
+   the user 2026-12-27 — the web-UI overhaul plan takes precedence; resume
+   them afterwards. **Blocked by:** — (nothing on the server side for the
+   confirmed portion).
 
 ## Source references
 
