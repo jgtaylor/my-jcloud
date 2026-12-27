@@ -11,7 +11,11 @@ use futures_util::StreamExt;
 
 use crate::{
     api::ocs,
-    auth::{extractor::authenticate_dav, users::UserRow},
+    auth::{
+        direct_token,
+        extractor::authenticate_dav,
+        users::{self, UserRow},
+    },
     config::AppConfig,
     error::AppError,
     webdav::{storage, storage::fs_error},
@@ -341,7 +345,38 @@ async fn run(
     tree: DavTree,
 ) -> Result<HttpResponse, AppError> {
     let headers = req.headers().clone();
-    let user = authenticate_dav(&headers, pool, config).await?;
+    // The iOS video player (VLC) fetches the `direct` endpoint's URL with
+    // no Authorization header (V5 on-device 2026-12-27: five 401s per
+    // clip). Fall back to the signed `nc-token` that endpoint issues for
+    // one exact file; header/Basic auth keeps priority when present.
+    let (user, token_file_id) = match authenticate_dav(&headers, pool, config).await {
+        Ok(user) => (user, None),
+        Err(auth_err) => {
+            let now = SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .map(|d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+                .unwrap_or(0);
+            let token = req
+                .uri()
+                .query()
+                .into_iter()
+                .flat_map(|q| q.split('&'))
+                .filter_map(|pair| pair.split_once('='))
+                .find(|(name, _)| *name == "nc-token")
+                .map(|(_, value)| value);
+            let (user_id, file_id) = match token
+                .and_then(|t| direct_token::verify(config.auth.session_secret.trim(), t, now))
+            {
+                Some(pair) => pair,
+                None => return Err(auth_err),
+            };
+            let user = match users::get_user_by_id(pool, &user_id).await? {
+                Some(user) => user,
+                None => return Err(auth_err),
+            };
+            (user, Some(file_id))
+        }
+    };
     if let Some(want) = username
         && user.username != want
     {
@@ -359,6 +394,21 @@ async fn run(
     // one raw caller (`path_fallback`, which reads `req.path()` directly)
     // decodes explicitly before dispatching.
     let rel = rel_path_raw.trim_matches('/').to_string();
+    // A tokenized `direct` URL is bound to the exact file it was issued
+    // for: replaying it on another path must not serve that other file.
+    if let Some(want_file_id) = token_file_id {
+        let got: Option<(i64,)> =
+            sqlx::query_as("SELECT file_id FROM files_metadata WHERE user_id = ? AND rel_path = ?")
+                .bind(&user.id)
+                .bind(&rel)
+                .fetch_optional(pool)
+                .await?;
+        if got.map(|(file_id,)| file_id) != Some(want_file_id) {
+            return Err(AppError::Forbidden(
+                "nc-token does not match the requested file".to_string(),
+            ));
+        }
+    }
     let root = match tree {
         DavTree::Files => storage::user_root(config, username),
         DavTree::Staging => storage::user_uploads_root(config, username),

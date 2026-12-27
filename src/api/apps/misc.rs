@@ -16,9 +16,10 @@ use crate::{
 /// before downloading media (dogfood 2026-12-26: the unknown-app catch-all
 /// answered 404). The request is form-encoded (`fileId=<id>&format=json`);
 /// the response is an OCS v2 envelope whose `data.url` is the direct
-/// download URL. We return the authenticated user's WebDAV files URL for
-/// the file — the client already authenticates with the same Basic
-/// credentials for the follow-up GET.
+/// download URL. The URL carries a signed `nc-token` query parameter: the
+/// media player (VLC on iOS) fetches it with NO Authorization header, so a
+/// bare WebDAV URL 401'd (V5 on-device, 2026-12-27). The token is bound to
+/// this exact file and expires after `direct_token::DIRECT_TTL_SECS`.
 pub async fn direct(
     req: HttpRequest,
     pool: web::Data<sqlx::SqlitePool>,
@@ -52,11 +53,20 @@ pub async fn direct(
         .split('/')
         .map(crate::webdav::storage::percent_encode_segment)
         .collect();
+    // The player fetches this URL without Authorization headers; the token
+    // stands in for Basic auth on the follow-up GET (see `direct_token`).
+    let token = crate::auth::direct_token::issue(
+        config.auth.session_secret.trim(),
+        &user.id,
+        file_id,
+        chrono::Utc::now().timestamp(),
+    );
     let url = format!(
-        "{}/remote.php/dav/files/{}/{}",
+        "{}/remote.php/dav/files/{}/{}?nc-token={}",
         config.server.external_url,
         user.username,
-        encoded.join("/")
+        encoded.join("/"),
+        token
     );
     // NCK sends `Accept: application/json` (getStandardHeaders), so the
     // OCS renderer picks JSON; the XML fallback carries <url> too.

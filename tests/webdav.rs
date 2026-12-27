@@ -5339,6 +5339,104 @@ async fn photos_album_member_delete_removes_membership() {
     server._handle.abort();
 }
 
+/// V5 on-device (2026-12-27): the iOS client removes album members through
+/// the flat album view, so it DELETEs the member's FILE NAME
+/// (`.../albums/V5 Test Rename/IMG_5686.DNG`) while the indexed rel_path
+/// carries directories (`Photos/2026-12/IMG_5686.DNG`). The rel_path-only
+/// lookup 404'd and the membership row survived — the photo reappeared on
+/// the next album sync.
+#[actix_web::test]
+async fn photos_album_member_delete_by_basename_nested() {
+    let data_dir = temp_data_dir("albums-member-basename");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let (username, password, _user_id) = seed_user(&server, "walter").await;
+    let auth = basic(&username, &password);
+    let auth_slice: [(String, String); 1] = [(auth.0.clone(), auth.1.clone())];
+
+    // A member nested below the files root — the real client's shape.
+    let (status, _) = http(
+        server.addr,
+        "PUT",
+        "/remote.php/dav/files/walter/Photos/2026/12/IMG_5686.DNG",
+        &auth_slice,
+        b"dng-bytes",
+    )
+    .await;
+    assert_eq!(status, 201, "PUT nested file");
+    let (status, _) = http(
+        server.addr,
+        "MKCOL",
+        "/remote.php/dav/photos/walter/albums/Doggies/",
+        &auth_slice,
+        &[],
+    )
+    .await;
+    assert_eq!(status, 201, "MKCOL Doggies");
+
+    // Add the member via COPY (the client's wire format).
+    let (status, _, _) = {
+        let mut headers: Vec<(String, String)> = vec![(
+            "Destination".to_string(),
+            format!(
+                "http://{}/remote.php/dav/photos/walter/albums/Doggies/IMG_5686.DNG",
+                server.addr
+            ),
+        )];
+        headers.extend(auth_slice.iter().cloned());
+        http_with_headers(
+            server.addr,
+            "COPY",
+            "/remote.php/dav/files/walter/Photos/2026/12/IMG_5686.DNG",
+            &headers,
+            &[],
+        )
+        .await
+    };
+    assert_eq!(status, 201, "COPY into album");
+
+    // Remove by BASE NAME — exactly what the iOS client sends.
+    let (status, body) = http(
+        server.addr,
+        "DELETE",
+        "/remote.php/dav/photos/walter/albums/Doggies/IMG_5686.DNG",
+        &auth_slice,
+        b"",
+    )
+    .await;
+    assert_eq!(
+        status,
+        204,
+        "basename member DELETE: {}",
+        String::from_utf8_lossy(&body)
+    );
+
+    // The bytes stay in the files tree (albums are views).
+    let (status, _) = http(
+        server.addr,
+        "GET",
+        "/remote.php/dav/files/walter/Photos/2026/12/IMG_5686.DNG",
+        &auth_slice,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200, "file survives the member removal");
+
+    // The album is empty again.
+    let (status, body) = propfind_body(
+        &server,
+        &auth_slice,
+        "/remote.php/dav/photos/walter/albums/Doggies/",
+    )
+    .await;
+    assert_eq!(status, 207);
+    assert!(
+        body.contains("<nc:nbItems>0</nc:nbItems>"),
+        "nbItems back to 0: {body}"
+    );
+
+    server._handle.abort();
+}
+
 /// Round 5 (nextcloud-ios-albums skill): NextcloudKit probes
 /// `POST /ocs/v2.php/apps/dav/api/v1/direct` with a form-encoded
 /// `fileId=<id>` before downloading media; the endpoint answers an OCS v2
@@ -5407,9 +5505,14 @@ async fn direct_endpoint_returns_webdav_url() {
     let json: serde_json::Value =
         serde_json::from_slice(&body).unwrap_or_else(|e| panic!("json body: {e}: {body:?}"));
     assert_eq!(json["ocs"]["meta"]["statuscode"], 200);
-    assert_eq!(
-        json["ocs"]["data"]["url"], "http://jcloud.test/remote.php/dav/files/walter/pic.jpg",
-        "data.url is the WebDAV files URL"
+    let url = json["ocs"]["data"]["url"].as_str().expect("data.url");
+    assert!(
+        url.starts_with("http://jcloud.test/remote.php/dav/files/walter/pic.jpg"),
+        "data.url is the WebDAV files URL: {url}"
+    );
+    assert!(
+        url.contains("nc-token="),
+        "data.url carries the signed playback token: {url}"
     );
 
     // An unknown fileId -> OCS 404; a missing fileId -> OCS 400.
@@ -5427,6 +5530,123 @@ async fn direct_endpoint_returns_webdav_url() {
         "missing fileId: {}",
         String::from_utf8_lossy(&body)
     );
+
+    server._handle.abort();
+}
+
+/// V5 on-device (2026-12-27): the iOS video player (VLC) fetches the
+/// `direct` endpoint's URL with NO Authorization header, so the bare
+/// WebDAV URL 401'd five times per clip ("videos do not play"). The
+/// endpoint now appends a signed, file-bound `nc-token` that the
+/// files-tree dispatch accepts in place of Basic auth.
+#[actix_web::test]
+async fn direct_url_token_plays_without_auth_headers() {
+    let data_dir = temp_data_dir("ocs-direct-token");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let (username, password, user_id) = seed_user(&server, "walter").await;
+    let auth = basic(&username, &password);
+
+    let clip = b"quicktime-bytes".to_vec();
+    let (status, _) = http(
+        server.addr,
+        "PUT",
+        "/remote.php/dav/files/walter/clip.mov",
+        &[(auth.0.clone(), auth.1.clone())],
+        &clip,
+    )
+    .await;
+    assert_eq!(status, 201, "PUT clip.mov");
+
+    let pool = db::init_pool(&server.data_dir).await.expect("pool");
+    let file_id: i64 =
+        sqlx::query_scalar("SELECT file_id FROM files_metadata WHERE user_id = ? AND rel_path = ?")
+            .bind(&user_id)
+            .bind("clip.mov")
+            .fetch_one(&pool)
+            .await
+            .expect("file_id");
+
+    let (status, _, body) = http_with_headers(
+        server.addr,
+        "POST",
+        "/ocs/v2.php/apps/dav/api/v1/direct",
+        &[
+            ("OCS-APIRequest".to_string(), "true".to_string()),
+            // NCK sends this; it drives the OCS renderer's JSON negotiation.
+            ("Accept".to_string(), "application/json".to_string()),
+            (
+                "Content-Type".to_string(),
+                "application/x-www-form-urlencoded".to_string(),
+            ),
+            (auth.0.clone(), auth.1.clone()),
+        ],
+        format!("fileId={file_id}&format=json").as_bytes(),
+    )
+    .await;
+    assert_eq!(status, 200, "direct probe");
+    let json: serde_json::Value = serde_json::from_slice(&body).expect("json");
+    let url = json["ocs"]["data"]["url"].as_str().expect("data.url");
+    let token = url
+        .split_once("nc-token=")
+        .map(|(_, t)| t.split('&').next().unwrap_or(t).to_string())
+        .unwrap_or_else(|| panic!("direct url carries nc-token: {url}"));
+
+    // VLC's fetch: the exact path+query, NO Authorization header.
+    let path_with_query = &url[url.find("/remote.php").expect("path in url")..];
+    let (status, body) = http(
+        server.addr,
+        "GET",
+        path_with_query,
+        &[] as &[(&str, &str)],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200, "tokenized GET: {body:?}");
+    assert_eq!(body, clip, "tokenized GET returns the clip bytes");
+
+    // Range works too (VLC seeks with Range requests).
+    let (status, _, body) = http_with_headers(
+        server.addr,
+        "GET",
+        path_with_query,
+        &[("Range".to_string(), "bytes=9-12".to_string())],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 206, "tokenized range GET");
+    assert_eq!(&body, &clip[9..13], "range body");
+
+    // Tampered token -> 401, the exact failure the player hit.
+    let mut sig: Vec<u8> = token.as_bytes().to_vec();
+    let last = sig.last_mut().unwrap();
+    *last = if *last == b'a' { b'b' } else { b'a' };
+    let tampered = format!(
+        "{}nc-token={}",
+        &path_with_query[..path_with_query.find("nc-token=").unwrap()],
+        String::from_utf8_lossy(&sig)
+    );
+    let (status, _) = http(server.addr, "GET", &tampered, &[] as &[(&str, &str)], b"").await;
+    assert_eq!(status, 401, "tampered token is rejected");
+
+    // The token is bound to its file: replaying it on another path 403s.
+    let (status, _) = http(
+        server.addr,
+        "PUT",
+        "/remote.php/dav/files/walter/other.mov",
+        &[(auth.0.clone(), auth.1.clone())],
+        b"x",
+    )
+    .await;
+    assert_eq!(status, 201, "PUT other.mov");
+    let (status, _) = http(
+        server.addr,
+        "GET",
+        &format!("/remote.php/dav/files/walter/other.mov?nc-token={token}"),
+        &[] as &[(&str, &str)],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 403, "token bound to its file");
 
     server._handle.abort();
 }
