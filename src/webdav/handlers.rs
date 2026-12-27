@@ -210,14 +210,15 @@ pub async fn uploads_id(
     .await
 }
 
-/// `/remote.php/dav/uploads/{username}/{upload_id}/{path:.*}`
-/// `PROPFIND` on a Photos DAV collection
-/// (`/remote.php/dav/photos/<user>[/albums|sharedalbums|places]`).
+/// `/remote.php/dav/photos/{username}` and
+/// `/remote.php/dav/photos/{username}/{collection}` — the Photos DAV
+/// tree for NON-album collections (`sharedalbums`, `places`).
 ///
-/// No album storage exists yet: answer an empty multistatus listing
-/// only the collection itself, so the iOS app renders "no albums"
-/// instead of failing on a 404. Album support is planned (see
-/// `docs/planning/FEATURE_TRIAGE.md`).
+/// Album storage lives in `webdav::albums` (DB-backed, migration 0008)
+/// and is routed separately under `.../albums/`; these collections have
+/// no storage of their own, so PROPFIND answers an empty multistatus
+/// listing only the collection itself, and the iOS app degrades to
+/// "no albums" instead of failing on a 404.
 pub async fn photos_collection(
     req: HttpRequest,
     pool: web::Data<sqlx::SqlitePool>,
@@ -269,8 +270,9 @@ pub async fn photos_collection(
     }
 }
 
-/// Any deeper path under the Photos tree (`.../albums/<name>/...`):
-/// no albums exist yet, so 404 — the app falls back to media search.
+/// Any deeper path under a non-album Photos collection
+/// (`.../sharedalbums/<name>/...`): unknown, so 404. Album paths are
+/// routed to `webdav::albums` before this handler.
 pub async fn photos_not_found() -> HttpResponse {
     AppError::NotFound("no such album".to_string()).error_response()
 }
