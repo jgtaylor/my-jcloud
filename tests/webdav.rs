@@ -695,6 +695,119 @@ async fn chunked_upload_assembly() {
     server._handle.abort();
 }
 
+/// The assembly MOVE itself must honour the quota (batch-2 item: chunked
+/// -assembly quota bypass, SEC-ARCH-REVIEW.md:79). Chunks stage without
+/// counting; if the quota shrinks below the assembled total before the
+/// final MOVE, the MOVE rejects 507, removes the assembled file, and
+/// leaks no quota (C-4's `try_adjust_used_bytes` gate).
+#[actix_web::test]
+async fn chunked_assembly_over_quota_rejected() {
+    let data_dir = temp_data_dir("chunkquota");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let (username, password, user_id) = seed_user(&server, "chunkquota").await;
+    let auth = basic(&username, &password);
+    let auth_slice: [(String, String); 1] = [(auth.0.clone(), auth.1.clone())];
+    let pool = db::init_pool(&server.data_dir).await.expect("pool");
+
+    // 100-byte quota; stage an 80-byte upload, then shrink the quota to
+    // 50 before the assembly MOVE (simulates concurrent consumption).
+    sqlx::query("UPDATE users SET quota_bytes = 100 WHERE id = ?")
+        .bind(&user_id)
+        .execute(&pool)
+        .await
+        .expect("set quota");
+
+    let chunk = b"C".repeat(40);
+    let total = (chunk.len() * 2).to_string();
+    let (status, _) = http(
+        server.addr,
+        "MKCOL",
+        "/remote.php/dav/uploads/chunkquota/merge-1",
+        &[
+            (auth.0.as_str(), auth.1.as_str()),
+            ("OC-Total-Length", total.as_str()),
+            ("Destination", "/remote.php/dav/files/chunkquota/merged.bin"),
+        ],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 201, "MKCOL staging session");
+
+    for (part, offset) in [("00001", "0"), ("00002", "40")] {
+        let path = format!("/remote.php/dav/uploads/chunkquota/merge-1/{part}");
+        let (status, _) = http(
+            server.addr,
+            "PUT",
+            &path,
+            &[
+                (auth.0.as_str(), auth.1.as_str()),
+                ("OC-Chunk-Offset", offset),
+                ("OC-Total-Length", total.as_str()),
+            ],
+            &chunk,
+        )
+        .await;
+        assert_eq!(status, 201, "PUT part {part}");
+    }
+
+    // Staging never counted toward quota.
+    let used: i64 = sqlx::query_scalar("SELECT used_bytes FROM users WHERE id = ?")
+        .bind(&user_id)
+        .fetch_one(&pool)
+        .await
+        .expect("used_bytes");
+    assert_eq!(used, 0, "staging chunks never counted");
+
+    sqlx::query("UPDATE users SET quota_bytes = 50 WHERE id = ?")
+        .bind(&user_id)
+        .execute(&pool)
+        .await
+        .expect("shrink quota");
+
+    // 80-byte assembly against a 50-byte quota -> 507 at the MOVE.
+    let (status, _) = http(
+        server.addr,
+        "MOVE",
+        "/remote.php/dav/uploads/chunkquota/merge-1/.file",
+        &[
+            (auth.0.as_str(), auth.1.as_str()),
+            ("Destination", "/remote.php/dav/files/chunkquota/merged.bin"),
+        ],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 507, "assembly over quota -> 507, got {status}");
+
+    // No quota leak, no phantom file or index row.
+    let used: i64 = sqlx::query_scalar("SELECT used_bytes FROM users WHERE id = ?")
+        .bind(&user_id)
+        .fetch_one(&pool)
+        .await
+        .expect("used_bytes");
+    assert_eq!(used, 0, "no quota leak after rejected assembly");
+
+    let (status, _) = http(
+        server.addr,
+        "GET",
+        "/remote.php/dav/files/chunkquota/merged.bin",
+        &auth_slice,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 404, "rejected assembly leaves no file");
+
+    let rows: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM files_metadata WHERE user_id = ? AND rel_path = 'merged.bin'",
+    )
+    .bind(&user_id)
+    .fetch_one(&pool)
+    .await
+    .expect("count");
+    assert_eq!(rows, 0, "no phantom index row");
+
+    server._handle.abort();
+}
+
 /// Quota enforcement: mid-write PUT over the limit is rejected with 507,
 /// and a chunked upload whose declared OC-Total-Length exceeds the quota is
 /// rejected up front (also 507, per real Nextcloud's QuotaPlugin).
