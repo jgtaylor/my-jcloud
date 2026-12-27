@@ -261,7 +261,7 @@ Neither agent: pushes, deploys, touches production (`cloud1.lan`), runs
 | S-3 paginate saturation | A | DONE | 73ed101 |
 | P-8 index ETag | A | DONE | 71bbb16 |
 | C-10 token collision | A | DONE | 4893c2c |
-| O-6 trashbin LIMIT | A | pending | |
+| O-6 trashbin LIMIT | A | DONE | 2716b5c |
 | symlink-loop guard | A | pending | |
 | O-3 redundant indexes | A | pending | |
 | P-10 SEARCH sort index | A | pending | |
