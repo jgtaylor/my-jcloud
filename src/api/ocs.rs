@@ -60,21 +60,6 @@ fn ocs_api_request_satisfied(req: &HttpRequest) -> bool {
         .is_some_and(|v| v.eq_ignore_ascii_case("true"))
 }
 
-/// Compare a client-supplied entity-tag list (`If-None-Match`, possibly
-/// `W/`-prefixed and comma-separated) against the current ETag. Weak
-/// prefixes and surrounding quotes are ignored — our ETags are weak by
-/// construction.
-fn etag_list_matches(requested: &str, current: &str) -> bool {
-    requested.split(',').any(|token| {
-        token
-            .trim()
-            .trim_start_matches("W/")
-            .trim_matches('"')
-            .trim()
-            .eq_ignore_ascii_case(current.trim_matches('"'))
-    })
-}
-
 /// Render an OCS envelope (`<ocs><meta>...</meta><data>...</data></ocs>`) in
 /// either XML or JSON wire format.
 ///
@@ -158,7 +143,7 @@ fn ocs_reply(req: &HttpRequest, content_type: &str, body: String, with_etag: boo
             .headers()
             .get("If-None-Match")
             .and_then(|v| v.to_str().ok())
-            && etag_list_matches(inm, &etag)
+            && crate::webdav::handlers::etag_list_matches(inm, &etag)
         {
             return HttpResponse::NotModified()
                 .content_type(content_type)

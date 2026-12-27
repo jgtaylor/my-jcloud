@@ -1222,6 +1222,20 @@ async fn ocs_hardening() {
     .await;
     assert_eq!(status, 200, "stale If-None-Match -> 200");
 
+    // If-None-Match: * matches any current representation (RFC 9110).
+    // The OCS path now shares the RFC-correct `etag_list_matches` from
+    // `webdav::handlers` (batch-2 item 3), so the wildcard answers 304
+    // instead of being compared as a literal etag.
+    let (status, _, _) = http_with_headers(
+        server.addr,
+        "GET",
+        "/ocs/v2.php/cloud/capabilities",
+        &[("OCS-APIRequest", "true"), ("If-None-Match", "*")],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 304, "If-None-Match: * -> 304");
+
     // The configured version surfaces on status.php and capabilities.
     let (status, body) = http(
         server.addr,
