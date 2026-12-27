@@ -1,3 +1,22 @@
+my-jcloud (0.1.0-23) unstable; urgency=medium
+
+  * Album-member PROPFIND parity + SEARCH d:eq on oc:id (16bd25c):
+    the album-member listing (PROPFIND .../albums/{album}/) now
+    carries the full main-tree file property set — d:resourcetype/,
+    d:getcontenttype, quoted d:getetag (same index value as the
+    tree), oc:permissions RGDNVW, oc:size, oc:favorite, oc:owner-id.
+    NextcloudKit parses oc:permissions into file.permissions and
+    strips etag quotes, so the gap was client-visible. SEARCH
+    d:eq on oc:id resolves a single file via the canonical
+    {file_id:08}{instance_id} shape (plus the legacy bare-number
+    form from pre-canonical client caches); a foreign-instance
+    suffix now matches nothing instead of being ignored and
+    returning the whole tree. Two new tests; gate 181/181 via
+    `cargo test --workspace` (plain `cargo test` skips the
+    jcloud-media workspace member).
+
+ -- Joshua Taylor <sonicbphuct@gmail.com>  Sun, 27 Dec 2026 08:39:09 +0100
+
 my-jcloud (0.1.0-22) unstable; urgency=medium
 
   * Canonical <oc:id> (c813dac): the iOS client recovers file ids with
