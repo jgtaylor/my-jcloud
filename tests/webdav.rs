@@ -2767,7 +2767,10 @@ async fn search_by_oc_id_resolves_single_file() {
     .await;
     assert_eq!(status, 207);
     let xml = String::from_utf8_lossy(&resp);
-    assert!(xml.contains("Documents/notes.md"), "canonical oc:id hit: {xml}");
+    assert!(
+        xml.contains("Documents/notes.md"),
+        "canonical oc:id hit: {xml}"
+    );
     assert!(!xml.contains("other.txt"), "only the oc:id hit: {xml}");
 
     // Legacy bare-number shape (pre-canonical client caches).
@@ -2782,7 +2785,10 @@ async fn search_by_oc_id_resolves_single_file() {
     .await;
     assert_eq!(status, 207);
     let xml = String::from_utf8_lossy(&resp);
-    assert!(xml.contains("Documents/notes.md"), "legacy oc:id hit: {xml}");
+    assert!(
+        xml.contains("Documents/notes.md"),
+        "legacy oc:id hit: {xml}"
+    );
     assert!(!xml.contains("other.txt"), "only the legacy hit: {xml}");
 
     // Foreign-instance suffix: matches nothing, never the whole tree.
@@ -4993,7 +4999,12 @@ async fn album_member_propfind_carries_full_file_properties() {
         &[],
     )
     .await;
-    assert_eq!(status, 201, "COPY into album: {}", String::from_utf8_lossy(&body));
+    assert_eq!(
+        status,
+        201,
+        "COPY into album: {}",
+        String::from_utf8_lossy(&body)
+    );
 
     // The member listing must carry the full file property set.
     let (status, xml) = propfind_body(
@@ -5011,7 +5022,10 @@ async fn album_member_propfind_carries_full_file_properties() {
         xml.contains("<d:getcontenttype>image/jpeg</d:getcontenttype>"),
         "member content type: {xml}"
     );
-    assert!(xml.contains("<oc:size>4</oc:size>"), "member oc:size: {xml}");
+    assert!(
+        xml.contains("<oc:size>4</oc:size>"),
+        "member oc:size: {xml}"
+    );
     assert!(
         xml.contains("<oc:favorite>0</oc:favorite>"),
         "member favorite: {xml}"
@@ -5971,6 +5985,134 @@ async fn direct_url_token_plays_without_auth_headers() {
     )
     .await;
     assert_eq!(status, 403, "token bound to its file");
+
+    server._handle.abort();
+}
+
+/// C-4: two concurrent PUTs that jointly exceed a small quota — the atomic
+/// reserve lets exactly one through and `used_bytes` never overshoots, even
+/// though both requests started from the same stale in-memory snapshot.
+#[actix_web::test]
+async fn concurrent_puts_cannot_overshoot_quota() {
+    let data_dir = temp_data_dir("quota-race");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let (username, password, user_id) = seed_user(&server, "racer").await;
+    let auth = basic(&username, &password);
+    let auth_slice: [(String, String); 1] = [(auth.0.clone(), auth.1.clone())];
+    let pool = db::init_pool(&server.data_dir).await.expect("pool");
+
+    // 100 KB quota; two 64 KiB uploads jointly exceed it.
+    sqlx::query("UPDATE users SET quota_bytes = 100000 WHERE id = ?")
+        .bind(&user_id)
+        .execute(&pool)
+        .await
+        .expect("set quota");
+
+    let body = vec![b'x'; 65536];
+    let (a, b) = tokio::join!(
+        http(
+            server.addr,
+            "PUT",
+            "/remote.php/dav/files/racer/a.bin",
+            &auth_slice,
+            &body
+        ),
+        http(
+            server.addr,
+            "PUT",
+            "/remote.php/dav/files/racer/b.bin",
+            &auth_slice,
+            &body
+        ),
+    );
+    let mut statuses = [a.0, b.0];
+    statuses.sort_unstable();
+    assert_eq!(
+        statuses,
+        [201, 507],
+        "exactly one concurrent PUT fits the quota: {statuses:?}"
+    );
+    assert_eq!(
+        used_bytes(&pool, &user_id).await,
+        65536,
+        "used_bytes stays clamped — no joint overshoot"
+    );
+
+    server._handle.abort();
+}
+
+/// C-4: an upload interrupted mid-body must not leak the reserved quota —
+/// the unused reservation is rolled back and only the bytes that actually
+/// landed stay counted.
+#[actix_web::test]
+async fn aborted_upload_releases_reserved_quota() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let data_dir = temp_data_dir("quota-abort");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let (username, password, user_id) = seed_user(&server, "aborter").await;
+    let auth = basic(&username, &password);
+    let pool = db::init_pool(&server.data_dir).await.expect("pool");
+
+    sqlx::query("UPDATE users SET quota_bytes = 1000000 WHERE id = ?")
+        .bind(&user_id)
+        .execute(&pool)
+        .await
+        .expect("set quota");
+
+    // Declare 500 bytes, send only 200, then hang up mid-body.
+    let mut stream = tokio::net::TcpStream::connect(server.addr)
+        .await
+        .expect("connect");
+    let head = format!(
+        "PUT /remote.php/dav/files/aborter/half.bin HTTP/1.1\r\n\
+         Host: localhost\r\nAuthorization: {}\r\n\
+         Content-Length: 500\r\n\
+         Connection: close\r\n\r\n",
+        auth.1
+    );
+    stream.write_all(head.as_bytes()).await.expect("write head");
+    stream.write_all(&[b'y'; 200]).await.expect("write body");
+    // Let the server read and write the 200-byte chunk before hanging up,
+    // so "bytes that landed" is unambiguous.
+    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    // Hang up the write side so the server sees the body end early.
+    let (mut reader, writer) = stream.into_split();
+    drop(writer);
+    // Drain whatever the server sends back; the status is not the contract
+    // here (the socket is already half-closed), the quota ledger is.
+    let mut sink = Vec::new();
+    let _ = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        reader.read_to_end(&mut sink),
+    )
+    .await;
+    eprintln!(
+        "abort-test: response={:?} file={:?}",
+        String::from_utf8_lossy(&sink)
+            .lines()
+            .next()
+            .unwrap_or("(none)"),
+        std::fs::metadata(data_dir.path().join("users/aborter/files/half.bin"))
+            .map(|m| m.len().to_string())
+            .unwrap_or_else(|_| "missing".to_string()),
+    );
+
+    // The 500-byte reservation must be released down to the 200 bytes that
+    // actually landed. Poll briefly: the abort is processed asynchronously
+    // after the disconnect.
+    let mut used = 0;
+    for _ in 0..60 {
+        used = used_bytes(&pool, &user_id).await;
+        if used == 200 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(
+        used, 200,
+        "aborted upload releases the unused reservation, keeps the written bytes"
+    );
 
     server._handle.abort();
 }

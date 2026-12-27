@@ -995,25 +995,26 @@ async fn put(
         )));
     }
 
-    // Chunked uploads carry the full file size in `OC-Total-Length`; reject
-    // up front when the whole upload cannot fit in the remaining quota. Real
-    // Nextcloud answers 507 Insufficient Storage for this (QuotaPlugin).
-    if user.quota_bytes >= 0
-        && let Some(raw) = headers.get("OC-Total-Length").and_then(|v| v.to_str().ok())
-        && let Ok(total) = raw.trim().parse::<i64>()
-        && user.used_bytes + total > user.quota_bytes
-    {
-        return Err(AppError::InsufficientStorage(format!(
-            "upload of {total} bytes exceeds quota (limit {} bytes)",
-            user.quota_bytes
-        )));
-    }
-
-    let parent = abs
-        .parent()
-        .ok_or_else(|| AppError::NotFound("missing parent directory".to_string()))?;
-    // Auto-create parents (required for chunked-upload staging dirs).
-    std::fs::create_dir_all(parent)?;
+    // C-4: reserve the upload's declared length atomically. `OC-Total-Length`
+    // (chunked uploads: the whole file) wins over `Content-Length`; the
+    // reserve is net of any existing file it would replace, so a shrinking
+    // overwrite is never rejected. Check and increment live in ONE UPDATE
+    // (`try_adjust_used_bytes`), so two concurrent PUTs cannot jointly
+    // overshoot the quota on stale in-memory snapshots. A rejected reserve
+    // answers 507 before a single byte is written — real Nextcloud's
+    // QuotaPlugin behaves the same.
+    let declared: Option<i64> = headers
+        .get("OC-Total-Length")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|raw| raw.trim().parse::<i64>().ok())
+        .filter(|n| *n >= 0)
+        .or_else(|| {
+            headers
+                .get(actix_web::http::header::CONTENT_LENGTH)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|raw| raw.trim().parse::<i64>().ok())
+                .filter(|n| *n >= 0)
+        });
 
     let existed = abs.exists();
     let old_size = if existed {
@@ -1022,33 +1023,65 @@ async fn put(
         0
     };
 
-    // Stream the request body to disk, enforcing the quota mid-write.
+    let mut reserved: i64 = 0;
+    if user.quota_bytes >= 0
+        && let Some(net) = declared.map(|total| total - old_size).filter(|n| *n > 0)
+    {
+        if !storage::try_adjust_used_bytes(pool, &user.id, net).await? {
+            return Err(AppError::InsufficientStorage(format!(
+                "upload of {net} bytes exceeds quota (limit {} bytes)",
+                user.quota_bytes
+            )));
+        }
+        reserved = net;
+    }
+
+    let parent = abs
+        .parent()
+        .ok_or_else(|| AppError::NotFound("missing parent directory".to_string()))?;
+    // Auto-create parents (required for chunked-upload staging dirs).
+    std::fs::create_dir_all(parent)?;
+
+    // Stream the request body to disk. The quota was reserved atomically
+    // above (C-4); an error or early client disconnect mid-body rolls back
+    // the unused reservation, so an interrupted upload never leaks quota.
     // tokio::fs keeps the writes off the worker thread (uploads are the
     // heaviest request path; blocking each `write_all` stalled a worker for
     // the duration of the disk I/O).
     let mut file = tokio::fs::File::create(abs).await?;
     let mut written: i64 = 0;
-    while let Some(chunk) = payload.next().await {
-        let chunk = chunk.map_err(|e| AppError::Internal(format!("request body error: {e}")))?;
-        written += chunk.len() as i64;
-        if user.quota_bytes >= 0 && user.used_bytes - old_size + written > user.quota_bytes {
-            drop(file);
-            let _ = tokio::fs::remove_file(abs).await;
-            return Err(AppError::InsufficientStorage(format!(
-                "quota exceeded (limit {} bytes)",
-                user.quota_bytes
-            )));
-        }
+    let streamed: Result<(), AppError> = async {
         use tokio::io::AsyncWriteExt;
-        file.write_all(&chunk).await?;
-        // `flush` is a no-op for a std file, but awaiting it orders the
-        // write against anything that stats the file immediately after
-        // (tokio 1.54 resolves `write_all` before the blocking-pool write
-        // is observably committed; without this the index briefly saw a
-        // zero-length file).
-        file.flush().await?;
+        while let Some(chunk) = payload.next().await {
+            let chunk =
+                chunk.map_err(|e| AppError::Internal(format!("request body error: {e}")))?;
+            written += chunk.len() as i64;
+            file.write_all(&chunk).await?;
+            // `flush` is a no-op for a std file, but awaiting it orders the
+            // write against anything that stats the file immediately after
+            // (tokio 1.54 resolves `write_all` before the blocking-pool write
+            // is observably committed; without this the index briefly saw a
+            // zero-length file).
+            file.flush().await?;
+        }
+        Ok(())
     }
+    .await;
     drop(file);
+    if let Err(e) = streamed {
+        // C-4 abort rollback: release the reservation minus the bytes that
+        // actually landed. Staging chunks are never counted toward quota,
+        // so for them the whole reservation goes back.
+        let kept = if tree == DavTree::Files {
+            (written - old_size).max(0).min(reserved)
+        } else {
+            0
+        };
+        if reserved > kept {
+            storage::adjust_used_bytes(pool, &user.id, -(reserved - kept)).await?;
+        }
+        return Err(e);
+    }
 
     // Apply the client-supplied mtime before indexing so the stored etag
     // reflects it.
@@ -1057,14 +1090,30 @@ async fn put(
         std::fs::File::open(abs)?.set_times(FileTimes::new().set_modified(st))?;
     }
 
-    // Staging chunks live outside the files tree: never index them and never
-    // count them toward used_bytes (the OC-Total-Length pre-check above is
-    // what enforces quota for in-flight chunked uploads). Files-tree writes
-    // apply an O(1) quota delta (bytes written minus the old file size) —
-    // sync_entry propagates the directory ETags incrementally.
+    // C-4 settle: correct the reservation to the bytes actually written.
+    // For a well-behaved client this delta is zero or negative (actix bounds
+    // the body by Content-Length); a positive delta means the client sent
+    // more than it declared — gate it atomically like any other increase
+    // and, on rejection, clean up exactly like the old mid-write check did
+    // (file removed, reservation released, 507). Staging chunks live outside
+    // the files tree: never index them, never count them toward used_bytes —
+    // the reservation made for them is released in full. sync_entry
+    // propagates the directory ETags incrementally.
     if tree == DavTree::Files {
+        let settle = written - old_size - reserved;
+        if !storage::try_adjust_used_bytes(pool, &user.id, settle).await? {
+            let _ = tokio::fs::remove_file(abs).await;
+            if reserved > 0 {
+                storage::adjust_used_bytes(pool, &user.id, -reserved).await?;
+            }
+            return Err(AppError::InsufficientStorage(format!(
+                "quota exceeded (limit {} bytes)",
+                user.quota_bytes
+            )));
+        }
         storage::sync_entry(pool, &user.id, root, abs).await?;
-        storage::adjust_used_bytes(pool, &user.id, written - old_size).await?;
+    } else if reserved > 0 {
+        storage::adjust_used_bytes(pool, &user.id, -reserved).await?;
     }
 
     let etag = storage::etag_of(abs).await?;
@@ -1332,15 +1381,24 @@ async fn move_resource(
         if let Some(st) = mtime {
             std::fs::File::open(&dest_abs)?.set_times(FileTimes::new().set_modified(st))?;
         }
-        // sync_entry indexes the assembled file and propagates its ETag
-        // change upward through the ancestor directory rows.
-        storage::sync_entry(pool, &user.id, &files_root, &dest_abs).await?;
         // The assembled file counts toward quota for the first time
-        // (staging chunks were never counted).
+        // (staging chunks were never counted). Gated atomically (C-4): two
+        // concurrent uploads assembling into a small quota cannot jointly
+        // overshoot. On rejection the assembled file is removed before it
+        // is indexed, so no phantom row is left behind.
         let dest_size = std::fs::metadata(&dest_abs)
             .map(|m| m.len() as i64)
             .unwrap_or(0);
-        storage::adjust_used_bytes(pool, &user.id, dest_size).await?;
+        if !storage::try_adjust_used_bytes(pool, &user.id, dest_size).await? {
+            let _ = tokio::fs::remove_file(&dest_abs).await;
+            return Err(AppError::InsufficientStorage(format!(
+                "assembled upload exceeds quota (limit {} bytes)",
+                user.quota_bytes
+            )));
+        }
+        // sync_entry indexes the assembled file and propagates its ETag
+        // change upward through the ancestor directory rows.
+        storage::sync_entry(pool, &user.id, &files_root, &dest_abs).await?;
 
         // The desktop client hard-requires an OC-FileID response header on
         // the assembly MOVE ("Missing File ID from server",
@@ -1525,8 +1583,21 @@ async fn copy_resource(
     }
     // Quota always reflects the files tree, even for staging-tree copies.
     // Charge the copied subtree's size (one indexed aggregate) instead of
-    // recomputing the user's entire quota.
+    // recomputing the user's entire quota. Gated atomically (C-4): a copy
+    // that does not fit is rolled back — the copied tree leaves disk and
+    // index and the answer is 507 — instead of overshooting.
     let copied_size = storage::subtree_used_bytes(pool, &user.id, &dest_rel).await?;
-    storage::adjust_used_bytes(pool, &user.id, copied_size).await?;
+    if !storage::try_adjust_used_bytes(pool, &user.id, copied_size).await? {
+        if is_dir {
+            let _ = tokio::fs::remove_dir_all(&dest_abs).await;
+        } else {
+            let _ = tokio::fs::remove_file(&dest_abs).await;
+        }
+        storage::remove_metadata(pool, &user.id, &dest_rel).await?;
+        return Err(AppError::InsufficientStorage(format!(
+            "copy exceeds quota (limit {} bytes)",
+            user.quota_bytes
+        )));
+    }
     Ok(HttpResponse::Created().finish())
 }

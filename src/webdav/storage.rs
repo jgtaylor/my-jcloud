@@ -834,6 +834,51 @@ pub async fn adjust_used_bytes(
     Ok(())
 }
 
+/// Apply a signed quota delta gated by the quota clause — the atomic
+/// reserve-then-settle primitive behind the DAV PUT quota path (hardening
+/// item C-4). Unlike [`adjust_used_bytes`], a **positive** delta is only
+/// applied when it fits: the check and the increment live in one UPDATE
+/// (`WHERE id = ? AND (quota_bytes < 0 OR used_bytes + ? <= quota_bytes)`),
+/// so two concurrent uploads cannot jointly overshoot a stale in-memory
+/// snapshot. `Ok(false)` means the quota clause rejected the delta (or the
+/// user row is absent — on the write paths the user row always exists
+/// because the request authenticated). **Negative** deltas (deletes,
+/// shrinking overwrites, abort rollbacks) are never blocked by the quota
+/// clause and stay clamped at 0, mirroring [`adjust_used_bytes`]; a zero
+/// delta is a no-op that reports `Ok(true)`.
+pub async fn try_adjust_used_bytes(
+    pool: &SqlitePool,
+    user_id: &str,
+    delta: i64,
+) -> Result<bool, AppError> {
+    if delta == 0 {
+        return Ok(true);
+    }
+    if delta < 0 {
+        // Frees space: never gated by the quota clause.
+        sqlx::query(
+            "UPDATE users SET used_bytes = MAX(0, used_bytes + ?), updated_at = ? WHERE id = ?",
+        )
+        .bind(delta)
+        .bind(now_utc())
+        .bind(user_id)
+        .execute(pool)
+        .await?;
+        return Ok(true);
+    }
+    let updated = sqlx::query(
+        "UPDATE users SET used_bytes = used_bytes + ?, updated_at = ? \
+         WHERE id = ? AND (quota_bytes < 0 OR used_bytes + ? <= quota_bytes)",
+    )
+    .bind(delta)
+    .bind(now_utc())
+    .bind(user_id)
+    .bind(delta)
+    .execute(pool)
+    .await?;
+    Ok(updated.rows_affected() > 0)
+}
+
 /// Recalculate and persist `users.used_bytes` for a user from the index
 /// (single aggregate query over `files_metadata` plus the trashbin, whose
 /// bytes also count toward quota). One-shot reindex paths (rsync completion,
