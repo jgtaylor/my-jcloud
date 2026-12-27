@@ -488,7 +488,14 @@ async fn dispatch_dav(
         "COPY" => copy_resource(req, pool, config, &user, &abs, &rel).await,
         "OPTIONS" => Ok(options()),
         "SEARCH" | "REPORT" => {
-            let body = read_body(payload).await?;
+            let body = read_body(
+                payload,
+                config
+                    .server
+                    .max_dav_body_size_mb
+                    .saturating_mul(1024 * 1024),
+            )
+            .await?;
             crate::webdav::reports::handle(
                 pool,
                 &user,
@@ -500,7 +507,14 @@ async fn dispatch_dav(
             .await
         }
         "PROPPATCH" => {
-            let body = read_body(payload).await?;
+            let body = read_body(
+                payload,
+                config
+                    .server
+                    .max_dav_body_size_mb
+                    .saturating_mul(1024 * 1024),
+            )
+            .await?;
             crate::webdav::proppatch::handle(pool, &user, username, &rel, &body).await
         }
         _ => Err(AppError::NotFound(format!(
@@ -509,11 +523,23 @@ async fn dispatch_dav(
     }
 }
 
-/// Consume a request payload into a byte buffer (SEARCH/REPORT bodies).
-async fn read_body(mut payload: actix_web::web::Payload) -> Result<Vec<u8>, AppError> {
+/// Consume a request payload into a byte buffer (SEARCH/REPORT bodies),
+/// up to the configured DAV cap (P-11). The DAV query bodies are property
+/// lists measured in KiB; the cap bounds a hostile or buggy client that
+/// streams gigabytes into memory — uploads stream to disk elsewhere and
+/// never get here.
+async fn read_body(
+    mut payload: actix_web::web::Payload,
+    max_bytes: u64,
+) -> Result<Vec<u8>, AppError> {
     let mut bytes = Vec::new();
     while let Some(chunk) = payload.next().await {
         bytes.extend_from_slice(&chunk.map_err(|e| AppError::Internal(e.to_string()))?);
+        if bytes.len() as u64 > max_bytes {
+            return Err(AppError::RequestEntityTooLarge(format!(
+                "DAV request body exceeds the {max_bytes} byte limit"
+            )));
+        }
     }
     Ok(bytes)
 }

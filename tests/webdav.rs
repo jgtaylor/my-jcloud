@@ -112,11 +112,13 @@ async fn spawn_server_with(data_dir: PathBuf, version: Option<&str>) -> TestServ
     // (`{file_id:08}{instance_id}`) — see `dav_oc_id`.
     cfg.server.instance_id = "ocb1smt20ext3".to_string();
     let pool = db::init_pool(&data_dir).await.expect("init pool");
+    let login_throttle = auth::rate_limit::LoginThrottle::default();
 
     let server = HttpServer::new(move || {
         App::new()
             .app_data(web::Data::new(pool.clone()))
             .app_data(web::Data::new(cfg.clone()))
+            .app_data(web::Data::new(login_throttle.clone()))
             .service(my_jcloud::api::status::healthz)
             .service(my_jcloud::api::status::status_php)
             .service(
@@ -142,6 +144,30 @@ async fn spawn_server_with(data_dir: PathBuf, version: Option<&str>) -> TestServ
             .service(
                 web::resource("/ocs/v2.php/apps/dav/api/v1/direct")
                     .route(web::post().to(my_jcloud::api::apps::misc::direct)),
+            )
+            // Public-link sharing (mirrors main.rs — the harness App
+            // previously lacked these, so every shares probe fell through
+            // to the unknown-app catch-all).
+            .service(
+                web::resource("/ocs/v2.php/apps/files_sharing/api/v1/shares")
+                    .route(web::get().to(my_jcloud::api::apps::sharing::list_shares))
+                    .route(web::post().to(my_jcloud::api::apps::sharing::create_share)),
+            )
+            .service(
+                web::resource("/ocs/v2.php/apps/files_sharing/api/v1/shares/{id}")
+                    .route(web::put().to(my_jcloud::api::apps::sharing::update_share))
+                    .route(web::delete().to(my_jcloud::api::apps::sharing::delete_share)),
+            )
+            .service(
+                web::resource("/ocs/v2.php/apps/files_sharing/api/v1/sharees")
+                    .route(web::get().to(my_jcloud::api::apps::sharing::sharees)),
+            )
+            .service(
+                web::resource("/files/share")
+                    .route(web::post().to(my_jcloud::web::files::create_share)),
+            )
+            .service(
+                web::resource("/files/thumb").route(web::get().to(my_jcloud::web::files::thumb)),
             )
             .service(
                 web::resource("/ocs/v2.php/apps/{tail:.*}")
@@ -248,6 +274,14 @@ async fn spawn_server_with(data_dir: PathBuf, version: Option<&str>) -> TestServ
             .service(
                 web::resource("/ocs/v2.php/cloud/capabilities")
                     .route(web::get().to(my_jcloud::api::ocs::capabilities)),
+            )
+            // POST-only logout (batch-2 CSRF item): GET /logout was a
+            // state-changing GET any <img src> could trigger.
+            .service(web::resource("/logout").route(web::post().to(my_jcloud::web::login::logout)))
+            .service(
+                web::resource("/login")
+                    .route(web::get().to(my_jcloud::web::login::show))
+                    .route(web::post().to(my_jcloud::web::login::submit)),
             )
             .service(
                 web::resource("/ocs/v2.php/cloud/user")
@@ -1682,7 +1716,9 @@ async fn ocs_hardening() {
     .await;
     assert_eq!(status, 412, "OCS-APIRequest: false -> 412");
 
-    // With the header: 200, ETag present, no stray response header.
+    // With the header: 200, no ETag on the unconditional response (O-8 —
+    // the content hash is only paid for when the client sent INM), and no
+    // stray response header.
     let (status, headers, body) = http_with_headers(
         server.addr,
         "GET",
@@ -1696,29 +1732,15 @@ async fn ocs_hardening() {
         !headers.to_lowercase().contains("ocs-apirequest:"),
         "no stray OCS-ApiRequest response header: {headers}"
     );
-    let etag = headers
-        .lines()
-        .find(|l| l.to_lowercase().starts_with("etag:"))
-        .and_then(|l| l.split_once(':').map(|(_, v)| v.trim().to_string()))
-        .expect("ETag header on capabilities");
     assert!(
-        etag.starts_with('"') && etag.ends_with('"'),
-        "quoted etag: {etag}"
+        !headers.to_lowercase().contains("etag:"),
+        "unconditional capabilities carry no ETag (O-8): {headers}"
     );
     let _ = body;
 
-    // If-None-Match with the current etag -> 304; a stale one -> 200.
-    let (status, _, _) = http_with_headers(
-        server.addr,
-        "GET",
-        "/ocs/v2.php/cloud/capabilities",
-        &[("OCS-APIRequest", "true"), ("If-None-Match", etag.as_str())],
-        b"",
-    )
-    .await;
-    assert_eq!(status, 304, "matching If-None-Match -> 304");
-
-    let (status, _, _) = http_with_headers(
+    // A conditional request pays for the hash: a stale INM -> 200 with the
+    // fresh ETag so caching can start.
+    let (status, headers, _) = http_with_headers(
         server.addr,
         "GET",
         "/ocs/v2.php/cloud/capabilities",
@@ -1730,6 +1752,40 @@ async fn ocs_hardening() {
     )
     .await;
     assert_eq!(status, 200, "stale If-None-Match -> 200");
+    let etag = headers
+        .lines()
+        .find(|l| l.to_lowercase().starts_with("etag:"))
+        .and_then(|l| l.split_once(':').map(|(_, v)| v.trim().to_string()))
+        .expect("ETag header on conditional capabilities");
+    assert!(
+        etag.starts_with('"') && etag.ends_with('"'),
+        "quoted etag: {etag}"
+    );
+
+    // If-None-Match with the current etag -> 304.
+    let (status, _, _) = http_with_headers(
+        server.addr,
+        "GET",
+        "/ocs/v2.php/cloud/capabilities",
+        &[("OCS-APIRequest", "true"), ("If-None-Match", etag.as_str())],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 304, "matching If-None-Match -> 304");
+
+    // If-None-Match: * matches any current representation (RFC 9110).
+    // The OCS path now shares the RFC-correct `etag_list_matches` from
+    // `webdav::handlers` (batch-2 item 3), so the wildcard answers 304
+    // instead of being compared as a literal etag.
+    let (status, _, _) = http_with_headers(
+        server.addr,
+        "GET",
+        "/ocs/v2.php/cloud/capabilities",
+        &[("OCS-APIRequest", "true"), ("If-None-Match", "*")],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 304, "If-None-Match: * -> 304");
 
     // The configured version surfaces on status.php and capabilities.
     let (status, body) = http(
@@ -7225,6 +7281,410 @@ async fn search_sort_plan_is_index_backed() {
         !detail.contains("TEMP B-TREE"),
         "sort must not filesort: {detail}"
     );
+
+    server._handle.abort();
+}
+
+/// S-4: config values interpolated into OCS XML responses must be escaped
+/// — a version/URL containing `<>&"'` still yields a well-formed document,
+/// and the escaped text decodes back to the configured value.
+#[actix_web::test]
+async fn ocs_config_values_are_xml_escaped() {
+    let data_dir = temp_data_dir("ocs-escape");
+    let tricky = "9.8<&\"'7";
+    let server = spawn_server_with(data_dir.path().to_path_buf(), Some(tricky)).await;
+    seed_user(&server, "escuser").await;
+
+    let (status, body) = http(
+        server.addr,
+        "GET",
+        "/ocs/v2.php/cloud/capabilities",
+        &[("OCS-APIRequest", "true")],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200, "capabilities");
+    let xml = String::from_utf8_lossy(&body).into_owned();
+
+    // quick-xml 0.43 emits entities as separate `GeneralRef` events, so
+    // element text must be reassembled across Text + GeneralRef events
+    // before comparing.
+    fn decode_ref(inner: &str) -> String {
+        let inner = inner.trim_end_matches(';');
+        if let Some(cp) = inner.strip_prefix('#') {
+            let (radix, digits) = match cp.strip_prefix(['x', 'X'].as_slice()) {
+                Some(rest) => (16, rest.to_string()),
+                None => (10, cp.to_string()),
+            };
+            u32::from_str_radix(&digits, radix)
+                .ok()
+                .and_then(char::from_u32)
+                .map(|c| c.to_string())
+                .unwrap_or_default()
+        } else {
+            match inner {
+                "lt" => "<".into(),
+                "gt" => ">".into(),
+                "amp" => "&".into(),
+                "quot" => "\"".into(),
+                "apos" => "'".into(),
+                _ => format!("&{inner};"),
+            }
+        }
+    }
+
+    let mut reader = quick_xml::Reader::from_str(&xml);
+    let mut texts: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    loop {
+        match reader.read_event() {
+            Ok(quick_xml::events::Event::Eof) => {
+                texts.push(std::mem::take(&mut cur));
+                break;
+            }
+            Ok(quick_xml::events::Event::Text(e)) => {
+                cur.push_str(e.as_ref());
+            }
+            Ok(quick_xml::events::Event::GeneralRef(r)) => {
+                cur.push_str(&decode_ref(&r.into_inner()));
+            }
+            Ok(quick_xml::events::Event::End(_)) | Ok(quick_xml::events::Event::Empty(_)) => {
+                if !cur.is_empty() {
+                    texts.push(std::mem::take(&mut cur));
+                }
+            }
+            Ok(_) => {}
+            Err(e) => panic!("malformed XML in {xml}: {e}"),
+        }
+    }
+    assert!(
+        texts.iter().any(|t| t.trim() == tricky),
+        "configured version round-trips through escaping: {texts:?} in {xml}"
+    );
+
+    server._handle.abort();
+}
+
+/// O-5 coverage for the OCS files_sharing create path: creating a link
+/// returns its token/url, repeating the create is idempotent (the same
+/// link comes back, no duplicate), and an unindexed path answers 404.
+/// The create path folds its existence check into the INSERT itself;
+/// this locks the observable behaviour around that.
+#[actix_web::test]
+async fn ocs_share_create_idempotent_and_404() {
+    let data_dir = temp_data_dir("ocs-share");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let (username, password, _user_id) = seed_user(&server, "shareowner").await;
+    let auth = basic(&username, &password);
+    let ocs_headers = vec![
+        auth.clone(),
+        ("OCS-APIRequest".to_string(), "true".to_string()),
+        (
+            "Content-Type".to_string(),
+            "application/x-www-form-urlencoded".to_string(),
+        ),
+    ];
+
+    // Index a file through the WebDAV upload path.
+    let (status, _) = http(
+        server.addr,
+        "PUT",
+        "/remote.php/dav/files/shareowner/shared.txt",
+        std::slice::from_ref(&auth),
+        b"share me",
+    )
+    .await;
+    assert_eq!(status, 201, "PUT indexes the file");
+
+    // Create a public link (JSON wire for easy assertions).
+    let (status, _, body) = http_with_headers(
+        server.addr,
+        "POST",
+        "/ocs/v2.php/apps/files_sharing/api/v1/shares?format=json",
+        &ocs_headers,
+        b"path=shared.txt",
+    )
+    .await;
+    assert_eq!(
+        status,
+        200,
+        "create share: {}",
+        String::from_utf8_lossy(&body)
+    );
+    let json: serde_json::Value = serde_json::from_slice(&body).expect("json envelope");
+    let token = json["ocs"]["data"]["token"]
+        .as_str()
+        .expect("token in ocs.data")
+        .to_string();
+    assert!(!token.is_empty(), "token present");
+    assert!(
+        json["ocs"]["data"]["url"]
+            .as_str()
+            .unwrap_or("")
+            .contains(&token),
+        "url carries the token"
+    );
+
+    // Repeat: idempotent — the same link comes back.
+    let (status, _, body2) = http_with_headers(
+        server.addr,
+        "POST",
+        "/ocs/v2.php/apps/files_sharing/api/v1/shares?format=json",
+        &ocs_headers,
+        b"path=shared.txt",
+    )
+    .await;
+    assert_eq!(status, 200, "repeat create");
+    let json2: serde_json::Value = serde_json::from_slice(&body2).expect("json envelope");
+    assert_eq!(
+        json2["ocs"]["data"]["token"].as_str(),
+        Some(token.as_str()),
+        "idempotent create returns the same link"
+    );
+
+    // Unindexed path -> 404.
+    let (status, _, body3) = http_with_headers(
+        server.addr,
+        "POST",
+        "/ocs/v2.php/apps/files_sharing/api/v1/shares?format=json",
+        &ocs_headers,
+        b"path=missing.txt",
+    )
+    .await;
+    assert_eq!(status, 404, "unindexed path -> 404");
+    let body3 = String::from_utf8_lossy(&body3);
+    assert!(
+        body3.contains("not found"),
+        "404 body explains the miss: {body3}"
+    );
+
+    server._handle.abort();
+}
+
+/// O-5 (web-UI path): `POST /files/share` creates a public link and
+/// answers 404 for an unindexed path — the existence check folded into
+/// the INSERT must keep both behaviours.
+#[actix_web::test]
+async fn ui_share_create_and_404() {
+    let data_dir = temp_data_dir("ui-share");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let (username, password, _user_id) = seed_user(&server, "uiowner").await;
+    let auth = basic(&username, &password);
+
+    let (status, _) = http(
+        server.addr,
+        "PUT",
+        "/remote.php/dav/files/uiowner/link-me.txt",
+        std::slice::from_ref(&auth),
+        b"link me",
+    )
+    .await;
+    assert_eq!(status, 201, "PUT indexes the file");
+
+    let headers = vec![
+        auth,
+        ("Accept".to_string(), "application/json".to_string()),
+        (
+            "Content-Type".to_string(),
+            "application/x-www-form-urlencoded".to_string(),
+        ),
+    ];
+    let (status, _, body) = http_with_headers(
+        server.addr,
+        "POST",
+        "/files/share",
+        &headers,
+        b"file=link-me.txt",
+    )
+    .await;
+    assert_eq!(
+        status,
+        200,
+        "create share: {}",
+        String::from_utf8_lossy(&body)
+    );
+    let json: serde_json::Value = serde_json::from_slice(&body).expect("json envelope");
+    assert_eq!(json["ok"], true, "ok flag");
+    let token = json["token"].as_str().expect("token").to_string();
+    assert!(
+        json["url"].as_str().unwrap_or("").contains(&token),
+        "url carries the token"
+    );
+
+    // Unindexed path -> 404.
+    let (status, _, _) = http_with_headers(
+        server.addr,
+        "POST",
+        "/files/share",
+        &headers,
+        b"file=nope.txt",
+    )
+    .await;
+    assert_eq!(status, 404, "unindexed path -> 404");
+
+    server._handle.abort();
+}
+
+/// P-13: a pathological source file is rejected before it is read — a
+/// sparse 600 MB "photo" answers 400 without a 600 MB allocation.
+/// Real photos are tens of MB and never reach the cap.
+#[actix_web::test]
+async fn thumb_oversized_source_rejected() {
+    let data_dir = temp_data_dir("thumb-huge");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let (username, password, _user_id) = seed_user(&server, "thumbowner").await;
+    let auth = basic(&username, &password);
+
+    // Sparse 600 MB file — no disk blocks, instant to create.
+    let files = data_dir.path().join("users").join(&username).join("files");
+    std::fs::create_dir_all(&files).unwrap();
+    let huge = std::fs::File::create(files.join("huge.jpg")).unwrap();
+    huge.set_len(600 * 1024 * 1024).unwrap();
+    drop(huge);
+
+    let (status, _, body) = http_with_headers(
+        server.addr,
+        "GET",
+        "/files/thumb?file=huge.jpg&w=240",
+        std::slice::from_ref(&auth),
+        b"",
+    )
+    .await;
+    assert_eq!(
+        status,
+        400,
+        "oversized source: {}",
+        String::from_utf8_lossy(&body)
+    );
+
+    server._handle.abort();
+}
+
+/// P-11: DAV XML bodies are capped — a SEARCH body past the configured
+/// maximum answers 413 instead of buffering without limit. (Uploads
+/// stream to disk and never touch this cap.)
+#[actix_web::test]
+async fn search_body_over_cap_rejected() {
+    let data_dir = temp_data_dir("body-cap");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let (username, password, _user_id) = seed_user(&server, "capowner").await;
+    let auth = basic(&username, &password);
+
+    // Default cap is 16 MiB; send 17 MiB of padding inside a valid-ish
+    // search envelope. The cap fires in read_body before parsing.
+    let mut body = b"<o:searchrequest xmlns:o='http://owncloud.org/ns'>".to_vec();
+    body.extend(std::iter::repeat_n(b'a', 17 * 1024 * 1024));
+    body.extend_from_slice(b"</o:searchrequest>");
+
+    let (status, _, _) = http_with_headers(
+        server.addr,
+        "SEARCH",
+        "/remote.php/dav/files/capowner/",
+        std::slice::from_ref(&auth),
+        &body,
+    )
+    .await;
+    assert_eq!(status, 413, "oversized body -> 413");
+
+    server._handle.abort();
+}
+
+/// Batch-2 CSRF item: logout is POST-only. `GET /logout` was a
+/// state-changing GET that any embedded resource (`<img src="/logout">`)
+/// could trigger; it now answers 405 while POST still redirects to the
+/// login page.
+#[actix_web::test]
+async fn logout_requires_post() {
+    let data_dir = temp_data_dir("logout-csrf");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let (username, password, _user_id) = seed_user(&server, "logoutuser").await;
+    let auth = basic(&username, &password);
+
+    // GET -> 405 (method not routed on the resource).
+    let (status, _) = http(
+        server.addr,
+        "GET",
+        "/logout",
+        &[(auth.0.as_str(), auth.1.as_str())],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 405, "GET /logout -> 405");
+
+    // POST -> 302 to /login with the cookie cleared.
+    let (status, headers, _) = http_with_headers(
+        server.addr,
+        "POST",
+        "/logout",
+        &[(auth.0.as_str(), auth.1.as_str())],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 302, "POST /logout -> 302");
+    assert!(
+        header_value(&headers, "Location").as_deref() == Some("/login"),
+        "redirects to /login: {headers}"
+    );
+
+    server._handle.abort();
+}
+
+/// Batch-2 security item: the login form throttles password attempts.
+/// Generous defaults (20 failures / 5-minute window): 20 bad passwords
+/// still re-render the login page, the 21st answers with the lockout
+/// message instead. Success resets the counter, so the next good login
+/// works immediately after the lockout text appears only for the key.
+#[actix_web::test]
+async fn login_rate_limit_locks_out_after_threshold() {
+    let data_dir = temp_data_dir("login-throttle");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let (username, password, _user_id) = seed_user(&server, "throttleuser").await;
+    let addr = server.addr;
+
+    let post_login = move |pass: &str| {
+        let body = format!("username={username}&password={pass}").into_bytes();
+        async move {
+            http(
+                addr,
+                "POST",
+                "/login",
+                &[("Content-Type", "application/x-www-form-urlencoded")],
+                &body,
+            )
+            .await
+        }
+    };
+
+    // Bootstrap: seed_user leaves users.password_hash NULL, so the first
+    // successful submission claims the account (302 + session cookie).
+    let (status, _) = post_login(&password).await;
+    assert_eq!(status, 302, "bootstrap claim -> 302");
+
+    // 20 wrong-password attempts: all within the budget, so all re-render
+    // the login page with the invalid-credentials message.
+    for i in 0..20 {
+        let (status, body) = post_login("wrong-password").await;
+        let body = String::from_utf8_lossy(&body).into_owned();
+        assert_eq!(status, 200, "failure {i} within the window stays 200");
+        assert!(body.contains("Invalid username or password"));
+    }
+
+    // The 21st attempt is locked out: lockout message, not the generic one.
+    let (status, body) = post_login("wrong-password").await;
+    let body = String::from_utf8_lossy(&body).into_owned();
+    assert_eq!(status, 200);
+    assert!(
+        body.contains("Too many failed attempts"),
+        "over-threshold failure shows the lockout message: {}",
+        body.chars().take(400).collect::<String>()
+    );
+
+    // A good password while locked out still shows the lockout (the key is
+    // locked regardless of credential validity).
+    let (status, body) = post_login(&password).await;
+    let body = String::from_utf8_lossy(&body).into_owned();
+    assert_eq!(status, 200);
+    assert!(body.contains("Too many failed attempts"));
 
     server._handle.abort();
 }

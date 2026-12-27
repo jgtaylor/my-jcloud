@@ -125,19 +125,20 @@ fn unlock_cookie_name(token: &str) -> String {
     format!("mj_share_{token}")
 }
 
-fn unlock_cookie_value(token: &str, password: &str) -> String {
+fn unlock_cookie_value(token: &str, value: &str) -> String {
     format!(
         "{}={}; Path=/s/{}; HttpOnly; SameSite=Lax",
         unlock_cookie_name(token),
-        pct_encode(password),
+        pct_encode(value),
         token
     )
 }
 
-/// Extract the share password: a `?password=` query parameter (URL-decoded),
-/// a urlencoded POST body, or the unlock cookie a previous successful unlock
-/// set for this share.
-fn share_password_from(req: &HttpRequest, body: &[u8], token: &str) -> Option<String> {
+/// Extract the plaintext share password from the `?password=` query
+/// parameter or the urlencoded POST body (percent-decoded where needed).
+/// The unlock cookie is not a plaintext source anymore — see
+/// [`share_unlocked`].
+fn share_password_supplied(req: &HttpRequest, body: &[u8]) -> Option<String> {
     if let Some(query) = req.uri().query() {
         for pair in query.split('&') {
             if let Some((key, value)) = pair.split_once('=')
@@ -155,6 +156,11 @@ fn share_password_from(req: &HttpRequest, body: &[u8], token: &str) -> Option<St
     {
         return Some(form.password);
     }
+    None
+}
+
+/// The unlock cookie value this request carries, if any (percent-decoded).
+fn unlock_cookie_from_request(req: &HttpRequest, token: &str) -> Option<String> {
     let name = unlock_cookie_name(token);
     req.headers()
         .get("Cookie")
@@ -175,20 +181,35 @@ struct SharePasswordForm {
     password: String,
 }
 
-/// Verify the share password (query, POST body, or unlock cookie) and return
-/// the plaintext on success. `None` means "no password required"; for
-/// protected shares `Some(hash)` requires a correct password, and the
-/// returned plaintext lets the caller re-set the unlock cookie.
+/// Verify the unlock state of a share. Returns `Some(value)` when
+/// unlocked — the stored password hash, which is the bearer token written
+/// back into the unlock cookie — or `None` while locked.
+///
+/// The unlock cookie carries the stored Argon2 hash (percent-encoded) as a
+/// bearer token, so the plaintext password no longer sits at rest in the
+/// cookie jar (batch-2 item). Cookie verification is a direct comparison
+/// against the stored hash; plaintext arriving via `?password=` or the
+/// unlock form is verified against the Argon2 hash as before. A share
+/// password change therefore invalidates previously issued cookies.
 fn share_unlocked(
     req: &HttpRequest,
     body: &[u8],
     token: &str,
     password_hash: &Option<String>,
 ) -> Option<String> {
-    match password_hash {
-        None => Some(String::new()),
-        Some(hash) => share_password_from(req, body, token)
-            .filter(|plain| app_passwords::verify_app_password(plain, hash)),
+    let hash = password_hash.as_ref()?;
+
+    // Cookie bearer: compare the stored hash directly.
+    if unlock_cookie_from_request(req, token).as_deref() == Some(hash) {
+        return Some(hash.clone());
+    }
+
+    // Plaintext unlock (query or form): verify against the Argon2 hash.
+    let plain = share_password_supplied(req, body)?;
+    if app_passwords::verify_app_password(&plain, hash) {
+        Some(hash.clone())
+    } else {
+        None
     }
 }
 
@@ -347,13 +368,13 @@ fn set_unlock_cookie(
     let supplied_now = req.method() == actix_web::http::Method::POST
         || req.uri().query().is_some_and(|q| q.contains("password="));
     if supplied_now
-        && let Some(plain) = unlocked.clone().filter(|p| !p.is_empty())
-        && let Ok(value) =
-            actix_web::http::header::HeaderValue::from_str(&unlock_cookie_value(token, &plain))
+        && let Some(value) = unlocked.clone()
+        && let Ok(header) =
+            actix_web::http::header::HeaderValue::from_str(&unlock_cookie_value(token, &value))
     {
         response
             .headers_mut()
-            .insert(actix_web::http::header::SET_COOKIE, value);
+            .insert(actix_web::http::header::SET_COOKIE, header);
     }
 }
 

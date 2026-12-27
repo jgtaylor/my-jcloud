@@ -61,21 +61,6 @@ fn ocs_api_request_satisfied(req: &HttpRequest) -> bool {
         .is_some_and(|v| v.eq_ignore_ascii_case("true"))
 }
 
-/// Compare a client-supplied entity-tag list (`If-None-Match`, possibly
-/// `W/`-prefixed and comma-separated) against the current ETag. Weak
-/// prefixes and surrounding quotes are ignored — our ETags are weak by
-/// construction.
-fn etag_list_matches(requested: &str, current: &str) -> bool {
-    requested.split(',').any(|token| {
-        token
-            .trim()
-            .trim_start_matches("W/")
-            .trim_matches('"')
-            .trim()
-            .eq_ignore_ascii_case(current.trim_matches('"'))
-    })
-}
-
 /// Render an OCS envelope (`<ocs><meta>...</meta><data>...</data></ocs>`) in
 /// either XML or JSON wire format.
 ///
@@ -151,16 +136,20 @@ pub(crate) fn ocs_response(
 /// Final OCS response construction: optional ETag/304 handling. Real
 /// Nextcloud sends no `OCS-ApiRequest` response header (clients signal the
 /// requirement on the request side only), so none is emitted here.
+///
+/// O-8: the content hash is only paid for when the client actually sent
+/// `If-None-Match` — an unconditional response carries no ETag, so hashing
+/// one is pure waste. A matching INM still gets its 304; a non-matching one
+/// a 200 with the fresh ETag so conditional caching can start.
 fn ocs_reply(req: &HttpRequest, content_type: &str, body: String, with_etag: bool) -> HttpResponse {
-    let etag = format!("\"{}\"", hex::encode(&Sha256::digest(body.as_bytes())[..8]));
-
-    if with_etag {
-        if let Some(inm) = req
+    if with_etag
+        && let Some(inm) = req
             .headers()
             .get("If-None-Match")
             .and_then(|v| v.to_str().ok())
-            && etag_list_matches(inm, &etag)
-        {
+    {
+        let etag = format!("\"{}\"", hex::encode(&Sha256::digest(body.as_bytes())[..8]));
+        if crate::webdav::handlers::etag_list_matches(inm, &etag) {
             return HttpResponse::NotModified()
                 .content_type(content_type)
                 .insert_header(("ETag", etag))
@@ -203,8 +192,15 @@ fn capabilities_payload(config: &AppConfig) -> (String, Value) {
     let minor = num(&mut parts);
     let micro = num(&mut parts);
     let version_string = format!("{major}.{minor}.{micro}");
+    // Operator-controlled config values are interpolated into the XML
+    // envelope as text AND as attribute values (`version="..."`,
+    // `url="..."`) — escape them so a quote/ampersand in the config
+    // cannot corrupt the document (S-4). The JSON arm keeps the raw
+    // values (serde_json escapes for its own wire).
+    let version_esc = crate::webdav::handlers::xml_escape(&version);
+    let url_esc = crate::webdav::handlers::xml_escape(&url);
     let data_xml = format!(
-        "<version>{version}</version>\n \
+        "<version>{version_esc}</version>\n \
              <versionstring>{version_string}</versionstring>\n \
              <edition></edition>\n \
              <vendor>my-jcloud</vendor>\n \
@@ -212,7 +208,7 @@ fn capabilities_payload(config: &AppConfig) -> (String, Value) {
              <core>\n  \
               <pollinterval>60</pollinterval>\n  \
               <webdav-root>remote.php/dav</webdav-root>\n  \
-              <server><version>{version}</version><product name=\"my-jcloud\" version=\"{version}\" url=\"{url}\" /></server>\n \
+              <server><version>{version_esc}</version><product name=\"my-jcloud\" version=\"{version_esc}\" url=\"{url_esc}\" /></server>\n \
              </core>\n \
              <files>\n  \
               <bigfilechunking>true</bigfilechunking>\n  \
@@ -394,7 +390,7 @@ fn render_user_profile(req: &HttpRequest, user: &UserRow) -> HttpResponse {
           <relative>{relative:.6}</relative>\n \
          </quota>\n \
          <email>{email}</email>",
-        id = user.username,
+        id = crate::webdav::handlers::xml_escape(&user.username),
         display = display,
         enabled = enabled,
         groups_xml = groups_xml,

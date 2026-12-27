@@ -40,8 +40,8 @@ fn ifd_value(le: bool, tag: u16, dtype: u16, raw: &[u8]) -> Option<String> {
             if raw.len() < 2 {
                 return None;
             }
-            let o = if le { le_u16(raw, 0) } else { be_u16(raw, 0) };
-            Some(match o {
+            let orientation = if le { le_u16(raw, 0) } else { be_u16(raw, 0) };
+            Some(match orientation {
                 1 => "Normal".into(),
                 2 => "Mirror horizontal".into(),
                 3 => "Mirror vertical".into(),
@@ -55,18 +55,18 @@ fn ifd_value(le: bool, tag: u16, dtype: u16, raw: &[u8]) -> Option<String> {
         0x829A | 0x829D | 0x8822 | 0x8826 | 0x9205 | 0x920A | 0xA40C => {
             // FNumber / ExposureTime / Aperture / ExposureBias /
             // FocalLength / FocalLength35 / MaxAperture — RATIONAL
-            let f = rational_to_f64(le, raw, 0);
-            if !f.is_finite() || f == 0.0 {
+            let value = rational_to_f64(le, raw, 0);
+            if !value.is_finite() || value == 0.0 {
                 return None;
             }
             Some(match tag {
-                0x829A => format!("f/{:.1}", f),
-                0x829D if f < 1.0 => format!("1/{:.0} s", (1.0 / f).round()),
-                0x829D => format!("{:.3} s", f),
-                0x8822 => format!("{:.2} stops", f),
-                0x8826 => format!("{:+.2} EV", f),
-                0x9205 | 0x920A | 0xA40C => format!("{:.0} mm", f),
-                _ => format!("{f:.2}"),
+                0x829A => format!("value/{:.1}", value),
+                0x829D if value < 1.0 => format!("1/{:.0} s", (1.0 / value).round()),
+                0x829D => format!("{:.3} s", value),
+                0x8822 => format!("{:.2} stops", value),
+                0x8826 => format!("{:+.2} EV", value),
+                0x9205 | 0x920A | 0xA40C => format!("{:.0} mm", value),
+                _ => format!("{value:.2}"),
             })
         }
         0x8827 => {
@@ -74,8 +74,8 @@ fn ifd_value(le: bool, tag: u16, dtype: u16, raw: &[u8]) -> Option<String> {
             if raw.len() < 2 {
                 return None;
             }
-            let v = if le { le_u16(raw, 0) } else { be_u16(raw, 0) };
-            Some(v.to_string())
+            let iso = if le { le_u16(raw, 0) } else { be_u16(raw, 0) };
+            Some(iso.to_string())
         }
         0x8769 | 0x8825 => None, // sub-IFD pointers
         _ if dtype == 3 || dtype == 4 => {
@@ -87,12 +87,12 @@ fn ifd_value(le: bool, tag: u16, dtype: u16, raw: &[u8]) -> Option<String> {
             if raw.len() < needed {
                 return None;
             }
-            let v = if wide {
+            let value = if wide {
                 if le { le_u32(raw, 0) } else { be_u32(raw, 0) }
             } else {
                 (if le { le_u16(raw, 0) } else { be_u16(raw, 0) }) as u32
             };
-            Some(v.to_string())
+            Some(value.to_string())
         }
         _ => None,
     }
@@ -124,17 +124,17 @@ fn read_ifd(tiff: &[u8], ifd_off: usize, out: &mut Vec<(u16, String)>) {
         } else {
             be_u16(tiff, pos + 2)
         };
-        let n = if le {
+        let component_count = if le {
             le_u32(tiff, pos + 4)
         } else {
             be_u32(tiff, pos + 4)
         } as usize;
         let tsize = exif_type_size(dtype);
         pos += 12;
-        if tsize == 0 || n == 0 || n > 1024 {
+        if tsize == 0 || component_count == 0 || component_count > 1024 {
             continue;
         }
-        let total = tsize.saturating_mul(n);
+        let total = tsize.saturating_mul(component_count);
         let ptr = if total <= 4 {
             pos - 4 // value stored inline in the entry
         } else {
@@ -382,12 +382,12 @@ fn find_exif_app1(data: &[u8]) -> Option<Vec<u8>> {
     if data.len() < 4 || data[..2] != [0xFF, 0xD8] {
         return None;
     }
-    let mut i = 2;
-    while i + 4 <= data.len() {
-        if data[i] != 0xFF {
+    let mut offset = 2;
+    while offset + 4 <= data.len() {
+        if data[offset] != 0xFF {
             return None;
         }
-        let marker = data[i + 1];
+        let marker = data[offset + 1];
         // SOS: compressed scan data follows — stop, no APP segments live here.
         // 0xD9 (EOI) ends the file; other markers without a length (TEM,
         // RSTn, SOI) carry no payload — skip the 2-byte marker only.
@@ -395,18 +395,21 @@ fn find_exif_app1(data: &[u8]) -> Option<Vec<u8>> {
             return None;
         }
         if marker == 0x01 || (0xD0..=0xD8).contains(&marker) {
-            i += 2;
+            offset += 2;
             continue;
         }
-        let len = be_u16(data, i + 2) as usize;
+        let len = be_u16(data, offset + 2) as usize;
         if len < 2 {
             return None;
         }
-        if marker == 0xE1 && len >= 8 && i + 10 <= data.len() && data[i + 4..i + 10] == *b"Exif\0\0"
+        if marker == 0xE1
+            && len >= 8
+            && offset + 10 <= data.len()
+            && data[offset + 4..offset + 10] == *b"Exif\0\0"
         {
-            return Some(data[i + 10..(i + 2 + len).min(data.len())].to_vec());
+            return Some(data[offset + 10..(offset + 2 + len).min(data.len())].to_vec());
         }
-        i += 2 + len;
+        offset += 2 + len;
     }
     None
 }
@@ -415,14 +418,14 @@ fn find_exif_app1(data: &[u8]) -> Option<Vec<u8>> {
 /// dimensions only when absent. Best-effort.
 pub(crate) fn png_meta(data: &[u8]) -> Vec<MetaEntry> {
     let mut out = Vec::new();
-    let mut i = 8; // past signature
-    while i + 12 <= data.len() {
-        let len = be_u32(data, i) as usize;
-        let ctype = &data[i + 4..i + 8];
-        if i + 8 + 4 + len > data.len() {
+    let mut offset = 8; // past signature
+    while offset + 12 <= data.len() {
+        let len = be_u32(data, offset) as usize;
+        let ctype = &data[offset + 4..offset + 8];
+        if offset + 8 + 4 + len > data.len() {
             break;
         }
-        let payload = &data[i + 8..i + 8 + len];
+        let payload = &data[offset + 8..offset + 8 + len];
         match ctype {
             b"eXIf" => out.extend(tiff_meta(payload)),
             b"pHYs" if len >= 9 => {
@@ -435,7 +438,7 @@ pub(crate) fn png_meta(data: &[u8]) -> Vec<MetaEntry> {
             }
             _ => {}
         }
-        i += 12 + len;
+        offset += 12 + len;
     }
     if let Some((w, h)) = dimensions(data) {
         out.push(entry("Dimensions", format!("{w} × {h}")));
@@ -448,17 +451,17 @@ pub(crate) fn png_meta(data: &[u8]) -> Vec<MetaEntry> {
 pub(crate) fn webp_meta(data: &[u8]) -> Vec<MetaEntry> {
     let mut out = Vec::new();
     if data.len() > 12 && &data[0..4] == b"RIFF" {
-        let mut i = 12;
-        while i + 8 <= data.len() {
-            let id = &data[i..i + 4];
-            let len = le_u32(data, i + 4) as usize;
-            if i + 8 + len > data.len() {
+        let mut offset = 12;
+        while offset + 8 <= data.len() {
+            let id = &data[offset..offset + 4];
+            let len = le_u32(data, offset + 4) as usize;
+            if offset + 8 + len > data.len() {
                 break;
             }
             if id == b"EXIF" {
-                out.extend(tiff_meta(&data[i + 8..i + 8 + len]));
+                out.extend(tiff_meta(&data[offset + 8..offset + 8 + len]));
             }
-            i += 8 + len + (len % 2);
+            offset += 8 + len + (len % 2);
         }
     }
     if let Some((w, h)) = dimensions(data) {

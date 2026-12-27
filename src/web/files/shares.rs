@@ -23,15 +23,6 @@ pub async fn create_share(
         Ok((user, _root)) => {
             let rel = form.file.trim_matches('/').to_string();
             let result: Result<String, AppError> = async {
-                let file_id: Option<i64> = sqlx::query_scalar(
-                    "SELECT file_id FROM files_metadata WHERE user_id = ? AND rel_path = ?",
-                )
-                .bind(&user.id)
-                .bind(&rel)
-                .fetch_optional(pool.get_ref())
-                .await?;
-                let file_id = file_id
-                    .ok_or_else(|| AppError::NotFound(format!("'{rel}' is not indexed yet")))?;
                 let password_hash = if form.password.trim().is_empty() {
                     None
                 } else {
@@ -48,21 +39,31 @@ pub async fn create_share(
                     sqlx::query_scalar("SELECT COALESCE(MAX(seq), 0) + 1 FROM public_shares")
                         .fetch_one(pool.get_ref())
                         .await?;
-                sqlx::query(
+                // O-5: the existence check folds into the INSERT itself —
+                // zero rows inserted means the file is not indexed, and
+                // the NOT NULL `file_id` FK keeps a dangling share from
+                // ever landing. Same 404 the separate check raised, one
+                // round trip fewer (mirrors the OCS create path).
+                let inserted = sqlx::query(
                     "INSERT INTO public_shares (id, token, user_id, file_id, password_hash, \
                      expires_at, seq, created_at) \
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                     SELECT ?, ?, ?, m.file_id, ?, ?, ?, ? \
+                     FROM files_metadata m WHERE m.user_id = ? AND m.rel_path = ?",
                 )
                 .bind(&id)
                 .bind(&token)
                 .bind(&user.id)
-                .bind(file_id)
                 .bind(password_hash)
                 .bind(expires_at)
                 .bind(seq)
                 .bind(crate::auth::users::now_utc())
+                .bind(&user.id)
+                .bind(&rel)
                 .execute(pool.get_ref())
                 .await?;
+                if inserted.rows_affected() == 0 {
+                    return Err(AppError::NotFound(format!("'{rel}' is not indexed yet")));
+                }
                 Ok(token)
             }
             .await;

@@ -83,11 +83,13 @@ async fn login_flow_v2_end_to_end() {
     let cfg = test_config(data_dir.path().to_path_buf());
     let pool = db::init_pool(data_dir.path()).await.expect("init pool");
     let pool_for_checks = pool.clone();
+    let login_throttle = auth::rate_limit::LoginThrottle::default();
 
     let server = HttpServer::new(move || {
         App::new()
             .app_data(web::Data::new(pool.clone()))
             .app_data(web::Data::new(cfg.clone()))
+            .app_data(web::Data::new(login_throttle.clone()))
             .service(auth::login_flow::login_v2_start)
             .service(auth::login_flow::login_v2_browser)
             .service(auth::login_flow::login_v2_browser_path)
@@ -228,11 +230,13 @@ async fn login_flow_v2_ios_query_poll() {
     let data_dir = temp_data_dir("login-v2-ios");
     let cfg = test_config(data_dir.path().to_path_buf());
     let pool = db::init_pool(data_dir.path()).await.expect("init pool");
+    let login_throttle = auth::rate_limit::LoginThrottle::default();
 
     let server = HttpServer::new(move || {
         App::new()
             .app_data(web::Data::new(pool.clone()))
             .app_data(web::Data::new(cfg.clone()))
+            .app_data(web::Data::new(login_throttle.clone()))
             .service(auth::login_flow::login_v2_start)
             .service(auth::login_flow::login_v2_browser)
             .service(auth::login_flow::login_v2_browser_path)
@@ -486,11 +490,13 @@ async fn login_flow_v2_local_login_fallback() {
     auth::sessions::ensure_secret(&mut cfg).expect("session secret");
     let pool = db::init_pool(data_dir.path()).await.expect("init pool");
     let pool_for_checks = pool.clone();
+    let login_throttle = auth::rate_limit::LoginThrottle::default();
 
     let server = HttpServer::new(move || {
         App::new()
             .app_data(web::Data::new(pool.clone()))
             .app_data(web::Data::new(cfg.clone()))
+            .app_data(web::Data::new(login_throttle.clone()))
             .service(auth::login_flow::login_v2_start)
             .service(auth::login_flow::login_v2_browser)
             .service(auth::login_flow::login_v2_browser_path)

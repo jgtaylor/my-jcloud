@@ -60,18 +60,18 @@ fn decode_id3_text(raw: &[u8], enc: u8) -> String {
                 raw
             };
             let mut chars = Vec::with_capacity(body.len() / 2);
-            let mut i = 0;
-            while i + 1 < body.len() {
-                let w = if enc == 1 {
-                    u16::from_le_bytes([body[i], body[i + 1]])
+            let mut offset = 0;
+            while offset + 1 < body.len() {
+                let code_unit = if enc == 1 {
+                    u16::from_le_bytes([body[offset], body[offset + 1]])
                 } else {
-                    be_u16(body, i)
+                    be_u16(body, offset)
                 };
-                if w == 0 {
+                if code_unit == 0 {
                     break;
                 }
-                chars.push(char::from_u32(w as u32).unwrap_or('\u{fffd}'));
-                i += 2;
+                chars.push(char::from_u32(code_unit as u32).unwrap_or('\u{fffd}'));
+                offset += 2;
             }
             chars.into_iter().collect::<String>().trim().to_string()
         }
@@ -86,36 +86,36 @@ fn decode_id3_text(raw: &[u8], enc: u8) -> String {
 /// 2-byte-aligned steps from `start`, so the BOM of enc==1 is skipped as an
 /// ordinary non-zero pair). Returns `payload.len()` when unterminated.
 fn id3_text_end(payload: &[u8], start: usize, enc: u8) -> usize {
-    let mut i = start;
+    let mut offset = start;
     if enc == 1 || enc == 2 {
-        while i + 1 < payload.len() {
-            if payload[i] == 0 && payload[i + 1] == 0 {
-                return i + 2;
+        while offset + 1 < payload.len() {
+            if payload[offset] == 0 && payload[offset + 1] == 0 {
+                return offset + 2;
             }
-            i += 2;
+            offset += 2;
         }
     } else {
-        while i < payload.len() {
-            if payload[i] == 0 {
-                return i + 1;
+        while offset < payload.len() {
+            if payload[offset] == 0 {
+                return offset + 1;
             }
-            i += 1;
+            offset += 1;
         }
     }
     payload.len()
 }
 
 /// Strip an ID3v2 unsynchronisation stream (`FF 00` → `FF`).
-fn desync(b: Vec<u8>) -> Vec<u8> {
-    let mut clean = Vec::with_capacity(b.len());
-    let mut j = 0;
-    while j < b.len() {
-        if j + 1 < b.len() && b[j] == 0xFF && b[j + 1] == 0x00 {
+fn desync(input: Vec<u8>) -> Vec<u8> {
+    let mut clean = Vec::with_capacity(input.len());
+    let mut offset = 0;
+    while offset < input.len() {
+        if offset + 1 < input.len() && input[offset] == 0xFF && input[offset + 1] == 0x00 {
             clean.push(0xFF);
-            j += 2;
+            offset += 2;
         } else {
-            clean.push(b[j]);
-            j += 1;
+            clean.push(input[offset]);
+            offset += 1;
         }
     }
     clean
@@ -261,32 +261,32 @@ pub(crate) fn id3v2_parse(data: &[u8]) -> (Vec<MetaEntry>, Option<(String, Vec<u
                 // then the image bytes. Real-world tags carry UTF-16
                 // descriptions, so the description scan honours the encoding.
                 let enc = payload[0];
-                let mut k = 1;
-                while k < payload.len() && payload[k] != 0 {
-                    k += 1;
+                let mut mime_end = 1;
+                while mime_end < payload.len() && payload[mime_end] != 0 {
+                    mime_end += 1;
                 }
-                let mime = String::from_utf8_lossy(&payload[1..k]).to_string();
+                let mime = String::from_utf8_lossy(&payload[1..mime_end]).to_string();
                 let utf16 = enc == 1 || enc == 2;
                 let mut img_start = payload.len() + 1;
                 if utf16 {
                     // Scan the description in 2-byte units (its own
                     // alignment): a 00 00 unit terminates it.
-                    let mut d = k + 2; // past the MIME terminator + picture type
-                    while d + 1 < payload.len() {
-                        if payload[d] == 0 && payload[d + 1] == 0 {
-                            img_start = d + 2;
+                    let mut desc_pos = mime_end + 2; // past the MIME terminator + picture type
+                    while desc_pos + 1 < payload.len() {
+                        if payload[desc_pos] == 0 && payload[desc_pos + 1] == 0 {
+                            img_start = desc_pos + 2;
                             break;
                         }
-                        d += 2;
+                        desc_pos += 2;
                     }
                 } else {
-                    let mut d = k + 2;
-                    while d < payload.len() {
-                        if payload[d] == 0 {
-                            img_start = d + 1;
+                    let mut desc_pos = mime_end + 2;
+                    while desc_pos < payload.len() {
+                        if payload[desc_pos] == 0 {
+                            img_start = desc_pos + 1;
                             break;
                         }
-                        d += 1;
+                        desc_pos += 1;
                     }
                 }
                 if img_start <= payload.len() {

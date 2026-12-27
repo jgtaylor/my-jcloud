@@ -1,10 +1,6 @@
 //! Nextcloud Login Flow v2: the client handshake (start/poll) and the
 //! browser-side claim step that mints a per-device app password.
 use actix_web::{HttpRequest, HttpResponse, http::StatusCode, web};
-use rand::{
-    distr::{Alphanumeric, SampleString},
-    rng,
-};
 use serde::Deserialize;
 use serde_json::json;
 
@@ -31,8 +27,8 @@ pub async fn login_v2_start(
     pool: web::Data<sqlx::SqlitePool>,
     config: web::Data<AppConfig>,
 ) -> Result<HttpResponse, AppError> {
-    let poll_token = random_token(128);
-    let login_token = random_token(128);
+    let poll_token = app_passwords::random_token(128);
+    let login_token = app_passwords::random_token(128);
     let device_name = req
         .headers()
         .get("User-Agent")
@@ -325,8 +321,4 @@ fn render_page(status: StatusCode, title: &str, message: &str) -> HttpResponse {
              <p>{message}</p>\
              <p style=\"color: #666;\">my-jcloud</p></div></body></html>"
         ))
-}
-
-fn random_token(len: usize) -> String {
-    Alphanumeric.sample_string(&mut rng(), len)
 }

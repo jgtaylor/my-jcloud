@@ -112,11 +112,13 @@ async fn spawn_server(data_dir: PathBuf) -> TestServer {
     cfg.server.external_url = "http://jcloud.test".to_string();
     auth::sessions::ensure_secret(&mut cfg).expect("session secret");
     let pool = db::init_pool(&data_dir).await.expect("init pool");
+    let login_throttle = auth::rate_limit::LoginThrottle::default();
 
     let server = HttpServer::new(move || {
         App::new()
             .app_data(web::Data::new(pool.clone()))
             .app_data(web::Data::new(cfg.clone()))
+            .app_data(web::Data::new(login_throttle.clone()))
             .service(my_jcloud::api::status::healthz)
             .service(
                 web::resource("/").route(web::get().to(|| async { web::Redirect::to("/files") })),
@@ -1203,6 +1205,12 @@ async fn share_directory_tree() {
     assert!(
         cookie.starts_with(&format!("mj_share_{locked}=")),
         "cookie name scoped to the share"
+    );
+    // Batch-2 item: the unlock cookie carries the stored hash, not the
+    // plaintext password (hash-at-rest in the cookie jar).
+    assert!(
+        !cookie.contains("s3cret"),
+        "cookie value is the hash, not the plaintext password: {cookie}"
     );
 
     // The cookie alone unlocks later requests — no password in any URL.

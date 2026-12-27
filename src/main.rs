@@ -88,10 +88,14 @@ async fn run() -> anyhow::Result<()> {
     let bind = format!("{}:{}", config.server.bind_address, config.server.port);
     tracing::info!(%bind, "starting my-jcloud");
 
+    // Shared across workers: one login-throttle budget map (batch-2 item).
+    let login_throttle = auth::rate_limit::LoginThrottle::default();
+
     HttpServer::new(move || {
         App::new()
             .app_data(web::Data::new(pool.clone()))
             .app_data(web::Data::new(config.clone()))
+            .app_data(web::Data::new(login_throttle.clone()))
             // Request/access logging (bridged into tracing by LogTracer in
             // main), so every WebDAV/OCS/UI request shows up in the log.
             .wrap(actix_web::middleware::Logger::default())
@@ -321,11 +325,7 @@ async fn run() -> anyhow::Result<()> {
                     .route(web::get().to(ui::login::show))
                     .route(web::post().to(ui::login::submit)),
             )
-            .service(
-                web::resource("/logout")
-                    .route(web::get().to(ui::login::logout))
-                    .route(web::post().to(ui::login::logout)),
-            )
+            .service(web::resource("/logout").route(web::post().to(ui::login::logout)))
             .service(web::resource("/files").route(web::get().to(ui::files::list)))
             .service(web::resource("/files/download").route(web::get().to(ui::files::download)))
             .service(web::resource("/files/thumb").route(web::get().to(ui::files::thumb)))

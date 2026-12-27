@@ -62,6 +62,10 @@ pub enum AppError {
     #[error("insufficient storage: {0}")]
     InsufficientStorage(String),
 
+    /// The request body exceeds the configured maximum (HTTP 413).
+    #[error("request entity too large: {0}")]
+    RequestEntityTooLarge(String),
+
     /// The operation is recognised but not implemented yet (HTTP 501).
     #[error("not implemented: {0}")]
     NotImplemented(String),
@@ -87,6 +91,7 @@ impl ResponseError for AppError {
             AppError::BadRequest(_) => StatusCode::BAD_REQUEST,
             AppError::PreconditionFailed(_) => StatusCode::PRECONDITION_FAILED,
             AppError::InsufficientStorage(_) => StatusCode::INSUFFICIENT_STORAGE,
+            AppError::RequestEntityTooLarge(_) => StatusCode::PAYLOAD_TOO_LARGE,
             AppError::NotImplemented(_) => StatusCode::NOT_IMPLEMENTED,
         }
     }
@@ -116,6 +121,7 @@ impl ResponseError for AppError {
                 AppError::BadRequest(_) => "bad request",
                 AppError::PreconditionFailed(_) => "precondition failed",
                 AppError::InsufficientStorage(_) => "insufficient storage",
+                AppError::RequestEntityTooLarge(_) => "payload too large",
                 AppError::NotImplemented(_) => "not implemented",
                 AppError::Internal(_) => "internal server error",
             },
