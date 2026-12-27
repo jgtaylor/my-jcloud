@@ -1,3 +1,26 @@
+my-jcloud (0.1.0-24) unstable; urgency=medium
+
+  * Hardening batch 1 from the 2026-12-27 five-dimension audit:
+    - P-1 (9e0b056): TTL cache of verified DAV auth (45 s per
+      user+digest); bulk sync skips repeated Argon2id verifies
+      (~12.7 ms each); eager eviction on app-password rotate/delete.
+    - P-7 (8b3a6c4): 256 KiB-buffered ReaderStream at six sites;
+      ~640k -> ~20k wakeups/GB on media streams.
+    - C-4 (6378426): atomic reserve-then-settle quota. The declared
+      upload length is reserved in one conditional UPDATE before the
+      body is written; aborted uploads refund the unused reservation;
+      assembly and COPY charges are gated with rollback.
+    - P-3/C-2 (1330b58): PROPFIND listings are built from the
+      files_metadata index instead of per-child stat; stat fallback
+      only for never-indexed rows and directory placeholders.
+    - C-1 (0a5f80a, b0c36af, df81260): request-path filesystem IO
+      is async (tokio::fs) across handlers, trashbin and storage.
+    - S-1/C-9 (0911f8b): LIKE wildcards in folder names are escaped
+      in subtree queries (quota drift, over-delete and lost sibling
+      shares fixed); ESCAPE '\' applied.
+
+ -- Joshua Taylor <sonicbphuct@gmail.com>  Sun, 27 Dec 2026 14:16:22 +0100
+
 my-jcloud (0.1.0-23) unstable; urgency=medium
 
   * Album-member PROPFIND parity + SEARCH d:eq on oc:id (16bd25c):
