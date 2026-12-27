@@ -67,6 +67,18 @@ struct StagedUpload {
     incoming: i64,
 }
 
+/// Outcome of draining one multipart `file` field into its staging temp
+/// file (N1, naming audit 2026-12-23): the streaming loop exits via this
+/// named enum instead of `break true` / `break false`, so the exit
+/// convention is name-carried.
+enum StagingOutcome {
+    /// The field drained to EOF and every chunk was written.
+    Stored,
+    /// The running-quota check tripped mid-stream; the caller rejects the
+    /// upload with 507 before any commit.
+    QuotaExceeded,
+}
+
 /// Remove the staging directories the upload created under its target:
 /// each staged file lives at `target/.{first-segment}/{rest}/<name>.<nanos>.part`,
 /// so every directory between the target and the staged file is staging
@@ -239,7 +251,7 @@ async fn stage_multipart(
                 let mut tmp_file = tokio::fs::File::create(&tmp).await?;
                 scratch.staged.push(tmp.clone());
                 let mut written: i64 = 0;
-                let quota_hit = loop {
+                let outcome = loop {
                     match field.next().await {
                         Some(Ok(chunk)) => {
                             written += chunk.len() as i64;
@@ -248,7 +260,7 @@ async fn stage_multipart(
                                 && user.used_bytes + incoming_so_far - upload.overwritten
                                     > user.quota_bytes
                             {
-                                break true;
+                                break StagingOutcome::QuotaExceeded;
                             }
                             use tokio::io::AsyncWriteExt;
                             tmp_file.write_all(&chunk).await?;
@@ -259,17 +271,20 @@ async fn stage_multipart(
                             drop(tmp_file);
                             return Err(AppError::Internal(e.to_string()));
                         }
-                        None => break false,
+                        None => break StagingOutcome::Stored,
                     }
                 };
                 drop(tmp_file);
-                if quota_hit {
+                match outcome {
                     // 507: reject before any commit; the caller's error-path
                     // cleanup drops every staging file.
-                    return Err(AppError::InsufficientStorage(format!(
-                        "upload exceeds quota (limit {} bytes, {} used)",
-                        user.quota_bytes, user.used_bytes
-                    )));
+                    StagingOutcome::QuotaExceeded => {
+                        return Err(AppError::InsufficientStorage(format!(
+                            "upload exceeds quota (limit {} bytes, {} used)",
+                            user.quota_bytes, user.used_bytes
+                        )));
+                    }
+                    StagingOutcome::Stored => {}
                 }
                 upload.files.push(StagedFile {
                     name: file_name,
