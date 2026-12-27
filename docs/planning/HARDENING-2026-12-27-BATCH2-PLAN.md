@@ -257,10 +257,10 @@ Neither agent: pushes, deploys, touches production (`cloud1.lan`), runs
 | N2 ServeMode | A | DONE | aeb4a31 |
 | N3 DavTarget | A | DONE | 8244e8f |
 | S-2/C-6 mtime overflow | A | DONE | a608770 |
-| C-7 Depth infinity | A | pending | |
-| S-3 paginate saturation | A | pending | |
-| P-8 index ETag | A | pending | |
-| C-10 token collision | A | pending | |
+| C-7 Depth infinity | A | DONE | 448493d |
+| S-3 paginate saturation | A | DONE | 73ed101 |
+| P-8 index ETag | A | DONE | 71bbb16 |
+| C-10 token collision | A | DONE | 4893c2c |
 | O-6 trashbin LIMIT | A | pending | |
 | symlink-loop guard | A | pending | |
 | O-3 redundant indexes | A | pending | |
