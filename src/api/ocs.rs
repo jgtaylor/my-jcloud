@@ -187,8 +187,15 @@ fn capabilities_payload(config: &AppConfig) -> (String, Value) {
     let minor = num(&mut parts);
     let micro = num(&mut parts);
     let version_string = format!("{major}.{minor}.{micro}");
+    // Operator-controlled config values are interpolated into the XML
+    // envelope as text AND as attribute values (`version="..."`,
+    // `url="..."`) — escape them so a quote/ampersand in the config
+    // cannot corrupt the document (S-4). The JSON arm keeps the raw
+    // values (serde_json escapes for its own wire).
+    let version_esc = crate::webdav::handlers::xml_escape(&version);
+    let url_esc = crate::webdav::handlers::xml_escape(&url);
     let data_xml = format!(
-        "<version>{version}</version>\n \
+        "<version>{version_esc}</version>\n \
              <versionstring>{version_string}</versionstring>\n \
              <edition></edition>\n \
              <vendor>my-jcloud</vendor>\n \
@@ -196,7 +203,7 @@ fn capabilities_payload(config: &AppConfig) -> (String, Value) {
              <core>\n  \
               <pollinterval>60</pollinterval>\n  \
               <webdav-root>remote.php/dav</webdav-root>\n  \
-              <server><version>{version}</version><product name=\"my-jcloud\" version=\"{version}\" url=\"{url}\" /></server>\n \
+              <server><version>{version_esc}</version><product name=\"my-jcloud\" version=\"{version_esc}\" url=\"{url_esc}\" /></server>\n \
              </core>\n \
              <files>\n  \
               <bigfilechunking>true</bigfilechunking>\n  \
@@ -378,7 +385,7 @@ fn render_user_profile(req: &HttpRequest, user: &UserRow) -> HttpResponse {
           <relative>{relative:.6}</relative>\n \
          </quota>\n \
          <email>{email}</email>",
-        id = user.username,
+        id = crate::webdav::handlers::xml_escape(&user.username),
         display = display,
         enabled = enabled,
         groups_xml = groups_xml,

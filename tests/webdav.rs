@@ -6450,3 +6450,83 @@ async fn like_wildcards_do_not_match_siblings() {
 
     server._handle.abort();
 }
+
+/// S-4: config values interpolated into OCS XML responses must be escaped
+/// — a version/URL containing `<>&"'` still yields a well-formed document,
+/// and the escaped text decodes back to the configured value.
+#[actix_web::test]
+async fn ocs_config_values_are_xml_escaped() {
+    let data_dir = temp_data_dir("ocs-escape");
+    let tricky = "9.8<&\"'7";
+    let server = spawn_server_with(data_dir.path().to_path_buf(), Some(tricky)).await;
+    seed_user(&server, "escuser").await;
+
+    let (status, body) = http(
+        server.addr,
+        "GET",
+        "/ocs/v2.php/cloud/capabilities",
+        &[("OCS-APIRequest", "true")],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200, "capabilities");
+    let xml = String::from_utf8_lossy(&body).into_owned();
+
+    // quick-xml 0.43 emits entities as separate `GeneralRef` events, so
+    // element text must be reassembled across Text + GeneralRef events
+    // before comparing.
+    fn decode_ref(inner: &str) -> String {
+        let inner = inner.trim_end_matches(';');
+        if let Some(cp) = inner.strip_prefix('#') {
+            let (radix, digits) = match cp.strip_prefix(['x', 'X'].as_slice()) {
+                Some(rest) => (16, rest.to_string()),
+                None => (10, cp.to_string()),
+            };
+            u32::from_str_radix(&digits, radix)
+                .ok()
+                .and_then(char::from_u32)
+                .map(|c| c.to_string())
+                .unwrap_or_default()
+        } else {
+            match inner {
+                "lt" => "<".into(),
+                "gt" => ">".into(),
+                "amp" => "&".into(),
+                "quot" => "\"".into(),
+                "apos" => "'".into(),
+                _ => format!("&{inner};"),
+            }
+        }
+    }
+
+    let mut reader = quick_xml::Reader::from_str(&xml);
+    let mut texts: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    loop {
+        match reader.read_event() {
+            Ok(quick_xml::events::Event::Eof) => {
+                texts.push(std::mem::take(&mut cur));
+                break;
+            }
+            Ok(quick_xml::events::Event::Text(e)) => {
+                cur.push_str(e.as_ref());
+            }
+            Ok(quick_xml::events::Event::GeneralRef(r)) => {
+                cur.push_str(&decode_ref(&r.into_inner()));
+            }
+            Ok(quick_xml::events::Event::End(_)) | Ok(quick_xml::events::Event::Empty(_)) => {
+                if !cur.is_empty() {
+                    texts.push(std::mem::take(&mut cur));
+                }
+            }
+            Ok(_) => {}
+            Err(e) => panic!("malformed XML in {xml}: {e}"),
+        }
+    }
+    assert!(
+        texts.iter().any(|t| t.trim() == tricky),
+        "configured version round-trips through escaping: {texts:?} in {xml}"
+    );
+
+    server._handle.abort();
+}
