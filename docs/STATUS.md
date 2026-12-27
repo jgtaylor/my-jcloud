@@ -1,24 +1,74 @@
-# Status — my-jcloud
+# STATUS — my-jcloud snapshot
 
-> **Status:** current snapshot only (rewrite wholesale, keep ≤ 100 lines).
-> **Authoritative for:** current repo state and active blockers. Full log: `docs/history/PROJECT_STATUS.md`.
-> **Last verified:** 2026-12-27 · commit `00186be` (main; 0.1.0-24 deployed + wire-verified)
+> Living snapshot (≤ 100 lines). Last verified: 2026-12-27 · commit `f7f297d`
+> (hardening batch 2 complete; 0.1.0-25 deployed to production and
+> wire-verified). History: `history/PROJECT_STATUS.md`, `history/plans/`,
+> `history/reviews/`.
 
-## Current State
-- **Release / Prod:** `0.1.0-24` deployed on `cloud1.lan` behind Apache2 (`instance_id = oc7dg27jdg5s`, service active, journal clean). Packaged `00186be`, deployed 2026-12-27 14:19 CET, wire-verified (`/status.php`, PROPFIND 207 with 44 entries + canonical `oc:id`, PUT 201/GET 200/DELETE 204 round-trip through the new C-4 quota path).
-- **Test Gate:** `cargo test --workspace` **186 passed / 0 failed / 1 ignored** at `344cd81` (main, post hardening-batch merge); `cargo clippy --workspace --all-targets` 0 warnings; `cargo fmt --check` clean.
-- **Git:** tree clean; **pushed in this pass** — the hardening batch, packaging `00186be` and the deploy record land on `origin/main` with this commit.
-- **Milestone Phase:** MVP complete (`2026-12-24`, V1+V2 sign-off); iOS dogfood-and-fix (V5) effectively complete; 2026-12-27 audit hardening batch **complete** (all six items merged, gated).
+## Release & production
 
-## Active / Open Verification & Dogfood Items
-- [x] **V1** — Desktop sync against prod (`2026-12-23` sign-off; see `docs/history/IRL_TESTS.md`).
-- [x] **V2** — Mobile Login Flow v2 (`2026-12-24` sign-off, `88ff6ea`..`d1dd158`).
-- [x] **V5 (media, albums, tap, SEARCH/PROPFIND parity)** — Photos albums (`503e0a3`..`adee3a5`, `e3c65ec`, `4c43e67`, `f7a1e69`), video/DNG previews & `nc-token` (`8a84f7c`, `7828921`, `5c1eecb`), canonical `<oc:id>` (`c813dac`), and album-member PROPFIND + SEARCH `oc:id` parity (`16bd25c`) deployed in `0.1.0-23` (`169348f`). In-album photo tap resolved by clearing stale client cache (`2026-12-27`); stray `albums/Doggies/` 404 closed benign as a delete-time race (`310e1d2`, `docs/reference/CLIENT_REFERENCE.md` §9).
-- [ ] **V5 (remaining):** On-device confirmation that album member removal stays removed (`7cfdc05` basename fix verified in tests, unverified on device; verified at `0ddfa09`).
-- [ ] **V4:** Re-verify desktop-client sync after Caddy + Authelia cutover (currently behind Apache2; `docs/planning/FEATURE_TRIAGE.md` V4).
+- **Production (cloud1.lan): 0.1.0-25** — deployed 2026-12-27; service
+  active; wire-verified on the box: `status.php` 200; PROPFIND 207 with
+  38/38 canonical `oc:id`; PUT/GET/DELETE round-trip (quota path);
+  chunked upload MKCOL→PUT→staging PROPFIND→assembly MOVE 201 +
+  `OC-FileID`→GET byte-match; `/logout` POST-only (GET 405); login
+  lockout after 20 failed attempts (15 min).
+- Desktop client (mirall 35.0.7daily) syncing against 0.1.0-25; iOS client
+  compatibility preserved (WebDAV + Photos/albums + OCS v2).
+- Batch 1 shipped as 0.1.0-24; batch 2 is the audit-backlog follow-through.
 
-## Backlog Pointers (authoritative details live in `docs/planning/`)
-- **Hardening Batch 1 (`docs/history/plans/HARDENING-2026-12-27-PLAN.md`, archived):** **complete, shipped in `0.1.0-24`.** P-1 DAV-auth TTL cache (`9e0b056`), P-7 256 KiB `ReaderStream` (`8b3a6c4`), C-4 atomic reserve-then-settle quota with abort rollback (`6378426`), P-3/C-2 index-driven PROPFIND listings (`1330b58`), C-1 async request-path IO (`0a5f80a`, `b0c36af`, `df81260`), S-1/C-9 escaped `LIKE` wildcards (`0911f8b`); merged to main at `344cd81`, gate 186/186.
-- **2026-12-27 Five-Dimension Audit (`docs/planning/AUDIT-2026-12-27-FOLLOWUPS.md`):** complete (`6f11bf4`, `161fb95`, `c95793d`). Six ranked items now done via the hardening batch; remaining: O-1/P-14 re-index batching, O-2 `xml_escape`, readability highs (N1–N5 / `etag_list_matches` unification / stale docs), low-severity batch.
-- **Core Parity & Protocol Hardening (`docs/planning/FEATURE_TRIAGE.md`):** M1–M11, D1–D3, D5–D8, D11, D15, D18, D24–D31 done; low-impact protocol items (D4, D9, D10, D12 partial, D13, D14) and optional features (D16, D17, D19, D20 partial, D21–D23) open.
-- **Deferred Perf / Plugins:** Tier 3–4 items in `docs/planning/OPTIMIZATION_CANDIDATES.md`; plugin/CalDAV/CardDAV/editing roadmap in `docs/planning/PLUGIN_ARCHITECTURE.md` (unimplemented, `388b3e1`).
+## Hardening batch 2 (2026-12-27) — DONE
+
+- Plan + per-item tracker: `history/planning/HARDENING-2026-12-27-BATCH2-PLAN.md`
+  (all rows DONE with hashes). Gate at merge: **207 workspace tests / 0
+  failed**, clippy 0 warnings, fmt clean.
+- dav-core queue (15 items, `19f55f8..53163bf`, merged `0e9526b`): re-index
+  batching + single stat + C-3 (`19f55f8`), O-2 single-pass `xml_escape`
+  (`3a5d45f`), chunked quota bypass closed (`3614ee7`), N2 ServeMode
+  (`aeb4a31`), N3 DavTarget/`dispatch_dav` (`8244e8f`), S-2/C-6 mtime 400 +
+  `unsigned_abs` (`a608770`), C-7 `Depth: infinity` bounded 64 (`448493d`),
+  S-3 saturating pagination (`73ed101`), C-10 first-wins + warn (`4893c2c`),
+  P-8 index-served ETag (`71bbb16`), O-6 trashbin cap + `X-OC-Total-Files`
+  (`2716b5c`), symlink seen-set (`7534af5`), O-3 index drops (migration
+  0009, `944415a`), P-10 SEARCH expression index (migration 0010,
+  `6d39844`), photos comment (`6bd48d4`), docs (`53163bf`).
+- web-api queue (14 commits, `d996ca8..f3e266f`, merged `f6ad3ef`): N1
+  StagingOutcome (`d996ca8`), N4 token dedupe (`4ee5ea7`),
+  etag_list_matches (`fe5cc61`), S-4 escaping (`9151ae1`), O-8 conditional
+  OCS ETag (`4b09ba8`), O-5 index-resolved shares (`85a68c9`, `4f1d1af`),
+  P-12 flight cap (`4729c9c`), P-13 source cap (`cf754ef`), P-11 body cap +
+  413 (`325658a`), CSRF POST-only logout (`ecc1593`), login rate limiting
+  (`8c12a03`), share-unlock cookie hash (`de92143`), N5 parser cursors
+  (`f3e266f`).
+- Docs slice (`0b97a4c`): API_SPEC Photos/albums rewrite + C-8 `nc-token`
+  note; CLIENT_REFERENCE §10.1; MEDIA_CRATE §3 five→seven items;
+  OPTIMIZATION_CANDIDATES §8 N1–N5 handoff; FOLLOWUPS items 3/8/9/10 closed.
+- The 2026-12-27 audit backlog is delivered except O-7 (parked; deferral
+  recorded in `planning/OPTIMIZATION_CANDIDATES.md`).
+
+## Security / client posture
+
+- Auth: reverse-proxy headers (browser/admin UI); Nextcloud Login Flow v2
+  app passwords (Argon2id) for sync clients; `POST /login` throttled 20/5
+  min per (client IP, username), 15-min lockout.
+- Public-share unlock cookies carry the stored hash, never the password.
+- iOS client: canonical `<oc:id>` on every DAV identity surface; DB-backed
+  Photos/albums (migration 0008); `nc-token` direct URLs require the file
+  to be indexed (C-8, documented in API_SPEC + CLIENT_REFERENCE §10.1).
+
+## Backlog (after batch 2)
+
+- FEATURE_TRIAGE: D10, D12-remainder, D13, D14, D16 versioning, D17 file
+  drop, D19, D20 feed, D21, D22, D23.
+- SECURITY_TRIAGE remainder.
+- Dogfood: V4 desktop re-sync, album member-removal on-device confirmation.
+
+## Conventions (carry forward)
+
+- Gate: `cargo test --workspace` (plain `cargo test` skips `jcloud-media`),
+  `cargo clippy --workspace --all-targets` 0 warnings, `cargo fmt --check`.
+- New `migrations/*.sql` needs `touch src/lib.rs` for `sqlx::migrate!`.
+- Commit messages with embedded quotes: `git commit -F <file>`; never
+  `git add -A`.
+- Docs: reference docs carry `Last verified:`; finished plans move to
+  `history/plans/`; history is append-only.

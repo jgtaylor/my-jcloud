@@ -279,7 +279,7 @@ Neither agent: pushes, deploys, touches production (`cloud1.lan`), runs
 | login rate limiting | B | DONE | 8c12a03 |
 | share-unlock cookie | B | DONE | de92143 |
 | N5 jcloud-media cursors | B | DONE | f3e266f |
-| docs slice (C-8, API_SPEC, OPTIMIZATION_CANDIDATES) | B | pending | |
+| docs slice (C-8, API_SPEC, OPTIMIZATION_CANDIDATES) | B | DONE | 0b97a4c |
 | merge + full gate | parent | DONE | f6ad3ef (207/0, clippy 0, fmt clean) |
 | docs pass + archive | parent | pending | |
 | 0.1.0-25 package + deploy + wire-verify + push | parent | pending | |
