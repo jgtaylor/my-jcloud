@@ -854,6 +854,71 @@ async fn x_oc_mtime_out_of_range_rejected() {
     server._handle.abort();
 }
 
+/// S-3: the paginate arithmetic must saturate — an `X-NC-Paginate-Count`
+/// at i64::MAX used to overflow `count + 1` and panic the handler instead
+/// of answering 207 with the full result set.
+#[actix_web::test]
+async fn report_search_paginate_count_saturates() {
+    let data_dir = temp_data_dir("s3-paginate");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let (username, password, _) = seed_user(&server, "s3pag").await;
+    let auth = basic(&username, &password);
+    let auth_slice: [(String, String); 1] = [(auth.0.clone(), auth.1.clone())];
+
+    for name in ["alpha.txt", "beta.txt"] {
+        let (status, _) = http(
+            server.addr,
+            "PUT",
+            &format!("/remote.php/dav/files/s3pag/{name}"),
+            &auth_slice,
+            b"x",
+        )
+        .await;
+        assert_eq!(status, 201, "PUT {name}, got {status}");
+    }
+
+    let body = br#"<?xml version="1.0" encoding="utf-8" ?>
+<oc:searchrequest xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns">
+  <oc:search>
+    <d:where>
+      <d:like>
+        <d:prop><d:displayname/></d:prop>
+        <d:literal>%txt%</d:literal>
+      </d:like>
+    </d:where>
+  </oc:search>
+</oc:searchrequest>"#
+        .to_vec();
+    let (status, resp_headers, resp) = http_with_headers(
+        server.addr,
+        "REPORT",
+        "/remote.php/dav/files/s3pag",
+        &[
+            (auth.0.as_str(), auth.1.as_str()),
+            ("X-NC-Paginate", "true"),
+            ("X-NC-Paginate-Count", "9223372036854775807"),
+        ],
+        &body,
+    )
+    .await;
+    assert_eq!(
+        status, 207,
+        "i64::MAX paginate count -> 207, got {status} ({resp_headers})"
+    );
+    let xml = String::from_utf8_lossy(&resp);
+    assert!(
+        xml.contains("alpha.txt") && xml.contains("beta.txt"),
+        "both hits: {xml}"
+    );
+    // The page covers every row, so no next-page token may be emitted.
+    assert!(
+        !resp_headers.contains("X-NC-Paginate-Token"),
+        "no pagination token when the page is complete: {resp_headers}"
+    );
+
+    server._handle.abort();
+}
+
 /// C-7: `Depth: infinity` used to walk exactly one level, so nested
 /// children never appeared in the response. It must now return the full
 /// nested subtree (bounded at PROPFIND_INFINITY_MAX_DEPTH levels).

@@ -494,7 +494,10 @@ pub(crate) async fn handle(
                 // token protocol is unchanged for clients that use it.
                 let (limit, offset) = if paginate && paginate_count > 0 {
                     let count = paginate_count.max(parsed.limit.unwrap_or(paginate_count));
-                    (count + 1, paginate_offset)
+                    // Saturating: an X-NC-Paginate-Count at (or near)
+                    // i64::MAX would otherwise overflow `count + 1` and
+                    // panic the handler (S-3).
+                    (count.saturating_add(1), paginate_offset)
                 } else {
                     (
                         parsed.limit.unwrap_or(DEFAULT_LIMIT),
@@ -571,7 +574,7 @@ pub(crate) async fn handle(
             hits.truncate(count as usize);
             let (_, x) = render_multistatus(&user.username, &hits, &live_photos, instance_id);
             xml = x;
-            let next_offset = paginate_offset + count;
+            let next_offset = paginate_offset.saturating_add(count);
             builder.insert_header(("X-NC-Paginate", "true"));
             builder.insert_header(("X-NC-Paginate-Token", next_offset.to_string()));
         }
