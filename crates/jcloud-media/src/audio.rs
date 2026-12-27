@@ -161,32 +161,32 @@ pub(crate) fn flac_picture(data: &[u8]) -> Option<(String, Vec<u8>)> {
         if btype == 6 && len > 8 {
             // PICTURE: type u32, mime len u32 + mime, desc len u32 + desc,
             // width/height/depth 3×u32, data len u32 + data.
-            let mut p = 4; // picture type
-            if p + 4 > len {
+            let mut offset = 4; // picture type
+            if offset + 4 > len {
                 break;
             }
-            let mime_len = be_u32(payload, p) as usize;
-            p += 4;
-            if p + mime_len + 4 > len {
+            let mime_len = be_u32(payload, offset) as usize;
+            offset += 4;
+            if offset + mime_len + 4 > len {
                 break;
             }
-            let mime = String::from_utf8_lossy(&payload[p..p + mime_len]).to_string();
-            p += mime_len;
-            let desc_len = be_u32(payload, p) as usize;
-            p += 4 + desc_len + 12; // width/height/depth
-            if p + 4 > len {
+            let mime = String::from_utf8_lossy(&payload[offset..offset + mime_len]).to_string();
+            offset += mime_len;
+            let desc_len = be_u32(payload, offset) as usize;
+            offset += 4 + desc_len + 12; // width/height/depth
+            if offset + 4 > len {
                 break;
             }
-            let img_len = be_u32(payload, p) as usize;
-            p += 4;
-            if img_len > 0 && p + img_len <= len {
+            let img_len = be_u32(payload, offset) as usize;
+            offset += 4;
+            if img_len > 0 && offset + img_len <= len {
                 return Some((
                     if mime.is_empty() {
                         "image/jpeg".into()
                     } else {
                         mime
                     },
-                    payload[p..p + img_len].to_vec(),
+                    payload[offset..offset + img_len].to_vec(),
                 ));
             }
         }
@@ -346,16 +346,16 @@ pub(crate) fn riff_meta(data: &[u8]) -> Vec<MetaEntry> {
             b"LIST" if len >= 4 => {
                 let list_type = &payload[..4];
                 if list_type == b"INFO" || list_type == b"DMOD" {
-                    let mut q = 4;
-                    while q + 8 <= len {
-                        let sub_id = ascii(&payload[q..q + 4]);
-                        let sub_len = le_u32(payload, q + 4) as usize;
-                        q += 8;
-                        if q + sub_len > len {
+                    let mut offset = 4;
+                    while offset + 8 <= len {
+                        let sub_id = ascii(&payload[offset..offset + 4]);
+                        let sub_len = le_u32(payload, offset + 4) as usize;
+                        offset += 8;
+                        if offset + sub_len > len {
                             break;
                         }
-                        let value = ascii(&payload[q..q + sub_len]);
-                        q += sub_len + (sub_len % 2);
+                        let value = ascii(&payload[offset..offset + sub_len]);
+                        offset += sub_len + (sub_len % 2);
                         if let Some((_, label)) =
                             RIFF_INFO_LABELS.iter().find(|(k, _)| *k == sub_id)
                             && !value.is_empty()
