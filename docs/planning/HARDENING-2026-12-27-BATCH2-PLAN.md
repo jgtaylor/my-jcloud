@@ -266,20 +266,20 @@ Neither agent: pushes, deploys, touches production (`cloud1.lan`), runs
 | O-3 redundant indexes | A | DONE | 944415a |
 | P-10 SEARCH sort index | A | DONE | 6d39844 |
 | photos comment handlers.rs:205 | A | DONE | 6bd48d4 |
-| N1 StagingOutcome | B | pending | |
-| N4 random_token dedup | B | pending | |
-| etag_list_matches unify | B | pending | |
-| S-4 OCS escaping | B | pending | |
-| O-8 skip SHA256 | B | pending | |
-| O-5 create_share query | B | pending | |
-| P-12 THUMB_FLIGHTS bound | B | pending | |
-| P-13 bounded thumb reads | B | pending | |
-| P-11 max body size | B | pending | |
-| CSRF logout | B | pending | |
-| login rate limiting | B | pending | |
-| share-unlock cookie | B | pending | |
-| N5 jcloud-media cursors | B | pending | |
+| N1 StagingOutcome | B | DONE | d996ca8 |
+| N4 random_token dedup | B | DONE | 4ee5ea7 |
+| etag_list_matches unify | B | DONE | fe5cc61 |
+| S-4 OCS escaping | B | DONE | 9151ae1 |
+| O-8 skip SHA256 | B | DONE | 4b09ba8 |
+| O-5 create_share query | B | DONE | 85a68c9 + 4f1d1af |
+| P-12 THUMB_FLIGHTS bound | B | DONE | 4729c9c |
+| P-13 bounded thumb reads | B | DONE | cf754ef |
+| P-11 max body size | B | DONE | 325658a |
+| CSRF logout | B | DONE | ecc1593 |
+| login rate limiting | B | DONE | 8c12a03 |
+| share-unlock cookie | B | DONE | de92143 |
+| N5 jcloud-media cursors | B | DONE | f3e266f |
 | docs slice (C-8, API_SPEC, OPTIMIZATION_CANDIDATES) | B | pending | |
-| merge + full gate | parent | pending | |
+| merge + full gate | parent | DONE | f6ad3ef (207/0, clippy 0, fmt clean) |
 | docs pass + archive | parent | pending | |
 | 0.1.0-25 package + deploy + wire-verify + push | parent | pending | |

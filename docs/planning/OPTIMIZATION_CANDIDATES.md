@@ -203,3 +203,35 @@ are documented, so the lint is a regression gate, not a backlog.
 - [x] **LDP3 (P1)** — `# Errors` sections on the 7 documented `Result`-returning `pub` fns; then consider `#![warn(missing_docs)]` once LDP1/LDP2 land (review M1: zero of 69 documented items use any `# Errors`/`# Panics`/`# Examples` section). Fixed `68c84dd` — each `# Errors` lists the `AppError` variants the function can return and when; no `# Panics` added (none of the seven has a panic path, per the review's proposed fix). `#![warn(missing_docs)]` enabled and all 56 remaining items documented (AppError variants with HTTP codes, config/row/context struct fields, `ocs capabilities` + `files rename` fns).
 - [x] **LDP4 (P1)** — One-line `///` for the 43 undocumented `pub(crate)`/`pub(super)` items in `jcloud-media` — 21 functions incl. every format entry point, 22 element-ID consts (review M2). Fixed `4b70e91` — each entry point names the formats it parses and the best-effort contract; each const names the Matroska element and its semantics.
 - [x] **LDP5 (P2)** — Convert the 5 trailing `//` comments on `ebml.rs` consts to `///` (L1); comment above `compose()` in `deploy/dev/pod.sh` (L2); fold the `admin.rs:528` banner into a struct doc when LDP2 lands (L3). Fixed `4b70e91` — L1 done as part of LDP4 (the consts' trailing comments became their `///` docs); L2 comment block added above `compose()`; L3 banner folded into the `ShareActionForm` struct doc.
+
+## 8. Naming-audit handoff (N1–N5, 2026-12-23)
+
+Source: `docs/reviews/AUDIT-2026-12-27-readability.md` §1.1 (frozen),
+hand-off N1–N5 — the readability audit's naming items, delivered through
+the hardening batch-2 queues (dav-core + web-api worktrees).
+
+- [x] **N1 (P0)** — Extract the `upload` staging/quota loop into a named
+  outcome type (`StagingOutcome`); the loop body becomes a match
+  (readability §1.1). Fixed `d996ca8` — `src/web/files/upload.rs` returns
+  `StagingOutcome::Committed`/`RolledBack`; the quota loop reads as a match.
+- [x] **N2 (P1)** — Replace `serve`'s `head_only: bool` with a named mode
+  (`ServeMode`); the bool parameter invited call-site confusion
+  (readability §1.1). Fixed `aeb4a31` (work/dav-core) — DAV handlers take
+  `ServeMode::Full | Head`.
+- [x] **N3 (P1)** — Group the DAV handler path arguments into a `DavTarget`
+  struct; rename `run` to `dispatch_dav` (readability §1.1). Fixed
+  `8244e8f` (work/dav-core) — `dispatch_dav(target: &DavTarget)` in
+  `src/webdav/handlers.rs`.
+- [x] **N4 (P1)** — Deduplicate `random_token` into one `pub(crate)`
+  definition (readability §1.1). Fixed `4ee5ea7` — single definition in
+  `src/auth/app_passwords.rs`; remaining call sites import it.
+- [x] **N5 (P2)** — Rename the single-letter parser cursors in
+  `jcloud-media` (readability §1.6). Fixed `f3e266f` — the §1.6-named
+  cursors plus the remaining single-letter cursors in exif/id3/audio are
+  descriptive names; the crate's 39 unit tests pass unmodified.
+
+Related batch-2 readability items (tracker rows in
+`docs/planning/HARDENING-2026-12-27-BATCH2-PLAN.md`): `etag_list_matches`
+unified (`fe5cc61`); the stale Photos DAV doc line rewritten and the
+`nc-token` indexed-file requirement documented (C-8) in the batch-2 docs
+slice.

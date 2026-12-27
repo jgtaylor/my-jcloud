@@ -1,8 +1,10 @@
 # CLIENT_REFERENCE — Nextcloud client dogfood (iOS Photos/Media focus)
 
-**Last verified:** 2026-12-27 @ `00186be` (0.1.0-24 deployed + wire-verified:
+**Last verified:** 2026-12-27 @ `f6ad3ef` (batch-2 docs slice: C-8
+`nc-token` indexed-file note in §10.1; batch-2 completion record).
+Earlier: 2026-12-27 @ `00186be` (0.1.0-24 deployed + wire-verified:
 status.php, PROPFIND 207×44 canonical `oc:id`, PUT/GET/DELETE round-trip;
-plan pointers re-pointed to `history/plans/`. Earlier: 2026-12-27 @ `d4de5b0`
+plan pointers re-pointed to `history/plans/`). Earlier: 2026-12-27 @ `d4de5b0`
 0.1.0-23; 2026-12-26 @ `a4db4ae` Round 5.)
 **Status:** living investigation log + memory for client-compat work. This doc
 is the working record of the 2026-12-26 dogfood session: what the clients did,
@@ -599,7 +601,10 @@ all RED-tested then fixed:
    stateless HMAC-SHA256 `nc-token` bound to one (user, file), 2 h TTL,
    keyed on `auth.session_secret` (`src/auth/direct_token.rs`); the DAV
    files-tree handler accepts it when no header auth is present and
-   403s a token replayed on a different path.
+   403s a token replayed on a different path. The token verifies against
+   the `files_metadata` index, so a tokenized direct URL requires the
+   file to be indexed — an existing-but-unindexed file answers 403
+   (C-8; normal flows always index before issuing a token).
 2. **DNG previews 404 (5f3a383 + 5c1eecb).** The album's two
    `IMG_568x.DNG` members answered `core/preview … mode=cover` 404
    ~20× each — `decode_image()` had no RAW path, which blanked both

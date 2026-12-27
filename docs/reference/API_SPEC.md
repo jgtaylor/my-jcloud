@@ -2,7 +2,9 @@
 
 > **Status:** REFERENCE · edit in place, keep in sync with code.
 > **Authoritative for:** every HTTP endpoint and its JSON/XML contract.
-> **Last verified:** 2026-12-26 · commit `f03b76e` (main; per-user
+> **Last verified:** 2026-12-27 · commit `f6ad3ef` (main; batch-2 docs
+> slice — Photos/albums line rewritten, C-8 `nc-token` indexed-file
+> requirement documented). Earlier: 2026-12-26 · `f03b76e` (per-user
 > thumbnail cache locations in §2.14/§2.16).
 
 This document is the authoritative inventory of every HTTP surface `my-jcloud`
@@ -307,7 +309,12 @@ A download (root file, child file, or folder zip) increments the share's
 - `GET /status.php` — installation status (`installed=true`).
 - `/remote.php/dav/files/{username}/**` — files tree (PROPFIND/GET/PUT/HEAD/
   DELETE/MKCOL/MOVE/COPY/POST file-moves, ranges, `If`/`If-Match`/
-  `If-None-Match`, ETag + `oc:fileid` properties).
+  `If-None-Match`, ETag + `oc:fileid` properties). GET additionally accepts
+  a stateless `nc-token` query token for headerless players (see
+  `docs/reference/CLIENT_REFERENCE.md` §10.1): the token is verified
+  against the `files_metadata` index, so a tokenized direct URL requires
+  the file to be indexed — an existing-but-unindexed file answers 403
+  (C-8; normal flows always index before issuing a token).
 - `/` and `/remote.php/dav[/files[/]]` — DAV-root discovery anchors: DAV
   methods answer as the authenticated user's files root (anonymous → 401 +
   Basic challenge, so clients prompt); `GET /` keeps 307-redirecting to
@@ -357,8 +364,16 @@ A download (root file, child file, or folder zip) increments the share's
   protocol (OCA `X-OC-File-Id`, `OC-Total-Length` quota pre-check).
 - `/remote.php/dav/trashbin/{username}/**` — trashbin listing/restore/delete,
   including the `trash/` collection and `trash/<id>` entry forms.
-- `/remote.php/dav/photos/{username}[/albums|sharedalbums|places]` — Photos
-  DAV collections answer an empty 207 (no album storage yet).
+- `/remote.php/dav/photos/{username}[/sharedalbums|places]` — Photos DAV
+  collections answer an empty 207 multistatus (the iOS app degrades
+  gracefully instead of a 404).
+- `/remote.php/dav/photos/{username}/albums/**` — DB-backed albums
+  (migration 0008; albums are views — the bytes stay in the files tree):
+  PROPFIND lists the albums collection and each album's members;
+  MKCOL/MOVE/DELETE create, rename/merge, and delete albums; COPY into
+  an album adds a member (201 new, 204 already a member); DELETE on a
+  member URL removes the membership (204; the member resolves by exact
+  rel_path or basename, so the client's flat album view works).
 - `/ocs/v1.php|v2.php/cloud/capabilities` — OCS envelope, `OCS-APIRequest`
   enforcement (412), capabilities ETag/304. `data` carries a `version`
   object (`string`/`major`/`minor`/`micro`) alongside `capabilities` —
