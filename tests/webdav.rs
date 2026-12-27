@@ -7178,3 +7178,53 @@ async fn symlink_cycle_reindex_terminates() {
 
     server._handle.abort();
 }
+
+/// P-10: the SEARCH ORDER BY (`mtime-epoch DESC, file_id DESC`) must be
+/// index-backed by `idx_files_search_sort` (migration 0010) so timeline
+/// queries read rows in order via an index scan instead of filesorting
+/// the whole subtree with a TEMP B-TREE.
+#[actix_web::test]
+async fn search_sort_plan_is_index_backed() {
+    let data_dir = temp_data_dir("search-sort");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let (_username, _password, user_id) = seed_user(&server, "searchsort").await;
+    let pool = db::init_pool(&server.data_dir).await.expect("pool");
+    for i in 0..20 {
+        sqlx::query(
+            "INSERT INTO files_metadata (user_id, rel_path, parent_path, etag, mime_type, size_bytes, is_dir, updated_at, mtime)
+             VALUES (?, 'sortprobe' || ? || '.txt', '', 'probe-etag', 'application/octet-stream', 1, 0, '2026-01-01T00:00:00Z', ?)",
+        )
+        .bind(&user_id)
+        .bind(i)
+        .bind(1700000000 + i64::from(i))
+        .execute(&pool)
+        .await
+        .expect("seed row");
+    }
+    // The exact sort shape `reports::query_files` emits.
+    let plan: Vec<(i64, i64, i64, String)> = sqlx::query_as(
+        "EXPLAIN QUERY PLAN SELECT file_id, rel_path FROM files_metadata \
+         WHERE user_id = ? \
+         ORDER BY COALESCE(NULLIF(mtime, 0), CAST(strftime('%s', updated_at) AS INTEGER)) DESC, file_id DESC \
+         LIMIT 10",
+    )
+    .bind(&user_id)
+    .fetch_all(&pool)
+    .await
+    .expect("explain");
+    let detail = plan
+        .iter()
+        .map(|(_, _, _, d)| d.as_str())
+        .collect::<Vec<_>>()
+        .join(" | ");
+    assert!(
+        detail.contains("idx_files_search_sort"),
+        "sort must use the search-sort index: {detail}"
+    );
+    assert!(
+        !detail.contains("TEMP B-TREE"),
+        "sort must not filesort: {detail}"
+    );
+
+    server._handle.abort();
+}
