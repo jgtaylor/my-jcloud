@@ -713,14 +713,32 @@ pub async fn member_entry(
         let album = find_album(pool.get_ref(), &user.id, &album_name)
             .await?
             .ok_or_else(|| AppError::NotFound(format!("no such album '{album_name}'")))?;
-        let row: Option<(i64,)> =
-            sqlx::query_as("SELECT file_id FROM files_metadata WHERE user_id = ? AND rel_path = ?")
-                .bind(&user.id)
-                .bind(&member_rel)
-                .fetch_optional(pool.get_ref())
-                .await?;
-        let (file_id,) = row
-            .ok_or_else(|| AppError::NotFound(format!("'{member_rel}' is not an indexed file")))?;
+        // The client removes members through the flat album view, so it
+        // DELETEs the member's FILE NAME while the indexed rel_path
+        // carries directories (V5 on-device, 2026-12-27: `IMG_5686.DNG`
+        // for `Photos/2026-12/IMG_5686.DNG` 404'd and the membership
+        // survived — the photo reappeared on the next album sync).
+        // Resolve through the album's own membership set: an exact
+        // rel_path match wins, otherwise the basename match.
+        let members: Vec<(i64, String)> = sqlx::query_as(
+            "SELECT m.file_id, f.rel_path FROM photos_album_members m \
+             JOIN files_metadata f ON f.file_id = m.file_id \
+             WHERE m.album_id = ?",
+        )
+        .bind(album.id)
+        .fetch_all(pool.get_ref())
+        .await?;
+        let (file_id, _) = members
+            .iter()
+            .find(|(_, rel)| rel == &member_rel)
+            .or_else(|| {
+                members
+                    .iter()
+                    .find(|(_, rel)| rel.rsplit('/').next() == Some(member_rel.as_str()))
+            })
+            .ok_or_else(|| {
+                AppError::NotFound(format!("'{member_rel}' is not a member of this album"))
+            })?;
         match req.method().as_str() {
             "DELETE" => {
                 let res = sqlx::query(
