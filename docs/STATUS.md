@@ -2,12 +2,12 @@
 
 > **Status:** current snapshot only (rewrite wholesale, keep ≤ 100 lines).
 > **Authoritative for:** current repo state and active blockers. Full log: `docs/history/PROJECT_STATUS.md`.
-> **Last verified:** 2026-12-27 · commit `344cd81` (main)
+> **Last verified:** 2026-12-27 · commit `00186be` (main; 0.1.0-24 deployed + wire-verified)
 
 ## Current State
-- **Release / Prod:** `0.1.0-23` deployed on `cloud1.lan` behind Apache2 (`instance_id = oc7dg27jdg5s`, service active, journal clean).
+- **Release / Prod:** `0.1.0-24` deployed on `cloud1.lan` behind Apache2 (`instance_id = oc7dg27jdg5s`, service active, journal clean). Packaged `00186be`, deployed 2026-12-27 14:19 CET, wire-verified (`/status.php`, PROPFIND 207 with 44 entries + canonical `oc:id`, PUT 201/GET 200/DELETE 204 round-trip through the new C-4 quota path).
 - **Test Gate:** `cargo test --workspace` **186 passed / 0 failed / 1 ignored** at `344cd81` (main, post hardening-batch merge); `cargo clippy --workspace --all-targets` 0 warnings; `cargo fmt --check` clean.
-- **Git:** tree clean at `344cd81`; **10 commits ahead of `origin/main` (`b9c956e`)** — push pending user decision.
+- **Git:** tree clean; **pushed in this pass** — the hardening batch, packaging `00186be` and the deploy record land on `origin/main` with this commit.
 - **Milestone Phase:** MVP complete (`2026-12-24`, V1+V2 sign-off); iOS dogfood-and-fix (V5) effectively complete; 2026-12-27 audit hardening batch **complete** (all six items merged, gated).
 
 ## Active / Open Verification & Dogfood Items

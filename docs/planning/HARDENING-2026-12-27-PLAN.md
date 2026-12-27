@@ -150,4 +150,4 @@ modules use) and apply `ESCAPE '\'` in the three clauses.
 - [x] C-1 (B) — `0a5f80a` (handlers.rs) + `b0c36af` (trashbin.rs) + `df81260` (storage.rs + web/files/*); request-path IO async, clippy clean
 - [x] S-1/C-9 (B) — `0911f8b`, gate 183/183; escape_like + `ESCAPE '\'` in the three subtree clauses; sibling regression test
 - [x] Merge + gate on main — A merged ff at `6378426`; B merged `344cd81` (3 conflicts resolved: PUT quota path keeps the C-4 atomic reserve; tests keep both suites); main gate **186 passed / 0 failed / 1 ignored**, clippy 0, fmt clean
-- [ ] 0.1.0-24 proposal
+- [x] 0.1.0-24 proposal — `00186be` packaged; deployed to cloud1 2026-12-27 14:19 CET; wire-verified (status.php, PROPFIND 207×44, PUT/GET/DELETE round-trip)
