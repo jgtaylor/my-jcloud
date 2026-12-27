@@ -9,6 +9,8 @@ use figment::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::error::AppError;
+
 /// Top-level application configuration.
 ///
 /// Loaded in precedence order (later overrides earlier):
@@ -51,6 +53,15 @@ pub struct ServerConfig {
     /// desktop client compares it against its minimum-supported version),
     /// so it is configurable rather than hardcoded.
     pub version: String,
+    /// Instance identifier appended to every WebDAV `<oc:id>` and
+    /// `OC-FileID` value (`00000007oc9l3j5ur4db`). Nextcloud namespaces
+    /// file ids with the instance id so ids stay globally unique across
+    /// servers; the iOS client's `NCUtility.splitOcId` splits a stored
+    /// `<oc:id>` on `"oc"` and requires exactly two parts, so a value
+    /// without the suffix silently breaks the album photo tap. When empty,
+    /// an id is generated on first startup and persisted to
+    /// `<data_dir>/db/instance_id` (see `ensure_instance_id`).
+    pub instance_id: String,
 }
 
 impl Default for ServerConfig {
@@ -61,6 +72,7 @@ impl Default for ServerConfig {
             external_url: "http://localhost:8080".to_string(),
             data_dir: PathBuf::from("/data"),
             version: "30.0.0.1".to_string(),
+            instance_id: String::new(),
         }
     }
 }
@@ -261,6 +273,77 @@ impl AppConfig {
     }
 }
 
+/// Ensure the server has an instance id for `<oc:id>` namespacing,
+/// generating and persisting one when it is not configured.
+///
+/// Mirrors `auth::sessions::ensure_secret`: a configured
+/// `[server] instance_id` wins; otherwise the value is loaded from
+/// `<data_dir>/db/instance_id` (mode 0600), or generated as
+/// `oc` + 10 lowercase alphanumerics on first startup.
+///
+/// The random tail must not itself contain `oc`: the iOS client's
+/// `splitOcId` splits a stored `<oc:id>` on every `oc` and requires
+/// exactly two parts — a second `oc` inside the tail would silently
+/// break the album photo tap (`PhotosGridView`'s instanceId guard).
+///
+/// # Errors
+///
+/// `AppError::Io` when the id file's parent directory cannot be created
+/// or the id file cannot be written. Reading an existing id file is
+/// best-effort and never fails the call.
+pub fn ensure_instance_id(config: &mut AppConfig) -> Result<(), AppError> {
+    if !config.server.instance_id.trim().is_empty() {
+        return Ok(());
+    }
+
+    let path = config.server.data_dir.join("db").join("instance_id");
+    if let Ok(existing) = std::fs::read_to_string(&path) {
+        let trimmed = existing.trim().to_string();
+        if !trimmed.is_empty() {
+            config.server.instance_id = trimmed;
+            return Ok(());
+        }
+    }
+
+    let instance_id = loop {
+        use rand::distr::{Alphanumeric, SampleString};
+        let tail = Alphanumeric
+            .sample_string(&mut rand::rng(), 10)
+            .to_ascii_lowercase();
+        if !tail.contains("oc") {
+            break format!("oc{tail}");
+        }
+    };
+
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    write_instance_id_file(&path, &instance_id)?;
+    tracing::info!("generated instance id {instance_id} at {}", path.display());
+    config.server.instance_id = instance_id;
+    Ok(())
+}
+
+#[cfg(unix)]
+/// Write the instance id to `path` with mode 0600, matching the session
+/// secret: the id identifies this server's file-id namespace and should
+/// not be world-readable on multi-user hosts.
+fn write_instance_id_file(path: &std::path::Path, value: &str) -> Result<(), AppError> {
+    use std::{io::Write, os::unix::fs::PermissionsExt};
+    let mut file = std::fs::File::create(path)?;
+    file.write_all(value.as_bytes())?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    Ok(())
+}
+
+#[cfg(not(unix))]
+/// Write the instance id to `path`; Windows has no per-file permission
+/// model here, so the value is written with default permissions.
+fn write_instance_id_file(path: &std::path::Path, value: &str) -> Result<(), AppError> {
+    std::fs::write(path, value)?;
+    Ok(())
+}
+
 /// Extract an optional `--config <path>` argument from the process arguments.
 ///
 /// Unknown arguments are ignored; the first `--config` (or `--config=<path>`)
@@ -307,5 +390,56 @@ mod tests {
         let cfg = AppConfig::load(Some(&path)).expect("config loads");
 
         assert_eq!(cfg.server.external_url, "https://cloud.example.com");
+    }
+
+    /// `ensure_instance_id` generates a Nextcloud-shaped id (`oc` + 10
+    /// lowercase alphanumerics), persists it to `<data_dir>/db/instance_id`
+    /// (0600) and is idempotent across restarts. The tail must not contain
+    /// `oc`: the iOS client's `splitOcId` requires a stored `<oc:id>` to
+    /// split on `"oc"` into exactly two parts.
+    #[test]
+    fn ensure_instance_id_generates_persists_and_is_idempotent() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let mut cfg = AppConfig::default();
+        cfg.server.data_dir = dir.path().to_path_buf();
+
+        ensure_instance_id(&mut cfg).expect("ensure generates");
+        let id = cfg.server.instance_id.clone();
+        assert!(id.starts_with("oc"), "oc prefix: {id}");
+        assert_eq!(id.len(), 12, "oc + 10 chars: {id}");
+        assert_eq!(id.matches("oc").count(), 1, "single oc in id: {id}");
+        assert!(
+            id[2..]
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()),
+            "lowercase alnum tail: {id}"
+        );
+
+        // Persisted 0600 next to the session secret.
+        let path = dir.path().join("db").join("instance_id");
+        assert_eq!(std::fs::read_to_string(&path).expect("id file").trim(), id);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path)
+                .expect("id stat")
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600, "mode 0600: {mode:o}");
+        }
+
+        // Idempotent: a fresh config over the same data_dir reads the same
+        // id back instead of generating another one.
+        let mut cfg2 = AppConfig::default();
+        cfg2.server.data_dir = dir.path().to_path_buf();
+        ensure_instance_id(&mut cfg2).expect("ensure reloads");
+        assert_eq!(cfg2.server.instance_id, id, "reads the persisted id");
+
+        // A configured id wins and is never overwritten.
+        let mut cfg3 = AppConfig::default();
+        cfg3.server.data_dir = dir.path().to_path_buf();
+        cfg3.server.instance_id = "ocpreset0000".to_string();
+        ensure_instance_id(&mut cfg3).expect("ensure respects config");
+        assert_eq!(cfg3.server.instance_id, "ocpreset0000");
     }
 }

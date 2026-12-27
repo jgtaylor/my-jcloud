@@ -6,3 +6,26 @@ pub mod proppatch;
 pub mod reports;
 pub mod storage;
 pub mod trashbin;
+
+/// Canonical `<oc:id>` / `OC-FileID` value for a `files_metadata` row:
+/// the file id zero-padded to eight digits with the instance id appended
+/// — `00000007oc9l3j5ur4db`.
+///
+/// Every client consumes exactly this shape:
+/// - the desktop client maps `<oc:id>` to `RemoteInfo.fileId`
+///   (`discoveryphase.cpp`) and reads the same value from the `OC-FileID`
+///   response header (`propagateremotemkdir.cpp`);
+/// - the iOS client stores it and recovers the file id with
+///   `NCUtility.splitOcId`, which splits on `"oc"` and requires exactly
+///   two parts — the album photo tap guard (`PhotosGridView.swift`)
+///   fails silently otherwise (the 2026-12-27 "try again later" banner);
+/// - Nextcloud's own wire format (`SyncJournalDb::formatDavFileIdPrefix`,
+///   `minimumDavFileIdWidth = 8`): the padding is a floor — longer ids
+///   pass through whole.
+///
+/// All emitters (tree PROPFIND, SEARCH, album-member PROPFIND, the
+/// assembly `OC-FileID` header) route through this so they cannot drift
+/// apart again. An empty `instance_id` degrades to the bare padded id.
+pub fn dav_oc_id(file_id: i64, instance_id: &str) -> String {
+    format!("{file_id:08}{instance_id}")
+}

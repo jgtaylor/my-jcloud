@@ -39,6 +39,10 @@ async fn run() -> anyhow::Result<()> {
     // value, or generate and persist one under <data_dir>/db/session_secret.
     let mut config = config;
     auth::sessions::ensure_secret(&mut config)?;
+    // Instance id for WebDAV <oc:id> namespacing (the iOS client's
+    // splitOcId contract): use the configured value, or generate and
+    // persist one under <data_dir>/db/instance_id.
+    config::ensure_instance_id(&mut config)?;
 
     // Drop thumbnail cache entries older than 30 days (the cache is otherwise
     // unbounded: every distinct path/mtime/size/width ever requested stays).

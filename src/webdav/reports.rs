@@ -11,7 +11,11 @@ use actix_web::HttpResponse;
 use quick_xml::{events::Event, reader::Reader};
 use serde::Deserialize;
 
-use crate::{auth::users::UserRow, error::AppError, webdav::storage};
+use crate::{
+    auth::users::UserRow,
+    error::AppError,
+    webdav::{dav_oc_id, storage},
+};
 
 /// Default result cap when the request names no `d:limit` / `oc:limit`.
 pub(crate) const DEFAULT_LIMIT: i64 = 500;
@@ -363,6 +367,7 @@ pub(crate) async fn handle(
     username: &str,
     headers: &actix_web::http::header::HeaderMap,
     body: &[u8],
+    instance_id: &str,
 ) -> Result<HttpResponse, AppError> {
     let parsed = parse_request(body)?;
     tracing::debug!(
@@ -526,7 +531,8 @@ pub(crate) async fn handle(
     // Live-photo sidecars (`nc:metadata-files-live-photo`): image hits
     // with a same-stem sibling video (iPhone live photos).
     let live_photos = live_photo_sidecars(pool, &user.id, &hits).await;
-    let (mut builder, mut xml) = render_multistatus(&user.username, &hits, &live_photos);
+    let (mut builder, mut xml) =
+        render_multistatus(&user.username, &hits, &live_photos, instance_id);
     if paginate && paginate_count > 0 {
         // Truncate to the SAME effective page size the query fetched
         // (max of the X-NC-Paginate-Count header and d:nresults) so the
@@ -536,7 +542,7 @@ pub(crate) async fn handle(
         if hits.len() > count as usize {
             // A (count + 1)th row proves another page exists.
             hits.truncate(count as usize);
-            let (_, x) = render_multistatus(&user.username, &hits, &live_photos);
+            let (_, x) = render_multistatus(&user.username, &hits, &live_photos, instance_id);
             xml = x;
             let next_offset = paginate_offset + count;
             builder.insert_header(("X-NC-Paginate", "true"));
@@ -552,6 +558,7 @@ fn render_multistatus(
     username: &str,
     hits: &[SearchHit],
     live_photos: &std::collections::HashMap<i64, String>,
+    instance_id: &str,
 ) -> (actix_web::HttpResponseBuilder, String) {
     let mut xml = String::from(
         "<?xml version=\"1.0\" encoding=\"utf-8\" ?>\n<d:multistatus xmlns:d=\"DAV:\" xmlns:oc=\"http://owncloud.org/ns\" xmlns:nc=\"http://nextcloud.org/ns\">\n",
@@ -618,7 +625,7 @@ fn render_multistatus(
                       <d:getetag>{etag}</d:getetag>
                       <oc:permissions>{perms}</oc:permissions>
                       <oc:size>{size}</oc:size>
-                      <oc:id>files/{owner}/{oc_id}</oc:id>
+                      <oc:id>{oc_id}</oc:id>
                       <oc:fileid>{file_id}</oc:fileid>
                       <oc:favorite>{favorite}</oc:favorite>
                       <oc:owner-id>{owner}</oc:owner-id>
@@ -630,7 +637,7 @@ fn render_multistatus(
             mime = xml_escape(&hit.mime_type),
             etag = xml_escape(&hit.etag),
             file_id = hit.file_id,
-            oc_id = xml_escape(&hit.rel_path),
+            oc_id = dav_oc_id(hit.file_id, instance_id),
             favorite = hit.favorite,
             owner = xml_escape(username),
             media_props = media_props,

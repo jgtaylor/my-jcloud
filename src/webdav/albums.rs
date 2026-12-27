@@ -13,6 +13,7 @@ use crate::{
     config::AppConfig,
     error::AppError,
     webdav::{
+        dav_oc_id,
         handlers::xml_escape,
         reports::http_date_from_epoch,
         storage::{percent_decode, percent_encode_segment},
@@ -596,6 +597,7 @@ pub async fn album_entry(
                              <d:getlastmodified>{mtime}</d:getlastmodified>\
                              <d:getcontentlength>{size}</d:getcontentlength>\
                              <oc:fileid>{file_id}</oc:fileid>\
+                             <oc:id>{oc_id}</oc:id>\
                              <nc:has-preview>{preview}</nc:has-preview>\
                              </d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>\n",
                             href = xml_escape(&href),
@@ -603,6 +605,12 @@ pub async fn album_entry(
                             mtime = http_date_from_epoch(member.mtime),
                             size = member.size_bytes,
                             file_id = member.file_id,
+                            // Canonical `dav_oc_id` shape: the iOS client
+                            // stores this value and recovers the file id
+                            // with `splitOcId` (exactly two parts when
+                            // split on "oc"); without it the album photo
+                            // tap guard fails silently.
+                            oc_id = dav_oc_id(member.file_id, &config.server.instance_id),
                             preview = if has_preview { "1" } else { "0" },
                         ));
                     }

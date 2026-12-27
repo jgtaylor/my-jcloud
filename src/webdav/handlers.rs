@@ -18,7 +18,7 @@ use crate::{
     },
     config::AppConfig,
     error::AppError,
-    webdav::{storage, storage::fs_error},
+    webdav::{dav_oc_id, storage, storage::fs_error},
 };
 
 /// Which user tree a WebDAV path resolves against.
@@ -434,7 +434,17 @@ async fn run(
                 .and_then(|v| v.to_str().ok())
                 .unwrap_or("infinity")
                 .to_string();
-            propfind(pool, &user, username, &root, &abs, &depth, tree).await
+            propfind(
+                pool,
+                &user,
+                username,
+                &root,
+                &abs,
+                &depth,
+                tree,
+                &config.server.instance_id,
+            )
+            .await
         }
         "GET" => serve(&headers, &abs, false).await,
         "HEAD" => serve(&headers, &abs, true).await,
@@ -446,7 +456,15 @@ async fn run(
         "OPTIONS" => Ok(options()),
         "SEARCH" | "REPORT" => {
             let body = read_body(payload).await?;
-            crate::webdav::reports::handle(pool, &user, username, req.headers(), &body).await
+            crate::webdav::reports::handle(
+                pool,
+                &user,
+                username,
+                req.headers(),
+                &body,
+                &config.server.instance_id,
+            )
+            .await
         }
         "PROPPATCH" => {
             let body = read_body(payload).await?;
@@ -719,6 +737,7 @@ async fn propstat(
     abs: &Path,
     row: Option<(i64, String, i64)>,
     skip_index: bool,
+    instance_id: &str,
 ) -> Result<String, AppError> {
     let rel = abs
         .strip_prefix(root)
@@ -775,10 +794,14 @@ async fn propstat(
     };
     // `oc:id` is the property the desktop client maps to RemoteInfo.fileId;
     // every discovered entry must carry a non-empty value or it is flagged
-    // "not accessible on the server". files_metadata.file_id is globally
-    // unique; the files root has no row, so synthesize a stable sentinel.
+    // "not accessible on the server". The canonical shape is
+    // `{file_id:08}{instance_id}` (`dav_oc_id`) — the iOS client's
+    // `splitOcId` splits it on `"oc"` into exactly two parts, and the
+    // album photo tap fails silently otherwise. files_metadata.file_id is
+    // globally unique; the files root has no row, so synthesize a stable
+    // sentinel (never album-listed, so splitOcId never sees it).
     let oc_id = match file_id {
-        Some(id) => format!("<oc:id>{id:08}</oc:id>"),
+        Some(id) => format!("<oc:id>{}</oc:id>", dav_oc_id(id, instance_id)),
         None => format!("<oc:id>root-{}</oc:id>", xml_escape(username)),
     };
     let resourcetype = if is_dir {
@@ -805,6 +828,7 @@ async fn propstat(
     ))
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn propfind(
     pool: &sqlx::SqlitePool,
     user: &UserRow,
@@ -813,6 +837,7 @@ async fn propfind(
     abs: &Path,
     depth: &str,
     tree: DavTree,
+    instance_id: &str,
 ) -> Result<HttpResponse, AppError> {
     let depth_level: u32 = match depth {
         "0" => 0,
@@ -854,6 +879,7 @@ async fn propfind(
             abs,
             target_row,
             tree == DavTree::Staging,
+            instance_id,
         )
         .await?,
     );
@@ -907,6 +933,7 @@ async fn propfind(
                         &child,
                         row,
                         tree == DavTree::Staging,
+                        instance_id,
                     )
                     .await?,
                 );
@@ -1321,7 +1348,10 @@ async fn move_resource(
         let etag = storage::etag_of(&dest_abs).await?;
         let mut response = HttpResponse::Created();
         if let Some(id) = file_id {
-            response.insert_header(("OC-FileID", id.to_string()));
+            // Canonical shape (`dav_oc_id`): same value the desktop client
+            // sees in `<oc:id>`, so journal and server identity cannot
+            // drift apart.
+            response.insert_header(("OC-FileID", dav_oc_id(id, &config.server.instance_id)));
         }
         response.insert_header(("OC-ETag", etag));
         if mtime.is_some() {

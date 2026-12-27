@@ -108,6 +108,9 @@ async fn spawn_server_with(data_dir: PathBuf, version: Option<&str>) -> TestServ
     if let Some(v) = version {
         cfg.server.version = v.to_string();
     }
+    // Pin the instance id so tests can compute canonical <oc:id> values
+    // (`{file_id:08}{instance_id}`) — see `dav_oc_id`.
+    cfg.server.instance_id = "ocb1smt20ext3".to_string();
     let pool = db::init_pool(&data_dir).await.expect("init pool");
 
     let server = HttpServer::new(move || {
@@ -4701,6 +4704,134 @@ async fn svg_and_video_previews() {
         String::from_utf8_lossy(&body)
     );
     assert_eq!(&body[..2], &[0xFF, 0xD8], "JPEG magic");
+
+    server._handle.abort();
+}
+
+/// Every surface that emits `<oc:id>` must emit the canonical
+/// `{file_id:08}{instance_id}` shape — `00234663ocb1smt20ext3`. The iOS
+/// client stores `<oc:id>` and recovers the file id with
+/// `NCUtility.splitOcId` (split on `"oc"`, exactly two parts required);
+/// the album photo tap guard (`PhotosGridView.swift`) fails silently
+/// otherwise — the 2026-12-27 "try again later" banner. The desktop client
+/// maps the same property to `RemoteInfo.fileId` (`discoveryphase.cpp`).
+#[actix_web::test]
+async fn ocid_is_canonical_fileid_plus_instance_id_on_every_surface() {
+    // `spawn_server_with` pins this value on the test config.
+    let instance_id = "ocb1smt20ext3";
+    let data_dir = temp_data_dir("ocid");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let (username, password, user_id) = seed_user(&server, "ocidman").await;
+    let auth = basic(&username, &password);
+    let auth_slice: [(String, String); 1] = [(auth.0.clone(), auth.1.clone())];
+
+    // V5 shape: a photo in a nested year/month directory, copied into an
+    // album — the three ways the client can learn about the same file.
+    let (status, _) = http(
+        server.addr,
+        "PUT",
+        "/remote.php/dav/files/ocidman/Photos/2026/12/IMG_5686.DNG",
+        &auth_slice,
+        b"raw",
+    )
+    .await;
+    assert_eq!(status, 201, "PUT photo");
+    let (status, _) = http(
+        server.addr,
+        "MKCOL",
+        "/remote.php/dav/photos/ocidman/albums/Animals/",
+        &auth_slice,
+        &[],
+    )
+    .await;
+    assert_eq!(status, 201, "MKCOL album");
+    let mut copy_headers: Vec<(String, String)> = vec![(
+        "Destination".to_string(),
+        format!(
+            "http://{}/remote.php/dav/photos/ocidman/albums/Animals/IMG_5686.DNG",
+            server.addr
+        ),
+    )];
+    copy_headers.extend(auth_slice.iter().cloned());
+    let (status, _, body) = http_with_headers(
+        server.addr,
+        "COPY",
+        "/remote.php/dav/files/ocidman/Photos/2026/12/IMG_5686.DNG",
+        &copy_headers,
+        &[],
+    )
+    .await;
+    assert_eq!(
+        status,
+        201,
+        "COPY into album: {}",
+        String::from_utf8_lossy(&body)
+    );
+
+    let pool = db::init_pool(&server.data_dir).await.expect("pool");
+    let file_id: i64 =
+        sqlx::query_scalar("SELECT file_id FROM files_metadata WHERE user_id = ? AND rel_path = ?")
+            .bind(&user_id)
+            .bind("Photos/2026/12/IMG_5686.DNG")
+            .fetch_one(&pool)
+            .await
+            .expect("photo indexed");
+    let canonical = format!("{file_id:08}{instance_id}");
+
+    // 1. Album member PROPFIND — the iOS `fetchAlbumPhotos` path.
+    let (status, xml) = propfind_body(
+        &server,
+        &auth_slice,
+        "/remote.php/dav/photos/ocidman/albums/Animals/",
+    )
+    .await;
+    assert_eq!(status, 207, "album PROPFIND");
+    assert!(
+        xml.contains(&format!("<oc:id>{canonical}</oc:id>")),
+        "album member carries canonical oc:id: {xml}"
+    );
+
+    // 2. Tree PROPFIND — desktop discovery and the iOS library.
+    let (status, xml) = propfind_body(
+        &server,
+        &auth_slice,
+        "/remote.php/dav/files/ocidman/Photos/2026/12",
+    )
+    .await;
+    assert_eq!(status, 207, "tree PROPFIND");
+    assert!(
+        xml.contains(&format!("<oc:id>{canonical}</oc:id>")),
+        "tree entry carries canonical oc:id: {xml}"
+    );
+
+    // 3. SEARCH — the iOS search UI.
+    let search_body = format!(
+        "<?xml version=\"1.0\"?><d:searchrequest xmlns:d=\"DAV:\" xmlns:oc=\"http://owncloud.org/ns\"><d:basicsearch><d:select><d:prop><d:getcontenttype/></d:prop></d:select><d:from><d:scope><d:href>/files/{username}</d:href><d:depth>infinity</d:depth></d:scope></d:from><d:where><d:like><d:prop><d:displayname/></d:prop><d:literal>%IMG_5686%</d:literal></d:like></d:where></d:basicsearch></d:searchrequest>"
+    );
+    let (status, _, body) = http_with_headers(
+        server.addr,
+        "SEARCH",
+        "/remote.php/dav",
+        &auth_slice,
+        search_body.as_bytes(),
+    )
+    .await;
+    assert_eq!(status, 207, "SEARCH");
+    let xml = String::from_utf8_lossy(&body);
+    assert!(
+        xml.contains(&format!("<oc:id>{canonical}</oc:id>")),
+        "search hit carries canonical oc:id: {xml}"
+    );
+
+    // 4. The iOS `splitOcId` contract itself (NCUtility.swift): splitting on
+    // "oc" yields exactly two parts, and the prefix parses as the file id.
+    let parts: Vec<&str> = canonical.split("oc").collect();
+    assert_eq!(parts.len(), 2, "splitOcId yields two parts: {canonical}");
+    assert_eq!(
+        parts[0].parse::<i64>().ok(),
+        Some(file_id),
+        "prefix parses as the file id"
+    );
 
     server._handle.abort();
 }
