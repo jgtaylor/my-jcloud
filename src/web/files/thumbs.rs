@@ -20,6 +20,12 @@ use super::{mtime_epoch, resolve_dir};
 const THUMB_MIN: u32 = 32;
 const THUMB_MAX: u32 = 2048;
 const THUMB_DEFAULT: i64 = 240;
+/// P-13: cap on the SOURCE file size read for decoding. Real photos are
+/// tens of MB; a pathological source (a 1 GB scan, a sparse file) would
+/// otherwise allocate its whole size per decode on the blocking thread.
+/// The post-decode pixel guard still bounds the RGBA buffer for anything
+/// under this cap.
+const THUMB_SOURCE_MAX: i64 = 512 * 1024 * 1024;
 
 /// Query params for `GET /files/thumb` — the target file and requested
 /// thumbnail width.
@@ -345,6 +351,16 @@ async fn serve_thumb(
         }
         let want_cover = kind == Some("audio");
         let is_video = kind == Some("video");
+
+        // P-13: reject a pathological source before reading it — the read
+        // below allocates the whole file, so a 1 GB source costs a 1 GB
+        // Vec per decode. `size` comes from the stat already taken above,
+        // so the check costs nothing.
+        if size > THUMB_SOURCE_MAX {
+            return Err(AppError::BadRequest(format!(
+                "image too large to thumbnail ({size} bytes)"
+            )));
+        }
 
         // Read source, check dimensions, decode, downscale (never upscale),
         // JPEG-encode — all on a blocking thread: decoding a multi-megapixel

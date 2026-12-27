@@ -165,6 +165,9 @@ async fn spawn_server_with(data_dir: PathBuf, version: Option<&str>) -> TestServ
                     .route(web::post().to(my_jcloud::web::files::create_share)),
             )
             .service(
+                web::resource("/files/thumb").route(web::get().to(my_jcloud::web::files::thumb)),
+            )
+            .service(
                 web::resource("/ocs/v2.php/apps/{tail:.*}")
                     .route(web::route().to(my_jcloud::api::apps::unknown_app)),
             )
@@ -6716,6 +6719,41 @@ async fn ui_share_create_and_404() {
     )
     .await;
     assert_eq!(status, 404, "unindexed path -> 404");
+
+    server._handle.abort();
+}
+
+/// P-13: a pathological source file is rejected before it is read — a
+/// sparse 600 MB "photo" answers 400 without a 600 MB allocation.
+/// Real photos are tens of MB and never reach the cap.
+#[actix_web::test]
+async fn thumb_oversized_source_rejected() {
+    let data_dir = temp_data_dir("thumb-huge");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let (username, password, _user_id) = seed_user(&server, "thumbowner").await;
+    let auth = basic(&username, &password);
+
+    // Sparse 600 MB file — no disk blocks, instant to create.
+    let files = data_dir.path().join("users").join(&username).join("files");
+    std::fs::create_dir_all(&files).unwrap();
+    let huge = std::fs::File::create(files.join("huge.jpg")).unwrap();
+    huge.set_len(600 * 1024 * 1024).unwrap();
+    drop(huge);
+
+    let (status, _, body) = http_with_headers(
+        server.addr,
+        "GET",
+        "/files/thumb?file=huge.jpg&w=240",
+        std::slice::from_ref(&auth),
+        b"",
+    )
+    .await;
+    assert_eq!(
+        status,
+        400,
+        "oversized source: {}",
+        String::from_utf8_lossy(&body)
+    );
 
     server._handle.abort();
 }
