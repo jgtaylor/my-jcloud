@@ -58,7 +58,7 @@ user sign-off; see "Bottom line".** The project is now in the
 | Deployment (Caddy/Authelia/Podman) | ~100% | Templates + Containerfile + compose + dev-pod stack (`ca46b12`) + Debian package (`c4f8271`, feature D26 — produced on every build); production runs **`0.1.0-22`** (installed 2026-12-27 ~03:10 CET, service active, `instance_id = oc7dg27jdg5s`, journal clean) behind an **Apache2 reverse proxy** (Caddy + Authelia configured in-repo, not yet deployed); no known gaps |
 | Protocol hardening (D1–D15) | ~60% | D1–D3, D5–D8, D11, D15 done; M8 done (`6b8b64c`, flipped 2026-12-25); 6 low-impact items remain |
 | Product features (D16–D26) | ~40% | D18 favorites (`028fdf2`), D24/D25 (`c255f5a`, `d8fdd2c`), D26 Debian package (`c4f8271`) done; D20 partial; rest optional |
-| iOS Photos albums (F-2) | code done, one open on-device defect | Full arc: F-2 album CRUD (`503e0a3`, `800a007`, `f7343c7`, `974cb24`, `adee3a5`); Round 2 rendering fixes (`697f64d`, `efb45a0`, `f87066d`, red `4fba99a`); Round 4 propstat root cause (`e3c65ec`); Round 5 write ops (`4c43e67`) + MOVE membership preservation (`f7a1e69`, plan gap fixed by RED test); V5 media fixes — `nc-token` signed URLs (`7828921`), DNG IFD1 previews (`5f3a383`), member-DELETE by basename (`7cfdc05`), DNG strip-JPEG fallback (`5c1eecb`); **canonical `<oc:id> = {file_id:08}{instance_id}` on every identity surface** (`c813dac`, docs `87999e9`) — deployed as 0.1.0-22 (`0ddfa09`) and wire-verified live. **Open:** in-album tap banner — stale client-side `oc:id` cache, see "Open items" |
+| iOS Photos albums (F-2) | code done, one open on-device defect | Full arc: F-2 album CRUD (`503e0a3`, `800a007`, `f7343c7`, `974cb24`, `adee3a5`); Round 2 rendering fixes (`697f64d`, `efb45a0`, `f87066d`, red `4fba99a`); Round 4 propstat root cause (`e3c65ec`); Round 5 write ops (`4c43e67`) + MOVE membership preservation (`f7a1e69`, plan gap fixed by RED test); V5 media fixes — `nc-token` signed URLs (`7828921`), DNG IFD1 previews (`5f3a383`), member-DELETE by basename (`7cfdc05`), DNG strip-JPEG fallback (`5c1eecb`); **canonical `<oc:id> = {file_id:08}{instance_id}` on every identity surface** (`c813dac`, docs `87999e9`) — deployed as 0.1.0-22 (`0ddfa09`) and wire-verified live. **Open:** in-album tap banner — stale client-side `oc:id` cache, see "Open items". Album-member propstat parity + SEARCH `d:eq`/`oc:id` fixed `16bd25c` (FROM_GOOGLE.md gaps) |
 | Video previews (RC-7) | done | Bounded `duration_secs` head/tail-window lookup (`8a84f7c`); short-clip retry (`cb9aca4`); DNG preview path fixed twice (`5f3a383`, `5c1eecb`) — user-confirmed on-device 2026-12-27: videos play, DNG previews render |
 | Verification plan | V1+V2 done; V5 in progress | V1 desktop sync (2026-12-23 sign-off); V2 mobile Login Flow v2 (2026-12-24 sign-off); **V5 (iOS dogfood) in progress** — videos, previews, album covers, album MOVE user-confirmed working on 0.1.0-21/22 (2026-12-27); in-album tap re-test pending (stale-cache diagnosis, see Open items); V4 pending — re-verify after the Caddy + Authelia cutover |
 
@@ -94,15 +94,38 @@ Detail and rationale: `docs/history/PROJECT_STATUS.md` §§3–4 and the
   re-test on-device; if the banner persists, force a complete re-sync or
   reset app data. No further server change needed for this defect.**
   Sanitised diagnosis document for external review: `~/tmp/FOR_GOOGLE.md`
-  (untracked, outside the repo).
-- [ ] **SEARCH by `oc:id` string is unfiltered** (tree at `0ddfa09`).
+  (untracked, outside the repo). Google's reply (`~/tmp/FROM_GOOGLE.md`,
+  2026-12-27) confirmed the diagnosis and flagged two client-visible
+  server gaps, both fixed in `16bd25c`: SEARCH `d:eq` on `oc:id` (was
+  unfiltered) and album-member PROPFIND property parity (member listing
+  omitted `oc:permissions`/`d:getetag`/`d:getcontenttype`/`oc:size`).
+  Re-test the tap on-device after the next release carries `16bd25c`.
+- [x] **SEARCH by `oc:id` string is unfiltered** — fixed in `16bd25c`.
   `src/webdav/reports.rs` special-cases `eq`/`oc:fileid` only; an equality
   on the composite `oc:id` string falls through to the generic query and
   returns the whole tree in reverse-mtime order (reproduced by curl on
-  production 2026-12-27). Not the live bug — NCK's `getFileFromFileId`
-  sends numeric `oc:fileid`, which works — but any client searching by the
-  `oc:id` string gets wrong results. Fix = add an `eq`/`oc:id` branch
-  matching `dav_oc_id(file_id, instance_id)`. User decision pending.
+  production 2026-12-27). NCK's `getFileFromFileId` sends numeric
+  `oc:fileid`, which works — but any client searching by the `oc:id`
+  string got wrong results. Fix (`16bd25c`): an `eq`/`oc:id` branch
+  resolving the canonical `dav_oc_id(file_id, instance_id)` (plus the
+  legacy bare-number shape); a foreign-instance suffix now matches
+  nothing instead of the whole tree. Test:
+  `search_by_oc_id_resolves_single_file`.
+- [x] **Album-member PROPFIND property parity** — fixed in `16bd25c`.
+  Google's reply (`~/tmp/FROM_GOOGLE.md`, 2026-12-27) confirmed the
+  album-tap diagnosis and flagged that the album-member listing
+  (`PROPFIND …/albums/{album}/`) omitted `oc:permissions`, `d:getetag`,
+  `d:getcontenttype` and `oc:size` that the main tree emits. NextcloudKit
+  parses `oc:permissions` into `file.permissions` and strips etag quotes
+  (`NKDataFileXML.swift`), so the gap is client-visible. Fix (`16bd25c`):
+  the member propstat now carries the full file property set
+  (`d:resourcetype/`, `d:getlastmodified`, `d:getcontentlength`,
+  `d:getcontenttype`, quoted `d:getetag`, `oc:permissions` RGDNVW,
+  `oc:size`, `oc:fileid`, `oc:id`, `oc:favorite`, `oc:owner-id`,
+  `nc:has-preview`). Test:
+  `album_member_propfind_carries_full_file_properties` (asserts the
+  member etag equals the main-tree etag for the same file). Not yet
+  deployed — re-test on-device after the next release.
 - [ ] **On-device confirmation that member removal stays removed** (tree
   at `0ddfa09`). The basename fix (`7cfdc05`, 0.1.0-20) has test coverage
   but no production wire replay yet; last open V5 write-op item.
