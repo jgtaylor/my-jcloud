@@ -150,7 +150,7 @@ pub async fn open(
             if rel.is_empty() {
                 return Err(AppError::BadRequest("'path' is required".into()));
             }
-            let abs = storage::resolve_within(&root, &rel)?;
+            let abs = storage::resolve_within(&root, &rel).await?;
             let meta = std::fs::metadata(&abs).map_err(|e| storage::fs_error(e, &abs))?;
             if meta.is_dir() {
                 return Err(AppError::BadRequest(
@@ -201,7 +201,7 @@ pub async fn create(
         return Err(AppError::BadRequest("'path' is required".into()));
     }
     let root = storage::user_root(&config, &user.username);
-    let abs = storage::resolve_within(&root, &rel)?;
+    let abs = storage::resolve_within(&root, &rel).await?;
     if !abs.exists() {
         if let Some(parent) = abs.parent() {
             std::fs::create_dir_all(parent).map_err(|e| storage::fs_error(e, parent))?;

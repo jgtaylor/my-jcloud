@@ -78,7 +78,7 @@ pub async fn list(
             // actix already decoded `dir` (form_urlencoded); pass it through
             // untouched — one decode per transport boundary (triage #9).
             let rel = dir.trim_matches('/').to_string();
-            match resolve_dir(&root, &rel) {
+            match resolve_dir(&root, &rel).await {
                 Ok(_dir_path) => render_files(&user, &rel),
                 Err(err) => err.error_response(),
             }
@@ -100,7 +100,7 @@ pub async fn download(
             // Through the shared jail resolver (SEC-ARCH review #1): without
             // it, `?file=../../../db/session_secret` read the HMAC key and
             // any user could stream any other user's files.
-            let abs = match storage::resolve_within(&root, &rel) {
+            let abs = match storage::resolve_within(&root, &rel).await {
                 Ok(p) => p,
                 Err(err) => return err.error_response(),
             };
@@ -266,11 +266,11 @@ pub(crate) fn decode_rel(raw: &str) -> String {
 /// its transport boundary (actix for query/form params via the handlers'
 /// untouched values, `decode_rel` for multipart fields) — this function
 /// only resolves, never decodes, so decoding happens exactly once.
-pub(crate) fn resolve_dir(root: &Path, rel: &str) -> Result<PathBuf, AppError> {
+pub(crate) async fn resolve_dir(root: &Path, rel: &str) -> Result<PathBuf, AppError> {
     // The shared normalise-first resolver (webdav::storage) rejects `..`
     // lexically and canonicalises the nearest existing ancestor, so paths
     // that do not exist yet cannot escape the jail (SEC-ARCH review #2).
-    storage::resolve_within(root, rel.trim_matches('/'))
+    storage::resolve_within(root, rel.trim_matches('/')).await
 }
 
 /// Sanitize a client-supplied relative path into safe `/`-separated

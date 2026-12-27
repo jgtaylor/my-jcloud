@@ -416,7 +416,7 @@ async fn run(
     if !root.exists() {
         tokio::fs::create_dir_all(&root).await?;
     }
-    let abs = storage::resolve_within(&root, &rel)?;
+    let abs = storage::resolve_within(&root, &rel).await?;
 
     let method = req.method().as_str();
     tracing::debug!(
@@ -1350,7 +1350,7 @@ async fn move_resource(
         )));
     }
 
-    let dest_abs = storage::resolve_within(&files_root, &dest_rel)?;
+    let dest_abs = storage::resolve_within(&files_root, &dest_rel).await?;
     let dest_parent = dest_abs
         .parent()
         .ok_or_else(|| AppError::NotFound("missing destination parent".to_string()))?;
@@ -1571,7 +1571,7 @@ async fn copy_resource(
     let is_dir = meta.is_dir();
 
     let files_root = storage::user_root(config, &user.username);
-    let dest_abs = storage::resolve_within(&files_root, &dest_rel)?;
+    let dest_abs = storage::resolve_within(&files_root, &dest_rel).await?;
     let dest_parent = dest_abs
         .parent()
         .ok_or_else(|| AppError::NotFound("missing destination parent".to_string()))?;

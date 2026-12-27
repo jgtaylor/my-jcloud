@@ -177,7 +177,12 @@ async fn ssh_rsync_push_pull_and_reindex() {
     let pool = my_jcloud::db::init_pool(test.data_dir.path())
         .await
         .expect("pool");
+    // The disconnect re-index commits index rows and the quota recompute in
+    // sequence (sync_tree -> restore_shares -> restore_memberships ->
+    // recompute_used_bytes), so poll BOTH: the rows can be visible while
+    // used_bytes is still 0 (observed once under full-suite parallel load).
     let mut rows = Vec::new();
+    let mut used = 0;
     for _ in 0..50 {
         rows = sqlx::query_as::<_, (String, i64)>(
             "SELECT rel_path, size_bytes FROM files_metadata WHERE rel_path LIKE 'payload%'",
@@ -185,16 +190,16 @@ async fn ssh_rsync_push_pull_and_reindex() {
         .fetch_all(&pool)
         .await
         .expect("query metadata");
-        if rows.len() >= 3 {
+        used = sqlx::query_scalar("SELECT used_bytes FROM users WHERE username = 'alice'")
+            .fetch_one(&pool)
+            .await
+            .expect("used bytes");
+        if rows.len() >= 3 && used >= 4096 {
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
     assert!(rows.len() >= 3, "re-indexed after disconnect: {rows:?}");
-    let used: i64 = sqlx::query_scalar("SELECT used_bytes FROM users WHERE username = 'alice'")
-        .fetch_one(&pool)
-        .await
-        .expect("used bytes");
     assert!(used >= 4096, "used_bytes recomputed: {used}");
 
     // Pull the tree back down to a fresh directory.

@@ -129,7 +129,7 @@ fn canonical_root(root: &Path) -> PathBuf {
 /// `AppError::NotFound` when the path escapes the user jail — a lexical
 /// `..`/absolute component, a canonicalised ancestor outside the root, or no
 /// existing ancestor to anchor a not-yet-created target.
-pub fn resolve_within(root: &Path, rel_path: &str) -> Result<PathBuf, AppError> {
+pub async fn resolve_within(root: &Path, rel_path: &str) -> Result<PathBuf, AppError> {
     let rel = rel_path.trim_matches('/');
     if rel.is_empty() {
         return Ok(root.to_path_buf());
@@ -167,10 +167,10 @@ pub fn resolve_within(root: &Path, rel_path: &str) -> Result<PathBuf, AppError> 
             if let Component::Normal(seg) = comp {
                 walk.push(seg);
             }
-            if let Ok(meta) = std::fs::symlink_metadata(&walk)
+            if let Ok(meta) = tokio::fs::symlink_metadata(&walk).await
                 && meta.file_type().is_symlink()
             {
-                let target = std::fs::read_link(&walk).map_err(|_| escape())?;
+                let target = tokio::fs::read_link(&walk).await.map_err(|_| escape())?;
                 let resolved = if target.is_absolute() {
                     target
                 } else {
@@ -222,15 +222,14 @@ pub async fn etag_of(path: &Path) -> Result<String, AppError> {
 
 fn etag_of_inner(path: &Path) -> futures_util::future::BoxFuture<'_, Result<String, AppError>> {
     Box::pin(async move {
-        let meta = std::fs::metadata(path)?;
+        let meta = tokio::fs::metadata(path).await?;
         if meta.is_dir() {
             let mut children: Vec<String> = Vec::new();
-            let mut entries = std::fs::read_dir(path)?;
-            let mut names: Vec<PathBuf> = entries
-                .by_ref()
-                .filter_map(|e| e.ok())
-                .map(|e| e.path())
-                .collect();
+            let mut dir = tokio::fs::read_dir(path).await?;
+            let mut names: Vec<PathBuf> = Vec::new();
+            while let Some(entry) = dir.next_entry().await? {
+                names.push(entry.path());
+            }
             names.sort();
             for child in names {
                 let name = child
@@ -444,7 +443,7 @@ pub async fn sync_entry_row(
         .map(|p| p.to_string_lossy().to_string())
         .unwrap_or_default();
 
-    let meta = std::fs::metadata(abs_path)?;
+    let meta = tokio::fs::metadata(abs_path).await?;
     let is_dir = meta.is_dir() as i8;
     let size = if meta.is_dir() { 0 } else { meta.len() as i64 };
     let etag = etag_of(abs_path).await?;
@@ -519,10 +518,11 @@ pub async fn sync_subtree(
     let mut stack = vec![sub.to_path_buf()];
     let mut dir_rels: Vec<String> = Vec::new();
     while let Some(dir) = stack.pop() {
-        let mut entries: Vec<PathBuf> = std::fs::read_dir(&dir)?
-            .filter_map(|e| e.ok())
-            .map(|e| e.path())
-            .collect();
+        let mut dir_entries = tokio::fs::read_dir(&dir).await?;
+        let mut entries: Vec<PathBuf> = Vec::new();
+        while let Some(entry) = dir_entries.next_entry().await? {
+            entries.push(entry.path());
+        }
         entries.sort();
         for entry in entries {
             let rel = entry
@@ -534,7 +534,7 @@ pub async fn sync_subtree(
                 .parent()
                 .map(|p| p.to_string_lossy().to_string())
                 .unwrap_or_default();
-            let meta = std::fs::metadata(&entry)?;
+            let meta = tokio::fs::metadata(&entry).await?;
             let is_dir = meta.is_dir() as i8;
             let size = if meta.is_dir() { 0 } else { meta.len() as i64 };
             // Directory ETags are placeholders here; the bottom-up pass below
@@ -895,8 +895,17 @@ pub async fn sweep_stale_parts(pool: &SqlitePool, config: &AppConfig) -> Result<
         if !root.is_dir() {
             continue;
         }
-        let mut removed_rels: Vec<String> = Vec::new();
-        sweep_dir(&root, &root, &cutoff, &mut removed_rels);
+        // The sweep walk is a synchronous recursive traversal; run it off
+        // the runtime worker so a slow filesystem cannot stall the executor
+        // (C-1). sweep_dir stays sync; its only caller is this wrap.
+        let sweep_root = root.clone();
+        let removed_rels = tokio::task::spawn_blocking(move || {
+            let mut removed_rels: Vec<String> = Vec::new();
+            sweep_dir(&sweep_root, &sweep_root, &cutoff, &mut removed_rels);
+            removed_rels
+        })
+        .await
+        .map_err(std::io::Error::other)?;
         if !removed_rels.is_empty() {
             removed_total += removed_rels.len();
             // The index rows for the deleted staging files go with them, so
@@ -1122,88 +1131,98 @@ mod jail_tests {
         (tmp, root)
     }
 
-    #[test]
-    fn inside_paths_resolve() {
+    #[actix_web::test]
+    async fn inside_paths_resolve() {
         let (_tmp, root) = jail("inside");
-        assert_eq!(resolve_within(&root, "").unwrap(), root);
+        assert_eq!(resolve_within(&root, "").await.unwrap(), root);
         std::fs::create_dir(root.join("sub")).unwrap();
-        assert_eq!(resolve_within(&root, "sub").unwrap(), root.join("sub"));
-        assert_eq!(resolve_within(&root, "a/b/c").unwrap(), root.join("a/b/c"));
+        assert_eq!(
+            resolve_within(&root, "sub").await.unwrap(),
+            root.join("sub")
+        );
+        assert_eq!(
+            resolve_within(&root, "a/b/c").await.unwrap(),
+            root.join("a/b/c")
+        );
     }
 
-    #[test]
-    fn dotdot_is_rejected_lexically() {
+    #[actix_web::test]
+    async fn dotdot_is_rejected_lexically() {
         let (_tmp, root) = jail("dotdot");
         // The classic escape: exists or not, `..` components are refused.
-        assert!(resolve_within(&root, "../victim/secret.txt").is_err());
-        assert!(resolve_within(&root, "../../etc/passwd").is_err());
+        assert!(resolve_within(&root, "../victim/secret.txt").await.is_err());
+        assert!(resolve_within(&root, "../../etc/passwd").await.is_err());
         // Even a `..` that would stay inside is rejected (clients send
         // canonical paths; strictness is the point).
         std::fs::create_dir(root.join("sub")).unwrap();
-        assert!(resolve_within(&root, "sub/../x").is_err());
+        assert!(resolve_within(&root, "sub/../x").await.is_err());
     }
 
-    #[test]
-    fn create_new_outside_jail_is_rejected() {
+    #[actix_web::test]
+    async fn create_new_outside_jail_is_rejected() {
         // The old bypass: the target does not exist, canonicalize() fails,
         // and the lexical fallback let `root/../../victim/x` through.
         let (_tmp, root) = jail("create-new");
-        assert!(resolve_within(&root, "newdir/deeper/newfile").is_ok());
-        assert!(resolve_within(&root, "../../victim/secret.txt").is_err());
-        assert!(resolve_within(&root, "x/../../../victim/y").is_err());
+        assert!(resolve_within(&root, "newdir/deeper/newfile").await.is_ok());
+        assert!(
+            resolve_within(&root, "../../victim/secret.txt")
+                .await
+                .is_err()
+        );
+        assert!(resolve_within(&root, "x/../../../victim/y").await.is_err());
     }
 
-    #[test]
-    fn symlinked_intermediate_outside_is_rejected() {
+    #[actix_web::test]
+    async fn symlinked_intermediate_outside_is_rejected() {
         let (_tmp, root) = jail("symlink-mid");
         // root/escape -> ../victim/files (a real, existing outside dir)
         std::fs::create_dir(root.join("link")).unwrap();
         std::fs::remove_dir(root.join("link")).unwrap();
         std::os::unix::fs::symlink("../victim/files", root.join("escape")).expect("symlink");
         // The link itself resolves outside -> rejected...
-        assert!(resolve_within(&root, "escape").is_err());
+        assert!(resolve_within(&root, "escape").await.is_err());
         // ...and so does anything created through it, even when the final
         // component does not exist yet (the canonicalize-failure case).
-        assert!(resolve_within(&root, "escape/newfile").is_err());
+        assert!(resolve_within(&root, "escape/newfile").await.is_err());
     }
 
-    #[test]
-    fn existing_target_outside_is_rejected() {
+    #[actix_web::test]
+    async fn existing_target_outside_is_rejected() {
         let (_tmp, root) = jail("symlink-exists");
         std::os::unix::fs::symlink("../victim/files/secret.txt", root.join("steal"))
             .expect("symlink");
-        assert!(resolve_within(&root, "steal").is_err());
+        assert!(resolve_within(&root, "steal").await.is_err());
     }
 
-    #[test]
-    fn dangling_symlink_target_outside_is_rejected() {
+    #[actix_web::test]
+    async fn dangling_symlink_target_outside_is_rejected() {
         let (_tmp, root) = jail("symlink-dangle");
         // A dangling link whose target would live outside the jail.
         std::os::unix::fs::symlink("../../victim/files/nope.txt", root.join("dangle"))
             .expect("symlink");
-        assert!(resolve_within(&root, "dangle").is_err());
-        assert!(resolve_within(&root, "dangle/sub/x").is_err());
+        assert!(resolve_within(&root, "dangle").await.is_err());
+        assert!(resolve_within(&root, "dangle/sub/x").await.is_err());
     }
 
-    #[test]
-    fn dangling_symlink_target_inside_is_accepted() {
+    #[actix_web::test]
+    async fn dangling_symlink_target_inside_is_accepted() {
         let (_tmp, root) = jail("symlink-dangle-in");
         std::os::unix::fs::symlink("real-later", root.join("dangle-in")).expect("symlink");
         // Target does not exist yet but resolves inside the jail: fine.
-        assert!(resolve_within(&root, "dangle-in").is_ok());
-        assert!(resolve_within(&root, "dangle-in/child").is_ok());
+        assert!(resolve_within(&root, "dangle-in").await.is_ok());
+        assert!(resolve_within(&root, "dangle-in/child").await.is_ok());
     }
 
-    #[test]
-    fn absolute_and_traversal_shapes_never_escape() {
+    #[actix_web::test]
+    async fn absolute_and_traversal_shapes_never_escape() {
         let (_tmp, root) = jail("shapes");
         // Leading slashes are trimmed, then `..` is rejected lexically.
-        assert!(resolve_within(&root, "/../../etc/passwd").is_err());
-        assert!(resolve_within(&root, "../..").is_err());
-        assert!(resolve_within(&root, "sub/..").is_err());
+        assert!(resolve_within(&root, "/../../etc/passwd").await.is_err());
+        assert!(resolve_within(&root, "../..").await.is_err());
+        assert!(resolve_within(&root, "sub/..").await.is_err());
         // Empty components between slashes collapse harmlessly inside.
         std::fs::create_dir(root.join("sub")).unwrap();
-        assert!(resolve_within(&root, "sub//deep//x").is_ok());
+        assert!(resolve_within(&root, "sub//deep//x").await.is_ok());
     }
 
     #[test]
