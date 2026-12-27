@@ -5,9 +5,13 @@
 //! `try_send`, so a scanner flood can never slow or fail the request path.
 //! A background writer ([`spawn_writer`]) persists events in batches of up
 //! to [`BATCH_SIZE`] rows or every [`FLUSH_INTERVAL`], whichever comes
-//! first, inside a single SQLite transaction per batch. Retention pruning
-//! (age window + hard row cap) lives in [`pruner`].
+//! first, inside a single SQLite transaction per batch. Traffic and attack
+//! classification lives in [`classifier`]; external proxy-log reading in
+//! [`external_logs`]; retention pruning (age window + hard row cap) in
+//! [`pruner`].
 
+pub mod classifier;
+pub mod external_logs;
 pub mod pruner;
 
 use sqlx::SqlitePool;

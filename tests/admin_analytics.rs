@@ -165,3 +165,304 @@ async fn pruner_enforces_retention_days_and_max_rows() {
         .expect("count auth");
     assert_eq!(auth_remaining, 0, "old auth events must be pruned");
 }
+
+/// B2: the classifier must tag every documented attack probe (manual
+/// substring matching, no regex) and assign the documented traffic classes.
+/// Probe-type tags collapse to `scanner_attack` ("bad traffic");
+/// `auth_bruteforce` keeps its natural class so login analysis stays
+/// coherent.
+#[test]
+fn classifier_tags_probes_and_classes_traffic() {
+    use telemetry::classifier::classify;
+
+    // --- attack tags -------------------------------------------------------
+    assert_eq!(
+        classify("GET", "/files/../../etc/passwd", 404, "").attack_tag,
+        Some("path_traversal")
+    );
+    assert_eq!(
+        classify("GET", "/index.php?dir=%2e%2e%2f%2e%2e", 404, "").attack_tag,
+        Some("path_traversal")
+    );
+    for sql in [
+        "/files?q=union%20select%201",
+        "/files?q=%27%20or%20%271%27%3d%271",
+        "/files?q=sleep(5)",
+        "/files?q=information_schema.tables",
+    ] {
+        // The classifier lowercases the URI itself, so feed raw probes:
+        let uri = match sql {
+            "/files?q=union%20select%201" => "/files?q=union select 1",
+            "/files?q=%27%20or%20%271%27%3d%271" => "/files?q=' or '1'='1",
+            other => other,
+        };
+        assert_eq!(
+            classify("GET", uri, 200, "").attack_tag,
+            Some("sqli_probe"),
+            "probe {uri}"
+        );
+    }
+    assert_eq!(
+        classify("GET", "/files?q=<script>alert(1)</script>", 200, "").attack_tag,
+        Some("xss_probe")
+    );
+    assert_eq!(
+        classify("GET", "/files?q=javascript:alert(1)", 200, "").attack_tag,
+        Some("xss_probe")
+    );
+    assert_eq!(
+        classify("GET", "/files?q=x%20onerror=alert(1)", 200, "").attack_tag,
+        Some("xss_probe")
+    );
+    for probe in [
+        "/.env",
+        "/.git/config",
+        "/wp-login.php",
+        "/wp-admin/",
+        "/phpmyadmin/",
+        "/xmlrpc.php",
+        "/actuator/health",
+        "/cgi-bin/test.sh",
+    ] {
+        assert_eq!(
+            classify("GET", probe, 404, "").attack_tag,
+            Some("scanner_probe"),
+            "probe {probe}"
+        );
+    }
+    for bot in [
+        "sqlmap/1.7",
+        "Nikto/2.5",
+        "masscan/1.3",
+        "zgrab/0.1",
+        "nuclei",
+        "WpScan/3.8",
+    ] {
+        assert_eq!(
+            classify("GET", "/files", 200, bot).attack_tag,
+            Some("bad_bot"),
+            "bot {bot}"
+        );
+    }
+    assert_eq!(
+        classify("POST", "/login", 401, "").attack_tag,
+        Some("auth_bruteforce")
+    );
+    assert_eq!(
+        classify("POST", "/login", 429, "").attack_tag,
+        Some("auth_bruteforce")
+    );
+    assert_eq!(
+        classify("PROPFIND", "/remote.php/dav/files/alice", 401, "").attack_tag,
+        Some("auth_bruteforce")
+    );
+    // A 401 on an unrelated path is not brute force.
+    assert_eq!(classify("GET", "/files", 401, "").attack_tag, None);
+
+    // --- traffic classes ---------------------------------------------------
+    // Probe-type attacks are "bad traffic".
+    assert_eq!(
+        classify("GET", "/.env", 404, "").traffic_class,
+        "scanner_attack"
+    );
+    assert_eq!(
+        classify("GET", "/files?q=<script>", 200, "").traffic_class,
+        "scanner_attack"
+    );
+    assert_eq!(
+        classify("GET", "/files", 200, "sqlmap").traffic_class,
+        "scanner_attack"
+    );
+    // auth_bruteforce keeps its natural class.
+    assert_eq!(classify("POST", "/login", 401, "").traffic_class, "auth");
+    assert_eq!(
+        classify("PROPFIND", "/remote.php/dav/files/alice/x", 401, "").traffic_class,
+        "webdav_sync"
+    );
+    // DAV methods are sync traffic even off the /remote.php/dav prefix.
+    assert_eq!(
+        classify("REPORT", "/some/album", 207, "").traffic_class,
+        "webdav_sync"
+    );
+    assert_eq!(
+        classify("GET", "/remote.php/dav/files/alice/x", 200, "").traffic_class,
+        "webdav_sync"
+    );
+    assert_eq!(
+        classify("GET", "/ocs/v2.php/cloud/user", 200, "").traffic_class,
+        "ocs_api"
+    );
+    assert_eq!(
+        classify("GET", "/s/abc123/token/file.txt", 200, "").traffic_class,
+        "public_share"
+    );
+    assert_eq!(
+        classify("GET", "/wopi/files/42/contents", 200, "").traffic_class,
+        "wopi"
+    );
+    assert_eq!(classify("GET", "/login", 200, "").traffic_class, "auth");
+    assert_eq!(
+        classify("GET", "/index.php/login/v2", 200, "").traffic_class,
+        "auth"
+    );
+    assert_eq!(classify("GET", "/healthz", 200, "").traffic_class, "health");
+    assert_eq!(
+        classify("GET", "/status.php", 200, "").traffic_class,
+        "health"
+    );
+    assert_eq!(classify("GET", "/files", 200, "").traffic_class, "web_ui");
+    assert_eq!(classify("GET", "/", 200, "").traffic_class, "web_ui");
+    assert_eq!(classify("GET", "/admin", 200, "").traffic_class, "web_ui");
+    assert_eq!(
+        classify("GET", "/index.php/core/preview", 200, "").traffic_class,
+        "web_ui"
+    );
+    assert_eq!(
+        classify("GET", "/totally-unknown-path", 200, "").traffic_class,
+        "other"
+    );
+}
+
+/// B2: the external proxy-log reader must parse Caddy JSON lines, Apache
+/// Combined lines and jcloud's own JSON-lines export, classify every record,
+/// honour the newest-5,000-lines cap over a >2 MiB tail, and degrade
+/// gracefully (inline warning, no panic) on empty/unreadable paths.
+#[actix_web::test]
+async fn external_log_reader_parses_all_formats_and_degrades_gracefully() {
+    let dir = temp_data_dir("extlogs");
+
+    // --- Caddy JSON lines ---------------------------------------------------
+    let log_path = dir.path().join("caddy-access.log");
+    let lines = [
+        r#"{"ts":"2026-12-27T10:00:00Z","remote_ip":"10.0.0.7","request>method":"GET","request>uri":"/files","status":200,"user_agent":"Nextcloud-client","size":1234}"#,
+        r#"{"ts":"2026-12-27T10:00:01Z","remote_ip":"10.0.0.8","request>method":"GET","request>uri":"/.env","status":404,"user_agent":"curl/8","size":0}"#,
+        r#"{"ts":"2026-12-27T10:00:02Z","remote_ip":"10.0.0.9","request>method":"GET","request>uri":"/wp-login.php","status":404,"user_agent":"wpscan","size":0}"#,
+        "not json at all",
+    ];
+    std::fs::write(&log_path, lines.join("\n")).expect("write caddy log");
+    let path_str = log_path.to_string_lossy().to_string();
+
+    let page = telemetry::external_logs::read_external_logs(&path_str, "caddy_json").await;
+    assert!(page.warning.is_none(), "readable file must not warn");
+    assert_eq!(page.records.len(), 3, "the malformed line must be skipped");
+    assert_eq!(page.records[0].ip, "10.0.0.7");
+    assert_eq!(page.records[0].method, "GET");
+    assert_eq!(page.records[0].uri, "/files");
+    assert_eq!(page.records[0].status, 200);
+    assert_eq!(page.records[0].bytes_sent, 1234);
+    assert_eq!(
+        page.records[0].classification.traffic_class, "web_ui",
+        "every record must be classified"
+    );
+    assert_eq!(
+        page.records[1].classification.attack_tag,
+        Some("scanner_probe")
+    );
+    assert_eq!(
+        page.records[1].classification.traffic_class,
+        "scanner_attack"
+    );
+    assert_eq!(page.records[2].classification.attack_tag, Some("bad_bot"));
+
+    // auto-detection must find the same records.
+    let auto = telemetry::external_logs::read_external_logs(&path_str, "auto").await;
+    assert_eq!(auto.records.len(), 3);
+    assert_eq!(auto.records[0].ip, "10.0.0.7");
+
+    // --- Apache Combined ----------------------------------------------------
+    let apache_path = dir.path().join("apache.log");
+    std::fs::write(
+        &apache_path,
+        concat!(
+            "10.0.0.7 - - [27/Dec/2026:10:00:00 +0000] \"GET /files HTTP/1.1\" 200 1234 \"-\" \"Mozilla/5.0\"\n",
+            "10.0.0.8 - - [27/Dec/2026:10:00:01 +0000] \"GET /.env HTTP/1.1\" 404 0 \"-\" \"curl/8\"\n",
+        ),
+    )
+    .expect("write apache log");
+    let apache = telemetry::external_logs::read_external_logs(
+        &apache_path.to_string_lossy(),
+        "apache_combined",
+    )
+    .await;
+    assert_eq!(apache.records.len(), 2);
+    assert_eq!(apache.records[0].ip, "10.0.0.7");
+    assert_eq!(apache.records[0].method, "GET");
+    assert_eq!(apache.records[0].status, 200);
+    assert_eq!(apache.records[0].bytes_sent, 1234);
+    assert_eq!(apache.records[0].user_agent, "Mozilla/5.0");
+    assert_eq!(
+        apache.records[1].classification.attack_tag,
+        Some("scanner_probe")
+    );
+
+    // --- jcloud JSON-lines export -------------------------------------------
+    let jcloud_path = dir.path().join("jcloud.jsonl");
+    std::fs::write(
+        &jcloud_path,
+        "{\"ts\":\"2026-12-27T10:00:00Z\",\"ip\":\"10.0.0.7\",\"method\":\"GET\",\"path\":\"/files\",\"status\":200,\"user_agent\":\"test\"}\n",
+    )
+    .expect("write jcloud log");
+    let jcloud =
+        telemetry::external_logs::read_external_logs(&jcloud_path.to_string_lossy(), "jcloud_json")
+            .await;
+    assert_eq!(jcloud.records.len(), 1);
+    assert_eq!(jcloud.records[0].ip, "10.0.0.7");
+    assert_eq!(jcloud.records[0].uri, "/files");
+
+    // --- tail bound: >2 MiB file, newest 5,000 lines ------------------------
+    let big_path = dir.path().join("big.jsonl");
+    let mut big = String::new();
+    for i in 0..40_000 {
+        big.push_str(&format!(
+            "{{\"ts\":\"2026-12-27T10:00:00Z\",\"ip\":\"10.0.0.1\",\"method\":\"GET\",\"path\":\"/files/f{i}.txt\",\"status\":200,\"user_agent\":\"bench\"}}\n"
+        ));
+    }
+    assert!(big.len() > 2 * 1024 * 1024, "fixture must exceed 2 MiB");
+    std::fs::write(&big_path, big).expect("write big log");
+    let tail =
+        telemetry::external_logs::read_external_logs(&big_path.to_string_lossy(), "jcloud_json")
+            .await;
+    assert_eq!(
+        tail.records.len(),
+        telemetry::external_logs::MAX_LINES,
+        "line cap must keep only the newest 5,000 records"
+    );
+    assert!(tail.truncated, "the 2 MiB tail bound must be reported");
+    assert!(
+        tail.records
+            .last()
+            .expect("last record")
+            .uri
+            .ends_with("f39999.txt"),
+        "the newest line must survive"
+    );
+
+    // --- graceful degradation ------------------------------------------------
+    let empty = telemetry::external_logs::read_external_logs("", "auto").await;
+    assert!(empty.records.is_empty());
+    assert!(
+        empty.warning.is_some(),
+        "empty path must degrade with an inline message"
+    );
+
+    let missing = telemetry::external_logs::read_external_logs(
+        &dir.path().join("nope.log").to_string_lossy(),
+        "auto",
+    )
+    .await;
+    assert!(missing.records.is_empty());
+    assert!(
+        missing.warning.is_some(),
+        "unreadable file must degrade with an inline message"
+    );
+
+    let garbage_path = dir.path().join("garbage.log");
+    std::fs::write(&garbage_path, "%%%\n!!!\n").expect("write garbage log");
+    let garbage =
+        telemetry::external_logs::read_external_logs(&garbage_path.to_string_lossy(), "auto").await;
+    assert!(garbage.records.is_empty());
+    assert!(
+        garbage.warning.is_some(),
+        "unparseable file must degrade with an inline message"
+    );
+}
