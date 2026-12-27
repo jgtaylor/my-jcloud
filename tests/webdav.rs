@@ -6757,3 +6757,32 @@ async fn thumb_oversized_source_rejected() {
 
     server._handle.abort();
 }
+
+/// P-11: DAV XML bodies are capped — a SEARCH body past the configured
+/// maximum answers 413 instead of buffering without limit. (Uploads
+/// stream to disk and never touch this cap.)
+#[actix_web::test]
+async fn search_body_over_cap_rejected() {
+    let data_dir = temp_data_dir("body-cap");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let (username, password, _user_id) = seed_user(&server, "capowner").await;
+    let auth = basic(&username, &password);
+
+    // Default cap is 16 MiB; send 17 MiB of padding inside a valid-ish
+    // search envelope. The cap fires in read_body before parsing.
+    let mut body = b"<o:searchrequest xmlns:o='http://owncloud.org/ns'>".to_vec();
+    body.extend(std::iter::repeat_n(b'a', 17 * 1024 * 1024));
+    body.extend_from_slice(b"</o:searchrequest>");
+
+    let (status, _, _) = http_with_headers(
+        server.addr,
+        "SEARCH",
+        "/remote.php/dav/files/capowner/",
+        std::slice::from_ref(&auth),
+        &body,
+    )
+    .await;
+    assert_eq!(status, 413, "oversized body -> 413");
+
+    server._handle.abort();
+}

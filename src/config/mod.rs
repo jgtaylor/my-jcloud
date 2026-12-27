@@ -62,6 +62,11 @@ pub struct ServerConfig {
     /// an id is generated on first startup and persisted to
     /// `<data_dir>/db/instance_id` (see `ensure_instance_id`).
     pub instance_id: String,
+    /// Maximum request body size (MiB) that the DAV XML handlers buffer in
+    /// memory (SEARCH/REPORT/PROPPATCH bodies). Uploads stream to disk and
+    /// never hit this cap. Default 16 MiB — real DAV query bodies are
+    /// property lists measured in KiB.
+    pub max_dav_body_size_mb: u64,
 }
 
 impl Default for ServerConfig {
@@ -73,6 +78,7 @@ impl Default for ServerConfig {
             data_dir: PathBuf::from("/data"),
             version: "30.0.0.1".to_string(),
             instance_id: String::new(),
+            max_dav_body_size_mb: 16,
         }
     }
 }
