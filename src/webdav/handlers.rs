@@ -21,6 +21,18 @@ use crate::{
     webdav::{dav_oc_id, reports, storage, storage::fs_error},
 };
 
+/// The path arguments of a DAV dispatch, grouped so the adjacent
+/// `username: Option<&str>` / `rel_path_raw: &str` pair can never swap
+/// silently (N3, readability report §1.4).
+pub(crate) struct DavTarget<'a> {
+    /// `None` for the path-less DAV roots: the user comes from the
+    /// credentials instead of a `{username}` path segment.
+    pub(crate) username: Option<&'a str>,
+    /// Raw (still percent-encoded) path relative to the selected tree.
+    pub(crate) rel_path_raw: &'a str,
+    pub(crate) tree: DavTree,
+}
+
 /// Which user tree a WebDAV path resolves against.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum DavTree {
@@ -135,7 +147,7 @@ pub async fn path_fallback(
     }
     // Match on the string form: `http` 1.x's `Method` enum only carries the
     // standard methods, so DAV extensions (PROPFIND, MKCOL, …) are only
-    // reachable via `as_str()` — the same trick `run()` uses. GET joins the
+    // reachable via `as_str()` — the same trick `dispatch_dav()` uses. GET joins the
     // set so downloads work from constructed URLs, not just from the
     // PROPFIND hrefs; an unknown GET that matches no file keeps its 404.
     let is_dav = matches!(
@@ -198,14 +210,15 @@ pub async fn uploads_id(
     .await
 }
 
-/// `/remote.php/dav/uploads/{username}/{upload_id}/{path:.*}`
-/// `PROPFIND` on a Photos DAV collection
-/// (`/remote.php/dav/photos/<user>[/albums|sharedalbums|places]`).
+/// `/remote.php/dav/photos/{username}` and
+/// `/remote.php/dav/photos/{username}/{collection}` — the Photos DAV
+/// tree for NON-album collections (`sharedalbums`, `places`).
 ///
-/// No album storage exists yet: answer an empty multistatus listing
-/// only the collection itself, so the iOS app renders "no albums"
-/// instead of failing on a 404. Album support is planned (see
-/// `docs/planning/FEATURE_TRIAGE.md`).
+/// Album storage lives in `webdav::albums` (DB-backed, migration 0008)
+/// and is routed separately under `.../albums/`; these collections have
+/// no storage of their own, so PROPFIND answers an empty multistatus
+/// listing only the collection itself, and the iOS app degrades to
+/// "no albums" instead of failing on a 404.
 pub async fn photos_collection(
     req: HttpRequest,
     pool: web::Data<sqlx::SqlitePool>,
@@ -257,8 +270,9 @@ pub async fn photos_collection(
     }
 }
 
-/// Any deeper path under the Photos tree (`.../albums/<name>/...`):
-/// no albums exist yet, so 404 — the app falls back to media search.
+/// Any deeper path under a non-album Photos collection
+/// (`.../sharedalbums/<name>/...`): unknown, so 404. Album paths are
+/// routed to `webdav::albums` before this handler.
 pub async fn photos_not_found() -> HttpResponse {
     AppError::NotFound("no such album".to_string()).error_response()
 }
@@ -290,14 +304,16 @@ pub async fn dispatch(
     rel_path_raw: String,
     tree: DavTree,
 ) -> HttpResponse {
-    let result = run(
+    let result = dispatch_dav(
         req,
         payload,
         pool.get_ref(),
         &config,
-        Some(username.as_str()),
-        &rel_path_raw,
-        tree,
+        DavTarget {
+            username: Some(username.as_str()),
+            rel_path_raw: &rel_path_raw,
+            tree,
+        },
     )
     .await;
     match result {
@@ -317,14 +333,16 @@ pub async fn dispatch_authed(
     rel_path_raw: String,
     tree: DavTree,
 ) -> HttpResponse {
-    let result = run(
+    let result = dispatch_dav(
         req,
         payload,
         pool.get_ref(),
         &config,
-        None,
-        &rel_path_raw,
-        tree,
+        DavTarget {
+            username: None,
+            rel_path_raw: &rel_path_raw,
+            tree,
+        },
     )
     .await;
     match result {
@@ -333,17 +351,18 @@ pub async fn dispatch_authed(
     }
 }
 
-async fn run(
+async fn dispatch_dav(
     req: HttpRequest,
     payload: actix_web::web::Payload,
     pool: &sqlx::SqlitePool,
     config: &AppConfig,
-    // `None` takes the user from the credentials instead of a `{username}`
-    // path segment — the path-less DAV roots have no user segment.
-    username: Option<&str>,
-    rel_path_raw: &str,
-    tree: DavTree,
+    target: DavTarget<'_>,
 ) -> Result<HttpResponse, AppError> {
+    let DavTarget {
+        username,
+        rel_path_raw,
+        tree,
+    } = target;
     let headers = req.headers().clone();
     // The iOS video player (VLC) fetches the `direct` endpoint's URL with
     // no Authorization header (V5 on-device 2026-12-27: five 401s per
@@ -446,8 +465,22 @@ async fn run(
             )
             .await
         }
-        "GET" => serve(&headers, &abs, false).await,
-        "HEAD" => serve(&headers, &abs, true).await,
+        "GET" => {
+            let index = if tree == DavTree::Files {
+                storage::index_etag(pool, &user.id, &rel).await
+            } else {
+                None
+            };
+            serve(&headers, &abs, ServeMode::Get, index.as_ref()).await
+        }
+        "HEAD" => {
+            let index = if tree == DavTree::Files {
+                storage::index_etag(pool, &user.id, &rel).await
+            } else {
+                None
+            };
+            serve(&headers, &abs, ServeMode::Head, index.as_ref()).await
+        }
         "PUT" => put(payload, &headers, pool, &user, &root, &abs, tree).await,
         "MKCOL" => mkcol(pool, &user, &root, &abs, tree).await,
         "DELETE" => delete(pool, config, &user, tree, &root, &abs, &rel).await,
@@ -496,10 +529,27 @@ fn options() -> HttpResponse {
         .finish()
 }
 
+/// Whether `serve` sends a response body (N2, readability report §1.3):
+/// `Head` stops after the headers — no body, no range handling — while
+/// `Get` streams the body (single range or whole file). A two-variant enum
+/// replaces the `head_only: bool` flag so call sites say what they mean.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ServeMode {
+    Get,
+    Head,
+}
+
+/// Upper bound on the levels `Depth: infinity` recurses (C-7). Beyond
+/// this the response is truncated and a warning is logged — the bound
+/// keeps a pathological deep tree (or a symlink cycle, until the
+/// dedicated loop guard lands) from growing the response without limit.
+const PROPFIND_INFINITY_MAX_DEPTH: u32 = 64;
+
 pub(crate) async fn serve(
     headers: &HeaderMap,
     abs: &Path,
-    head_only: bool,
+    mode: ServeMode,
+    index: Option<&(String, i64, i64)>,
 ) -> Result<HttpResponse, AppError> {
     let meta = tokio::fs::metadata(abs)
         .await
@@ -509,12 +559,15 @@ pub(crate) async fn serve(
         // desktop client's connection check HEADs the user root and reads
         // 404 as "root missing", then fails on the follow-up MKCOL. Real
         // Nextcloud returns 200 here; GET on a collection stays 404.
-        if head_only {
-            let mut response = HttpResponse::Ok();
-            response
-                .insert_header(("Content-Length", 0))
-                .insert_header(("Accept-Ranges", "bytes"));
-            return Ok(response.finish());
+        match mode {
+            ServeMode::Head => {
+                let mut response = HttpResponse::Ok();
+                response
+                    .insert_header(("Content-Length", 0))
+                    .insert_header(("Accept-Ranges", "bytes"));
+                return Ok(response.finish());
+            }
+            ServeMode::Get => {}
         }
         return Err(AppError::NotFound(format!(
             "{} is a directory (use PROPFIND)",
@@ -522,7 +575,24 @@ pub(crate) async fn serve(
         )));
     }
 
-    let etag = storage::etag_of(abs).await?;
+    // P-8: serve the indexed etag when the row is fresh — its (size, mtime)
+    // still match the stat above, so it is byte-identical to the recomputed
+    // one. Unindexed/stale paths fall back to `etag_of`.
+    let etag = match index {
+        Some((etag, size, mtime))
+            if *size == meta.len() as i64
+                && *mtime
+                    == meta
+                        .modified()
+                        .ok()
+                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map(|d| d.as_secs() as i64)
+                        .unwrap_or(0) =>
+        {
+            etag.clone()
+        }
+        _ => storage::etag_of(abs).await?,
+    };
 
     // Conditional GET/HEAD: an `If-None-Match` that matches the current ETag
     // answers 304 Not Modified with no body.
@@ -549,7 +619,7 @@ pub(crate) async fn serve(
         // a script-less CSP neutralises the stored XSS (SEC-ARCH review #7).
         response.insert_header(("Content-Security-Policy", storage::INLINE_XSS_CSP));
     }
-    if head_only {
+    if matches!(mode, ServeMode::Head) {
         return Ok(response.finish());
     }
 
@@ -596,11 +666,23 @@ pub(crate) async fn serve(
     )
 }
 
+/// Escape a string for inclusion in DAV/OCS XML. Single pass with one
+/// reserved-capacity buffer (O-2): the historical implementation chained
+/// four `str::replace` calls, each allocating an intermediate String. The
+/// escape set (`& < > "`) is unchanged from every prior copy — it matches
+/// Nextcloud's DAV XML escaping, which leaves apostrophes alone.
 pub(crate) fn xml_escape(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            _ => out.push(c),
+        }
+    }
+    out
 }
 
 /// Compare a client-supplied entity-tag list against the current ETag,
@@ -718,15 +800,26 @@ fn parse_oc_mtime(headers: &HeaderMap) -> Result<Option<SystemTime>, AppError> {
     };
     // Clients send epoch seconds as a float (`\(date.timeIntervalSince1970)`
     // in NextcloudKit), so parse f64 and truncate to whole seconds.
+    // Out-of-range values (incl. NaN/inf, which `as` would silently
+    // saturate) are rejected deterministically — C-6/S-2: a float beyond
+    // i64 range saturates to i64::MIN, and `-i64::MIN` panics in debug
+    // builds inside the handler.
     let secs: f64 = raw
         .trim()
         .parse()
         .map_err(|_| AppError::BadRequest(format!("invalid X-OC-Mtime value: {raw}")))?;
-    let secs = secs.trunc() as i64;
+    let t = secs.trunc();
+    if t.is_nan() || t < i64::MIN as f64 || t > i64::MAX as f64 {
+        return Err(AppError::BadRequest(format!(
+            "X-OC-Mtime out of range: {raw}"
+        )));
+    }
+    let secs = t as i64;
+    // `unsigned_abs` instead of `-secs`: negating i64::MIN overflows.
     let st = if secs >= 0 {
         SystemTime::UNIX_EPOCH.checked_add(std::time::Duration::from_secs(secs as u64))
     } else {
-        SystemTime::UNIX_EPOCH.checked_sub(std::time::Duration::from_secs((-secs) as u64))
+        SystemTime::UNIX_EPOCH.checked_sub(std::time::Duration::from_secs(secs.unsigned_abs()))
     };
     Ok(Some(st.ok_or_else(|| {
         AppError::BadRequest("X-OC-Mtime out of range".into())
@@ -914,9 +1007,17 @@ async fn propfind(
     tree: DavTree,
     instance_id: &str,
 ) -> Result<HttpResponse, AppError> {
-    let depth_level: u32 = match depth {
-        "0" => 0,
-        _ => 1, // "1" and "infinity" both walk one level
+    // C-7: `Depth: infinity` used to walk exactly one level like `Depth: 1`,
+    // so nested children never appeared. It now recurses, bounded by
+    // PROPFIND_INFINITY_MAX_DEPTH with a warn when truncation cuts levels.
+    let infinity = depth.eq_ignore_ascii_case("infinity");
+    let depth_level: u32 = if infinity {
+        PROPFIND_INFINITY_MAX_DEPTH
+    } else {
+        match depth {
+            "0" => 0,
+            _ => 1,
+        }
     };
 
     let dav_base = match tree {
@@ -961,64 +1062,29 @@ async fn propfind(
     );
 
     if depth_level >= 1 {
-        let meta = std::fs::metadata(abs).map_err(|e| fs_error(e, abs))?;
-        if meta.is_dir() {
-            let mut children: Vec<PathBuf> = std::fs::read_dir(abs)
-                .map_err(|e| fs_error(e, abs))?
-                .filter_map(|e| e.ok())
-                .map(|e| e.path())
-                .collect();
-            children.sort();
-            // Batch one indexed query for the whole listing: the old
-            // per-child lookup made every directory PROPFIND cost one query
-            // per entry (and the UI polls these constantly).
-            let child_rows: std::collections::HashMap<String, ListingRow> = if tree
-                == DavTree::Files
-            {
-                sqlx::query_as::<_, ListingRow>(
-                        "SELECT rel_path, file_id, etag, favorite, size_bytes, is_dir, mime_type, mtime \
-                         FROM files_metadata \
-                         WHERE user_id = ? AND parent_path = ?",
-                    )
-                    .bind(&user.id)
-                    .bind(&target_rel)
-                    .fetch_all(pool)
-                    .await?
-                    .into_iter()
-                    .map(|r| {
-                        let key = r.rel_path.clone();
-                        (key, r)
-                    })
-                    .collect()
-            } else {
-                std::collections::HashMap::new()
-            };
-            for child in children {
-                let child_rel = child
-                    .strip_prefix(root)
-                    .unwrap_or(&child)
-                    .to_string_lossy()
-                    .to_string();
-                let row = if tree == DavTree::Files {
-                    child_rows.get(&child_rel).cloned()
-                } else {
-                    None
-                };
-                xml.push_str(
-                    &propstat(
-                        pool,
-                        user,
-                        root,
-                        username,
-                        &dav_base,
-                        &child,
-                        row,
-                        tree == DavTree::Staging,
-                        instance_id,
-                    )
-                    .await?,
-                );
-            }
+        let mut truncated = false;
+        walk_subtree(
+            pool,
+            user,
+            root,
+            username,
+            &dav_base,
+            abs,
+            &target_rel,
+            tree,
+            instance_id,
+            depth_level,
+            infinity,
+            &mut xml,
+            &mut truncated,
+        )
+        .await?;
+        if truncated {
+            tracing::warn!(
+                path = %abs.display(),
+                max_depth = PROPFIND_INFINITY_MAX_DEPTH,
+                "PROPFIND Depth:infinity truncated — deeper levels omitted"
+            );
         }
     }
     xml.push_str("</d:multistatus>");
@@ -1030,6 +1096,113 @@ async fn propfind(
     Ok(response
         .content_type("application/xml; charset=utf-8")
         .body(xml))
+}
+
+/// Recursively append PROPFIND responses for `dir`'s subtree (C-7).
+/// `budget` is how many more levels below `dir` may still be listed: each
+/// recursion consumes one. At `budget == 1` a child directory cannot be
+/// descended into; an `infinity` request then sets `truncated` so the
+/// caller can warn. `parent_rel` is `dir`'s index path (the
+/// `files_metadata.parent_path` key for the batched child-row lookup).
+#[allow(clippy::too_many_arguments)]
+async fn walk_subtree(
+    pool: &sqlx::SqlitePool,
+    user: &UserRow,
+    root: &Path,
+    username: &str,
+    dav_base: &str,
+    dir: &Path,
+    parent_rel: &str,
+    tree: DavTree,
+    instance_id: &str,
+    budget: u32,
+    infinity: bool,
+    xml: &mut String,
+    truncated: &mut bool,
+) -> Result<(), AppError> {
+    let meta = std::fs::metadata(dir).map_err(|e| fs_error(e, dir))?;
+    if !meta.is_dir() {
+        return Ok(());
+    }
+    let mut children: Vec<PathBuf> = std::fs::read_dir(dir)
+        .map_err(|e| fs_error(e, dir))?
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .collect();
+    children.sort();
+    // Batch one indexed query per directory for the whole listing: the old
+    // per-child lookup made every directory PROPFIND cost one query per
+    // entry (and the UI polls these constantly).
+    let child_rows: std::collections::HashMap<String, ListingRow> = if tree == DavTree::Files {
+        sqlx::query_as::<_, ListingRow>(
+            "SELECT rel_path, file_id, etag, favorite, size_bytes, is_dir, mime_type, mtime \
+                 FROM files_metadata \
+                 WHERE user_id = ? AND parent_path = ?",
+        )
+        .bind(&user.id)
+        .bind(parent_rel)
+        .fetch_all(pool)
+        .await?
+        .into_iter()
+        .map(|r| {
+            let key = r.rel_path.clone();
+            (key, r)
+        })
+        .collect()
+    } else {
+        std::collections::HashMap::new()
+    };
+    for child in children {
+        let child_rel = child
+            .strip_prefix(root)
+            .unwrap_or(&child)
+            .to_string_lossy()
+            .to_string();
+        let row = if tree == DavTree::Files {
+            child_rows.get(&child_rel).cloned()
+        } else {
+            None
+        };
+        xml.push_str(
+            &propstat(
+                pool,
+                user,
+                root,
+                username,
+                dav_base,
+                &child,
+                row,
+                tree == DavTree::Staging,
+                instance_id,
+            )
+            .await?,
+        );
+        let child_is_dir = std::fs::metadata(&child)
+            .map(|m| m.is_dir())
+            .unwrap_or(false);
+        if child_is_dir && budget > 1 {
+            // Recursive async fn: Box::pin breaks the infinite future size.
+            Box::pin(walk_subtree(
+                pool,
+                user,
+                root,
+                username,
+                dav_base,
+                &child,
+                &child_rel,
+                tree,
+                instance_id,
+                budget - 1,
+                infinity,
+                xml,
+                truncated,
+            ))
+            .await?;
+        } else if child_is_dir && infinity {
+            *truncated = true;
+        }
+    }
+    Ok(())
 }
 
 async fn put(
@@ -1657,9 +1830,20 @@ async fn copy_resource(
     // Recursive copy on disk, timestamps included. Blocking recursion goes
     // to a worker thread so a large tree copy does not stall the actix
     // worker for its duration.
+    //
+    // Item 12 (symlink-loop guard): symlinks are copied AS symlinks, never
+    // followed. Following them made a symlink cycle recurse forever, and a
+    // followed link could only point inside the jail anyway (resolve_within
+    // rejects escapes), so preserving the link loses nothing and a dangling
+    // link no longer fails the whole COPY.
     fn copy_tree(src: &Path, dst: &Path) -> Result<(), AppError> {
-        let meta = std::fs::metadata(src)?;
-        if meta.is_dir() {
+        let lmeta = std::fs::symlink_metadata(src)?;
+        if lmeta.file_type().is_symlink() {
+            let target = std::fs::read_link(src)?;
+            std::os::unix::fs::symlink(target, dst)?;
+            return Ok(());
+        }
+        if lmeta.is_dir() {
             std::fs::create_dir_all(dst)?;
             for entry in std::fs::read_dir(src)?.filter_map(|e| e.ok()) {
                 let child_src = entry.path();
@@ -1706,4 +1890,35 @@ async fn copy_resource(
         )));
     }
     Ok(HttpResponse::Created().finish())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::xml_escape;
+
+    /// The consolidated single-pass escape (O-2) must produce exactly what
+    /// the historical four-replace chain produced at every call site: the
+    /// escape set is `& < > "` and apostrophes are left alone.
+    #[test]
+    fn xml_escape_matches_the_historical_replace_chain() {
+        let samples = [
+            "plain",
+            "",
+            "a & b",
+            "<tag>",
+            "\"quoted\"",
+            "&amp; already",
+            "mixed <a href=\"x\">&'</a>",
+            "unicode ✓ ünïcödé 日本語",
+            "&&&<<<>>>\"\"\"",
+        ];
+        for s in samples {
+            let expected = s
+                .replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;")
+                .replace('"', "&quot;");
+            assert_eq!(xml_escape(s), expected, "input: {s:?}");
+        }
+    }
 }

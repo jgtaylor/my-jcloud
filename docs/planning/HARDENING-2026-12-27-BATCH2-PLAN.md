@@ -251,21 +251,21 @@ Neither agent: pushes, deploys, touches production (`cloud1.lan`), runs
 
 | Item | Owner | Status | Hash |
 |---|---|---|---|
-| 3 re-index batching (+C-3) | A | pending | |
-| 9 xml_escape single-pass | A | pending | |
-| chunked quota bypass | A | pending | |
-| N2 ServeMode | A | pending | |
-| N3 DavTarget | A | pending | |
-| S-2/C-6 mtime overflow | A | pending | |
-| C-7 Depth infinity | A | pending | |
-| S-3 paginate saturation | A | pending | |
-| P-8 index ETag | A | pending | |
-| C-10 token collision | A | pending | |
-| O-6 trashbin LIMIT | A | pending | |
-| symlink-loop guard | A | pending | |
-| O-3 redundant indexes | A | pending | |
-| P-10 SEARCH sort index | A | pending | |
-| photos comment handlers.rs:205 | A | pending | |
+| 3 re-index batching (+C-3) | A | DONE | 19f55f8 |
+| 9 xml_escape single-pass | A | DONE | 3a5d45f |
+| chunked quota bypass | A | DONE | 3614ee7 |
+| N2 ServeMode | A | DONE | aeb4a31 |
+| N3 DavTarget | A | DONE | 8244e8f |
+| S-2/C-6 mtime overflow | A | DONE | a608770 |
+| C-7 Depth infinity | A | DONE | 448493d |
+| S-3 paginate saturation | A | DONE | 73ed101 |
+| P-8 index ETag | A | DONE | 71bbb16 |
+| C-10 token collision | A | DONE | 4893c2c |
+| O-6 trashbin LIMIT | A | DONE | 2716b5c |
+| symlink-loop guard | A | DONE | 7534af5 |
+| O-3 redundant indexes | A | DONE | 944415a |
+| P-10 SEARCH sort index | A | DONE | 6d39844 |
+| photos comment handlers.rs:205 | A | DONE | 6bd48d4 |
 | N1 StagingOutcome | B | pending | |
 | N4 random_token dedup | B | pending | |
 | etag_list_matches unify | B | pending | |

@@ -208,6 +208,20 @@ fn short_hash(input: &str) -> String {
     hex::encode(&digest[..8])
 }
 
+/// File ETag from an already-fetched `stat`: hash of (mtime, size). The
+/// formula is identical to [`etag_of`]'s file branch, so a re-index that
+/// reuses the metadata it already paid for produces byte-identical rows
+/// (hardening batch 2, item 1: one stat per entry).
+fn file_etag(meta: &std::fs::Metadata) -> String {
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    format!("\"{}\"", short_hash(&format!("{}|{}", mtime, meta.len())))
+}
+
 /// Compute the (weak) ETag of a filesystem entry.
 ///
 /// Files: hash of (mtime, size) — one `stat`, O(1). Directories: hash of the
@@ -217,10 +231,20 @@ fn short_hash(input: &str) -> String {
 /// of the filesystem), and `etag_of` on a directory now only serves
 /// never-indexed entries and on-demand GET/MOVE/COPY responses.
 pub async fn etag_of(path: &Path) -> Result<String, AppError> {
-    etag_of_inner(path).await
+    etag_of_inner(path, 0).await
 }
 
-fn etag_of_inner(path: &Path) -> futures_util::future::BoxFuture<'_, Result<String, AppError>> {
+/// Item 12: recursion depth cap for on-demand directory ETags. A symlink
+/// cycle (`dir/loop -> dir`) makes every level resolve to the same content;
+/// past the cap the subtree collapses to a per-child `stat` instead of
+/// recursing (effectively) forever. Matches the WebDAV `Depth: infinity`
+/// bound.
+const ETAG_MAX_DEPTH: u32 = 64;
+
+fn etag_of_inner(
+    path: &Path,
+    depth: u32,
+) -> futures_util::future::BoxFuture<'_, Result<String, AppError>> {
     Box::pin(async move {
         let meta = tokio::fs::metadata(path).await?;
         if meta.is_dir() {
@@ -241,23 +265,46 @@ fn etag_of_inner(path: &Path) -> futures_util::future::BoxFuture<'_, Result<Stri
                 // failed child stat used to silently change the digest. A
                 // raced delete surfaces as an error here; the next PROPFIND
                 // recomputes against the settled state.
-                let child_etag = etag_of(&child).await?;
+                // Item 12: past the depth cap, collapse the subtree instead
+                // of recursing through a possible symlink cycle.
+                let child_etag = if depth >= ETAG_MAX_DEPTH {
+                    tracing::warn!(
+                        path = %child.display(),
+                        "etag_of: depth cap reached — collapsing deeper subtree (symlink cycle?)"
+                    );
+                    file_etag(&tokio::fs::metadata(&child).await?)
+                } else {
+                    etag_of_inner(&child, depth + 1).await?
+                };
                 children.push(format!("{name}:{child_etag}"));
             }
             Ok(format!("\"{}\"", short_hash(&children.join("|"))))
         } else {
-            let mtime = meta
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|d| d.as_secs())
-                .unwrap_or(0);
-            Ok(format!(
-                "\"{}\"",
-                short_hash(&format!("{}|{}", mtime, meta.len()))
-            ))
+            Ok(file_etag(&meta))
         }
     })
+}
+
+/// P-8: the indexed `(etag, size_bytes, mtime)` for `rel_path`, or `None`
+/// when unindexed. The caller compares size/mtime against a fresh stat and
+/// may then serve the stored etag directly: when they match, it is
+/// byte-identical to the one [`etag_of`] would recompute, so the SHA256 of
+/// `"mtime|size"` (and the second `stat` inside `etag_of`) is skipped on
+/// every conditional GET. Stale or missing rows fall back transparently.
+pub async fn index_etag(
+    pool: &sqlx::SqlitePool,
+    user_id: &str,
+    rel_path: &str,
+) -> Option<(String, i64, i64)> {
+    sqlx::query_as::<_, (String, i64, i64)>(
+        "SELECT etag, size_bytes, mtime FROM files_metadata WHERE user_id = ? AND rel_path = ?",
+    )
+    .bind(user_id)
+    .bind(rel_path)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten()
 }
 
 /// MIME type for a path (defaults to octet-stream).
@@ -302,10 +349,19 @@ pub async fn children_digest(
     .bind(dir_rel)
     .fetch_all(pool)
     .await?;
+    Ok(digest_children(&rows))
+}
+
+/// Digest a directory's children from already-fetched `(rel_path, etag)`
+/// rows: sort by name, join `name:etag` with `|`, hash. Exactly the shape
+/// [`etag_of`] produces for directories, so DB-computed and on-demand
+/// ETags agree — shared by [`children_digest`] and the batched re-index's
+/// bottom-up pass (hardening batch 2, item 1).
+fn digest_children(rows: &[(String, String)]) -> String {
     let mut children: Vec<(String, String)> = Vec::with_capacity(rows.len());
     for (rel, etag) in rows {
-        let name = rel.rsplit('/').next().unwrap_or(&rel).to_string();
-        children.push((name, etag));
+        let name = rel.rsplit('/').next().unwrap_or(rel).to_string();
+        children.push((name, etag.clone()));
     }
     children.sort();
     let joined: String = children
@@ -313,7 +369,7 @@ pub async fn children_digest(
         .map(|(name, etag)| format!("{name}:{etag}"))
         .collect::<Vec<_>>()
         .join("|");
-    Ok(format!("\"{}\"", short_hash(&joined)))
+    format!("\"{}\"", short_hash(&joined))
 }
 
 /// Recompute one directory row's ETag from its indexed children. Returns
@@ -446,7 +502,14 @@ pub async fn sync_entry_row(
     let meta = tokio::fs::metadata(abs_path).await?;
     let is_dir = meta.is_dir() as i8;
     let size = if meta.is_dir() { 0 } else { meta.len() as i64 };
-    let etag = etag_of(abs_path).await?;
+    // Single stat: a file's ETag comes from the metadata already in hand
+    // (same formula `etag_of` computes from a fresh stat); only
+    // directories still pay for the subtree walk.
+    let etag = if meta.is_dir() {
+        etag_of(abs_path).await?
+    } else {
+        file_etag(&meta)
+    };
     let mime = if is_dir == 1 {
         "httpd/unix-directory".to_string()
     } else {
@@ -497,6 +560,71 @@ pub async fn sync_entry(
     Ok(())
 }
 
+/// Rows per multi-row INSERT statement in the batched index paths. 500 rows
+/// × 9 columns = 4500 bind variables — far under SQLite's 250000-variable
+/// limit — and large enough to amortise parse/plan cost per chunk. Shared
+/// by [`sync_subtree`], [`restore_shares`] and the album membership
+/// restores (hardening batch 2, item 1).
+pub(crate) const INDEX_BATCH_CHUNK: usize = 500;
+
+/// One gathered `files_metadata` row, awaiting the batched multi-row INSERT.
+struct IndexRow {
+    rel_path: String,
+    parent_path: String,
+    etag: String,
+    mime: String,
+    size: i64,
+    is_dir: bool,
+    mtime: i64,
+}
+
+/// Flush gathered rows into `files_metadata` as multi-row INSERTs of at
+/// most [`INDEX_BATCH_CHUNK`] rows each, inside the caller's transaction.
+/// The `ON CONFLICT` upsert shape is identical to the old per-row upsert;
+/// `updated_at` is stamped once per call (the old code called `now_utc()`
+/// per row, so a slow walk spread one re-index across seconds of stamps).
+async fn flush_index_rows(
+    conn: &mut sqlx::SqliteConnection,
+    user_id: &str,
+    now: &str,
+    rows: &[IndexRow],
+) -> Result<(), AppError> {
+    for chunk in rows.chunks(INDEX_BATCH_CHUNK) {
+        let mut sql = String::from(
+            "INSERT INTO files_metadata (user_id, rel_path, parent_path, etag, mime_type, \
+             size_bytes, is_dir, updated_at, mtime) VALUES ",
+        );
+        for (i, _) in chunk.iter().enumerate() {
+            if i > 0 {
+                sql.push(',');
+            }
+            sql.push_str("(?, ?, ?, ?, ?, ?, ?, ?, ?)");
+        }
+        sql.push_str(
+            " ON CONFLICT(user_id, rel_path) DO UPDATE SET \
+             parent_path = excluded.parent_path, etag = excluded.etag, \
+             mime_type = excluded.mime_type, size_bytes = excluded.size_bytes, \
+             is_dir = excluded.is_dir, updated_at = excluded.updated_at, \
+             mtime = excluded.mtime",
+        );
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
+        for row in chunk {
+            query = query
+                .bind(user_id)
+                .bind(&row.rel_path)
+                .bind(&row.parent_path)
+                .bind(&row.etag)
+                .bind(&row.mime)
+                .bind(row.size)
+                .bind(row.is_dir as i8)
+                .bind(now)
+                .bind(row.mtime);
+        }
+        query.execute(&mut *conn).await?;
+    }
+    Ok(())
+}
+
 /// Recursively index the subtree beneath `sub`, computing user-relative
 /// paths against `root` (`sub` is normally `root` itself or a descendant).
 ///
@@ -506,6 +634,15 @@ pub async fn sync_entry(
 /// O(entries × depth × subtree) of per-entry propagation. Ancestors of `sub`
 /// are *not* touched; callers propagate them separately when the subtree's
 /// membership changed (MOVE/COPY/restore).
+///
+/// Hardening batch 2, item 1: the whole walk runs in ONE transaction and
+/// the gathered rows flush as multi-row INSERT chunks of
+/// [`INDEX_BATCH_CHUNK`] rows (instead of one autocommit per entry); each
+/// entry is stat'ed exactly once (file ETags come from the metadata in
+/// hand — the same formula [`etag_of`] computes from a fresh stat); and
+/// entries the walk cannot read are warned about and skipped instead of
+/// aborting the whole sync (C-3: a file that raced away between `read_dir`
+/// and `stat` no longer fails the re-index).
 pub async fn sync_subtree(
     pool: &SqlitePool,
     user_id: &str,
@@ -515,13 +652,55 @@ pub async fn sync_subtree(
     if !sub.exists() {
         return Ok(());
     }
+    let mut tx = pool.begin().await?;
+    let now = now_utc();
     let mut stack = vec![sub.to_path_buf()];
     let mut dir_rels: Vec<String> = Vec::new();
+    let mut batch: Vec<IndexRow> = Vec::new();
+    let mut dropped = 0usize;
+    // Item 12 (symlink-loop guard): canonicalised paths of every directory
+    // the walk has entered. A symlink cycle (`loop -> .` or deeper rings)
+    // otherwise sends the walk back through the same content once per path
+    // length — PATH_MAX stops it only after ~800 phantom levels. A revisit
+    // of an already-entered canonical path stops the descent with a warn;
+    // the entry itself is still indexed as a row.
+    let mut seen_dirs: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
+    if let Ok(canon) = sub.canonicalize() {
+        seen_dirs.insert(canon);
+    }
+
     while let Some(dir) = stack.pop() {
-        let mut dir_entries = tokio::fs::read_dir(&dir).await?;
+        let mut dir_entries = match tokio::fs::read_dir(&dir).await {
+            Ok(entries) => entries,
+            Err(err) => {
+                // C-3: an unreadable directory is skipped visibly, not
+                // silently, and does not abort the whole sync.
+                tracing::warn!(
+                    path = %dir.display(),
+                    %err,
+                    "re-index: unreadable directory, skipping its subtree"
+                );
+                dropped += 1;
+                continue;
+            }
+        };
         let mut entries: Vec<PathBuf> = Vec::new();
-        while let Some(entry) = dir_entries.next_entry().await? {
-            entries.push(entry.path());
+        loop {
+            match dir_entries.next_entry().await {
+                Ok(Some(entry)) => entries.push(entry.path()),
+                Ok(None) => break,
+                Err(err) => {
+                    // Entries gathered so far are still indexed; the rest
+                    // of this directory is skipped visibly (C-3).
+                    tracing::warn!(
+                        path = %dir.display(),
+                        %err,
+                        "re-index: directory iteration failed, indexing the entries gathered so far"
+                    );
+                    dropped += 1;
+                    break;
+                }
+            }
         }
         entries.sort();
         for entry in entries {
@@ -534,61 +713,101 @@ pub async fn sync_subtree(
                 .parent()
                 .map(|p| p.to_string_lossy().to_string())
                 .unwrap_or_default();
-            let meta = tokio::fs::metadata(&entry).await?;
-            let is_dir = meta.is_dir() as i8;
-            let size = if meta.is_dir() { 0 } else { meta.len() as i64 };
-            // Directory ETags are placeholders here; the bottom-up pass below
-            // overwrites them with digests of fully-indexed children.
-            let etag = if meta.is_dir() {
+            let meta = match tokio::fs::metadata(&entry).await {
+                Ok(meta) => meta,
+                Err(err) => {
+                    // C-3: a file raced away between read_dir and stat
+                    // (or is otherwise unreadable) — skip it visibly.
+                    tracing::warn!(
+                        path = %entry.display(),
+                        %err,
+                        "re-index: unreadable entry, skipping"
+                    );
+                    dropped += 1;
+                    continue;
+                }
+            };
+            let is_dir = meta.is_dir();
+            // Directory ETags are placeholders here; the bottom-up pass
+            // below overwrites them with digests of fully-indexed children.
+            // File ETags come from the metadata in hand — one stat per
+            // entry (item 1).
+            let etag = if is_dir {
                 String::new()
             } else {
-                etag_of(&entry).await?
+                file_etag(&meta)
             };
-            let mime = if is_dir == 1 {
+            let mime = if is_dir {
                 "httpd/unix-directory".to_string()
             } else {
                 mime_for(&entry)
             };
-            let now = now_utc();
-            let mtime = mtime_epoch(&meta);
-            sqlx::query(
-                "INSERT INTO files_metadata (user_id, rel_path, parent_path, etag, mime_type, \
-                 size_bytes, is_dir, updated_at, mtime) \
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) \
-                 ON CONFLICT(user_id, rel_path) DO UPDATE SET \
-                 parent_path = excluded.parent_path, etag = excluded.etag, \
-                 mime_type = excluded.mime_type, size_bytes = excluded.size_bytes, \
-                 is_dir = excluded.is_dir, updated_at = excluded.updated_at, \
-                 mtime = excluded.mtime",
-            )
-            .bind(user_id)
-            .bind(&rel)
-            .bind(&parent_path)
-            .bind(&etag)
-            .bind(&mime)
-            .bind(size)
-            .bind(is_dir)
-            .bind(&now)
-            .bind(mtime)
-            .execute(pool)
-            .await?;
-            if meta.is_dir() {
-                stack.push(entry);
-                dir_rels.push(rel);
+            batch.push(IndexRow {
+                rel_path: rel.clone(),
+                parent_path,
+                etag,
+                mime,
+                size: if is_dir { 0 } else { meta.len() as i64 },
+                is_dir,
+                mtime: mtime_epoch(&meta),
+            });
+            if batch.len() >= INDEX_BATCH_CHUNK {
+                flush_index_rows(&mut tx, user_id, &now, &batch).await?;
+                batch.clear();
+            }
+            if is_dir {
+                // Item 12: descend only into not-yet-entered canonical
+                // paths. A symlink whose target is an ancestor (or a ring)
+                // canonicalises to a path already in `seen_dirs` — skip the
+                // descent visibly; the row above still indexes the link.
+                let revisit = match entry.canonicalize() {
+                    Ok(canon) => !seen_dirs.insert(canon),
+                    // Unresolvable link (e.g. a self-loop): no subtree to walk.
+                    Err(_) => true,
+                };
+                if revisit {
+                    tracing::warn!(
+                        path = %entry.display(),
+                        "re-index: symlink cycle — not descending"
+                    );
+                    // The row above still exists; put it through the
+                    // bottom-up digest pass so it carries a real etag
+                    // instead of the empty placeholder.
+                    dir_rels.push(rel);
+                } else {
+                    stack.push(entry);
+                    dir_rels.push(rel);
+                }
             }
         }
     }
+    flush_index_rows(&mut tx, user_id, &now, &batch).await?;
     // Deepest directories first: each level sees its children's final ETags.
     dir_rels.sort_by_key(|rel| std::cmp::Reverse(rel.matches('/').count()));
     for rel in dir_rels {
-        let digest = children_digest(pool, user_id, &rel).await?;
+        let rows: Vec<(String, String)> = sqlx::query_as(
+            "SELECT rel_path, etag FROM files_metadata WHERE user_id = ? AND parent_path = ?",
+        )
+        .bind(user_id)
+        .bind(&rel)
+        .fetch_all(&mut *tx)
+        .await?;
+        let digest = digest_children(&rows);
         sqlx::query("UPDATE files_metadata SET etag = ? WHERE user_id = ? AND rel_path = ?")
             .bind(&digest)
             .bind(user_id)
             .bind(&rel)
-            .execute(pool)
+            .execute(&mut *tx)
             .await?;
     }
+    if dropped > 0 {
+        tracing::warn!(
+            dropped,
+            user_id,
+            "re-index completed with dropped entries (see per-entry warnings)"
+        );
+    }
+    tx.commit().await?;
     Ok(())
 }
 
@@ -757,6 +976,11 @@ pub async fn snapshot_shares(
 /// `from` get their prefix swapped to `to`. Shares whose item no longer
 /// exists are dropped (the file is genuinely gone), and token collisions
 /// (a row already back under another file) are skipped.
+///
+/// Hardening batch 2, item 1: the per-snapshot SELECT+INSERT pair is
+/// replaced by chunked `rel_path -> file_id` lookups and multi-row
+/// `INSERT ... ON CONFLICT DO NOTHING` chunks, all inside one transaction.
+/// The return value keeps its meaning: shares actually inserted.
 pub async fn restore_shares(
     pool: &SqlitePool,
     user_id: &str,
@@ -764,8 +988,10 @@ pub async fn restore_shares(
     from: &str,
     to: &str,
 ) -> Result<usize, AppError> {
-    let mut restored = 0usize;
-    for snap in snapshots {
+    // (snapshot index, rewritten rel_path) for every share whose item may
+    // survive the rebuild.
+    let mut targets: Vec<(usize, String)> = Vec::with_capacity(snapshots.len());
+    for (idx, snap) in snapshots.iter().enumerate() {
         let new_rel = if from.is_empty() {
             // Full re-index: paths are unchanged.
             snap.rel_path.clone()
@@ -780,36 +1006,127 @@ pub async fn restore_shares(
         } else {
             continue;
         };
-        let file_id: Option<i64> = sqlx::query_scalar(
-            "SELECT file_id FROM files_metadata WHERE user_id = ? AND rel_path = ?",
-        )
-        .bind(user_id)
-        .bind(&new_rel)
-        .fetch_optional(pool)
-        .await?;
-        let Some(file_id) = file_id else {
-            // The item did not survive the rebuild — its share is gone.
-            continue;
-        };
-        let inserted = sqlx::query(
-            "INSERT INTO public_shares (id, token, user_id, file_id, password_hash, \
-             expires_at, download_count, seq, created_at) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) \
-             ON CONFLICT(token) DO NOTHING",
-        )
-        .bind(&snap.id)
-        .bind(&snap.token)
-        .bind(user_id)
-        .bind(file_id)
-        .bind(&snap.password_hash)
-        .bind(&snap.expires_at)
-        .bind(snap.download_count)
-        .bind(snap.seq)
-        .bind(&snap.created_at)
-        .execute(pool)
-        .await?;
-        restored += inserted.rows_affected() as usize;
+        targets.push((idx, new_rel));
     }
+    if targets.is_empty() {
+        return Ok(0);
+    }
+
+    let mut tx = pool.begin().await?;
+
+    // Resolve rel_path -> file_id in chunked IN-list lookups.
+    let mut file_ids: std::collections::HashMap<String, i64> =
+        std::collections::HashMap::with_capacity(targets.len());
+    for chunk in targets.chunks(INDEX_BATCH_CHUNK) {
+        let mut sql = String::from(
+            "SELECT rel_path, file_id FROM files_metadata WHERE user_id = ? AND rel_path IN (",
+        );
+        for (i, _) in chunk.iter().enumerate() {
+            if i > 0 {
+                sql.push(',');
+            }
+            sql.push('?');
+        }
+        sql.push(')');
+        let mut query = sqlx::query_as::<_, (String, i64)>(sqlx::AssertSqlSafe(sql)).bind(user_id);
+        for (_, rel) in chunk {
+            query = query.bind(rel);
+        }
+        for (rel, file_id) in query.fetch_all(&mut *tx).await? {
+            file_ids.insert(rel, file_id);
+        }
+    }
+
+    // Multi-row inserts; shares whose file did not survive the rebuild stay
+    // dropped. Token collisions still skip (ON CONFLICT DO NOTHING),
+    // matching the old per-row semantics.
+    let insertable_all: Vec<(usize, i64)> = targets
+        .iter()
+        .filter_map(|(idx, rel)| file_ids.get(rel).map(|&file_id| (*idx, file_id)))
+        .collect();
+
+    // C-10: make token collisions visible instead of silently skipping
+    // them. The insert below keeps its deterministic first-wins resolution;
+    // every losing token gets a warn so the loss is diagnosable. An
+    // existing row whose id matches the snapshot's is the same share coming
+    // home — nothing lost, not warned.
+    {
+        let mut seen = std::collections::HashSet::with_capacity(insertable_all.len());
+        for (idx, _) in &insertable_all {
+            if !seen.insert(snapshots[*idx].token.as_str()) {
+                tracing::warn!(
+                    token = %snapshots[*idx].token,
+                    user_id,
+                    "public-share token duplicated inside a restore snapshot — \
+                     keeping the first share"
+                );
+            }
+        }
+        let snap_id_of: std::collections::HashMap<&str, &str> = insertable_all
+            .iter()
+            .map(|(idx, _)| (snapshots[*idx].token.as_str(), snapshots[*idx].id.as_str()))
+            .collect();
+        for chunk in insertable_all.chunks(INDEX_BATCH_CHUNK) {
+            let mut sql = String::from("SELECT token, id FROM public_shares WHERE token IN (");
+            for (i, _) in chunk.iter().enumerate() {
+                if i > 0 {
+                    sql.push(',');
+                }
+                sql.push('?');
+            }
+            sql.push(')');
+            let mut query = sqlx::query_as::<_, (String, String)>(sqlx::AssertSqlSafe(sql));
+            for (idx, _) in chunk {
+                query = query.bind(snapshots[*idx].token.as_str());
+            }
+            for (token, existing_id) in query.fetch_all(&mut *tx).await? {
+                if snap_id_of.get(token.as_str()).copied() == Some(existing_id.as_str()) {
+                    continue; // the same share coming home
+                }
+                tracing::warn!(
+                    token = %token,
+                    user_id,
+                    "public-share token collision on restore — keeping the \
+                     existing share, dropping the snapshot row"
+                );
+            }
+        }
+    }
+
+    let mut restored = 0usize;
+    for chunk in insertable_all.chunks(INDEX_BATCH_CHUNK) {
+        let insertable = chunk;
+        if insertable.is_empty() {
+            continue;
+        }
+        let mut sql = String::from(
+            "INSERT INTO public_shares (id, token, user_id, file_id, password_hash, \
+             expires_at, download_count, seq, created_at) VALUES ",
+        );
+        for (i, _) in insertable.iter().enumerate() {
+            if i > 0 {
+                sql.push(',');
+            }
+            sql.push_str("(?, ?, ?, ?, ?, ?, ?, ?, ?)");
+        }
+        sql.push_str(" ON CONFLICT(token) DO NOTHING");
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
+        for (idx, file_id) in insertable {
+            let snap = &snapshots[*idx];
+            query = query
+                .bind(&snap.id)
+                .bind(&snap.token)
+                .bind(user_id)
+                .bind(file_id)
+                .bind(&snap.password_hash)
+                .bind(&snap.expires_at)
+                .bind(snap.download_count)
+                .bind(snap.seq)
+                .bind(&snap.created_at);
+        }
+        restored += query.execute(&mut *tx).await?.rows_affected() as usize;
+    }
+    tx.commit().await?;
     Ok(restored)
 }
 

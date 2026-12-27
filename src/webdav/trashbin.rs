@@ -27,7 +27,7 @@ use crate::{
     },
     config::AppConfig,
     error::AppError,
-    webdav::storage,
+    webdav::{handlers::xml_escape, storage},
 };
 
 /// One `trashbin` row (as listed by PROPFIND).
@@ -39,26 +39,42 @@ struct TrashRow {
     deleted_at: String,
 }
 
-async fn fetch_rows(pool: &sqlx::SqlitePool, user_id: &str) -> Result<Vec<TrashRow>, AppError> {
-    let rows = sqlx::query_as::<_, (i64, String, i8, i64, String)>(
-        "SELECT id, original_path, is_dir, size_bytes, deleted_at \
-         FROM trashbin WHERE user_id = ? ORDER BY deleted_at DESC",
+/// O-6: cap on a single trashbin listing. Nextcloud clients cope with a
+/// truncated multistatus reported via `X-OC-Total-Files`.
+const TRASHBIN_LIST_LIMIT: i64 = 1000;
+
+/// Fetch a user's trashbin rows, newest first, capped at
+/// [`TRASHBIN_LIST_LIMIT`]. Returns the capped rows plus the *total* entry
+/// count (`COUNT(*) OVER ()`), so the caller can report truncation.
+async fn fetch_rows(
+    pool: &sqlx::SqlitePool,
+    user_id: &str,
+) -> Result<(Vec<TrashRow>, i64), AppError> {
+    let rows = sqlx::query_as::<_, (i64, String, i8, i64, String, i64)>(
+        "SELECT id, original_path, is_dir, size_bytes, deleted_at, \
+         COUNT(*) OVER () AS total \
+         FROM trashbin WHERE user_id = ? \
+         ORDER BY deleted_at DESC LIMIT ?",
     )
     .bind(user_id)
+    .bind(TRASHBIN_LIST_LIMIT)
     .fetch_all(pool)
     .await?;
-    Ok(rows
-        .into_iter()
-        .map(
-            |(id, original_path, is_dir, size_bytes, deleted_at)| TrashRow {
-                id,
-                original_path,
-                is_dir: is_dir == 1,
-                size_bytes,
-                deleted_at,
-            },
-        )
-        .collect())
+    let total = rows.first().map_or(0, |row| row.5);
+    Ok((
+        rows.into_iter()
+            .map(
+                |(id, original_path, is_dir, size_bytes, deleted_at, _)| TrashRow {
+                    id,
+                    original_path,
+                    is_dir: is_dir == 1,
+                    size_bytes,
+                    deleted_at,
+                },
+            )
+            .collect(),
+        total,
+    ))
 }
 
 /// Absolute path of a user's trashbin root
@@ -363,13 +379,6 @@ pub async fn restore(
     Ok(())
 }
 
-fn xml_escape(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-}
-
 /// Authenticate a trashbin request and verify path ownership.
 async fn authorize(
     req: &HttpRequest,
@@ -405,7 +414,8 @@ async fn list_trash(
          <d:getcontenttype>httpd/unix-directory</d:getcontenttype>\
          </d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>\n"
     ));
-    for row in fetch_rows(pool, user_id).await? {
+    let (rows, total) = fetch_rows(pool, user_id).await?;
+    for row in &rows {
         let name = row
             .original_path
             .rsplit('/')
@@ -418,13 +428,7 @@ async fn list_trash(
             "<d:resourcetype/>"
         };
         xml.push_str(&format!(
-            "<d:response><d:href>{base}/{}</d:href><d:propstat><d:prop>\
-             {resourcetype}\n         \
-             <d:displayname>{name}</d:displayname>\n         \
-             <d:getcontentlength>{size}</d:getcontentlength>\n         \
-             <d:getlastmodified>{deleted}</d:getlastmodified>\n         \
-             <oc:original-path>{original}</oc:original-path>\n         \
-             </d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>\n",
+            "<d:response><d:href>{base}/{}</d:href><d:propstat><d:prop>\\\n             {resourcetype}\\n         \\\n             <d:displayname>{name}</d:displayname>\\n         \\\n             <d:getcontentlength>{size}</d:getcontentlength>\\n         \\\n             <d:getlastmodified>{deleted}</d:getlastmodified>\\n         \\\n             <oc:original-path>{original}</oc:original-path>\\n         \\\n             </d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>\\n",
             row.id,
             name = xml_escape(&name),
             size = row.size_bytes,
@@ -433,10 +437,14 @@ async fn list_trash(
         ));
     }
     xml.push_str("</d:multistatus>");
-    Ok(HttpResponse::Ok()
-        .status(actix_web::http::StatusCode::MULTI_STATUS)
-        .content_type("application/xml; charset=utf-8")
-        .body(xml))
+    let mut resp = HttpResponse::Ok();
+    resp.status(actix_web::http::StatusCode::MULTI_STATUS);
+    resp.content_type("application/xml; charset=utf-8");
+    // O-6: a truncated listing reports the true entry count.
+    if total > rows.len() as i64 {
+        resp.insert_header(("X-OC-Total-Files", total.to_string()));
+    }
+    Ok(resp.body(xml))
 }
 
 /// `PROPFIND|DELETE /remote.php/dav/trashbin/<user>`
@@ -547,7 +555,15 @@ pub async fn trashbin_entry(
                 // carries ETag/Last-Modified and honors `Range` (the old
                 // hand-rolled response advertised Accept-Ranges but ignored
                 // Range, so resume-after-interrupt restarted from scratch).
-                crate::webdav::handlers::serve(req.headers(), path, false).await
+                crate::webdav::handlers::serve(
+                    req.headers(),
+                    path,
+                    crate::webdav::handlers::ServeMode::Get,
+                    // Trashbin entries are not in `files_metadata` under the
+                    // user's tree; always compute from the stat.
+                    None,
+                )
+                .await
             }
             "PUT" => {
                 restore(pool.get_ref(), &user, &config, entry).await?;

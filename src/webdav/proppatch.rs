@@ -7,7 +7,7 @@
 use actix_web::HttpResponse;
 use quick_xml::{events::Event, reader::Reader};
 
-use crate::{auth::users::UserRow, error::AppError};
+use crate::{auth::users::UserRow, error::AppError, webdav::handlers::xml_escape};
 
 /// One `<set>`/`<remove>` operation on a property.
 struct Operation {
@@ -159,11 +159,4 @@ pub(crate) async fn handle(
     Ok(response
         .content_type("application/xml; charset=utf-8")
         .body(xml))
-}
-
-fn xml_escape(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
 }

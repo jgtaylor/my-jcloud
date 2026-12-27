@@ -695,6 +695,515 @@ async fn chunked_upload_assembly() {
     server._handle.abort();
 }
 
+/// The assembly MOVE itself must honour the quota (batch-2 item: chunked
+/// -assembly quota bypass, SEC-ARCH-REVIEW.md:79). Chunks stage without
+/// counting; if the quota shrinks below the assembled total before the
+/// final MOVE, the MOVE rejects 507, removes the assembled file, and
+/// leaks no quota (C-4's `try_adjust_used_bytes` gate).
+#[actix_web::test]
+async fn chunked_assembly_over_quota_rejected() {
+    let data_dir = temp_data_dir("chunkquota");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let (username, password, user_id) = seed_user(&server, "chunkquota").await;
+    let auth = basic(&username, &password);
+    let auth_slice: [(String, String); 1] = [(auth.0.clone(), auth.1.clone())];
+    let pool = db::init_pool(&server.data_dir).await.expect("pool");
+
+    // 100-byte quota; stage an 80-byte upload, then shrink the quota to
+    // 50 before the assembly MOVE (simulates concurrent consumption).
+    sqlx::query("UPDATE users SET quota_bytes = 100 WHERE id = ?")
+        .bind(&user_id)
+        .execute(&pool)
+        .await
+        .expect("set quota");
+
+    let chunk = b"C".repeat(40);
+    let total = (chunk.len() * 2).to_string();
+    let (status, _) = http(
+        server.addr,
+        "MKCOL",
+        "/remote.php/dav/uploads/chunkquota/merge-1",
+        &[
+            (auth.0.as_str(), auth.1.as_str()),
+            ("OC-Total-Length", total.as_str()),
+            ("Destination", "/remote.php/dav/files/chunkquota/merged.bin"),
+        ],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 201, "MKCOL staging session");
+
+    for (part, offset) in [("00001", "0"), ("00002", "40")] {
+        let path = format!("/remote.php/dav/uploads/chunkquota/merge-1/{part}");
+        let (status, _) = http(
+            server.addr,
+            "PUT",
+            &path,
+            &[
+                (auth.0.as_str(), auth.1.as_str()),
+                ("OC-Chunk-Offset", offset),
+                ("OC-Total-Length", total.as_str()),
+            ],
+            &chunk,
+        )
+        .await;
+        assert_eq!(status, 201, "PUT part {part}");
+    }
+
+    // Staging never counted toward quota.
+    let used: i64 = sqlx::query_scalar("SELECT used_bytes FROM users WHERE id = ?")
+        .bind(&user_id)
+        .fetch_one(&pool)
+        .await
+        .expect("used_bytes");
+    assert_eq!(used, 0, "staging chunks never counted");
+
+    sqlx::query("UPDATE users SET quota_bytes = 50 WHERE id = ?")
+        .bind(&user_id)
+        .execute(&pool)
+        .await
+        .expect("shrink quota");
+
+    // 80-byte assembly against a 50-byte quota -> 507 at the MOVE.
+    let (status, _) = http(
+        server.addr,
+        "MOVE",
+        "/remote.php/dav/uploads/chunkquota/merge-1/.file",
+        &[
+            (auth.0.as_str(), auth.1.as_str()),
+            ("Destination", "/remote.php/dav/files/chunkquota/merged.bin"),
+        ],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 507, "assembly over quota -> 507, got {status}");
+
+    // No quota leak, no phantom file or index row.
+    let used: i64 = sqlx::query_scalar("SELECT used_bytes FROM users WHERE id = ?")
+        .bind(&user_id)
+        .fetch_one(&pool)
+        .await
+        .expect("used_bytes");
+    assert_eq!(used, 0, "no quota leak after rejected assembly");
+
+    let (status, _) = http(
+        server.addr,
+        "GET",
+        "/remote.php/dav/files/chunkquota/merged.bin",
+        &auth_slice,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 404, "rejected assembly leaves no file");
+
+    let rows: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM files_metadata WHERE user_id = ? AND rel_path = 'merged.bin'",
+    )
+    .bind(&user_id)
+    .fetch_one(&pool)
+    .await
+    .expect("count");
+    assert_eq!(rows, 0, "no phantom index row");
+
+    server._handle.abort();
+}
+
+/// X-OC-Mtime overflow edge (batch-2 item S-2/C-6): a client-supplied
+/// value outside i64 range must be rejected deterministically (400)
+/// instead of saturating into the `-i64::MIN` debug panic or a silently
+/// absurd mtime (NaN -> epoch 0, 1e30 -> i64::MAX).
+#[actix_web::test]
+async fn x_oc_mtime_out_of_range_rejected() {
+    let data_dir = temp_data_dir("ocmtime");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let (username, password, _user_id) = seed_user(&server, "ocmtime").await;
+    let auth = basic(&username, &password);
+
+    // Control: a normal epoch-seconds value is accepted.
+    let (status, _) = http(
+        server.addr,
+        "PUT",
+        "/remote.php/dav/files/ocmtime/control.bin",
+        &[
+            ("Authorization", auth.1.as_str()),
+            ("X-OC-Mtime", "1700000000"),
+        ],
+        b"control",
+    )
+    .await;
+    assert_eq!(status, 201, "normal X-OC-Mtime accepted, got {status}");
+
+    for (value, name) in [
+        ("-1e30", "neg-overflow.bin"), // saturates to i64::MIN; -i64::MIN panics
+        ("1e30", "pos-overflow.bin"),  // saturates to i64::MAX; absurd mtime
+        ("NaN", "nan.bin"),            // silently becomes epoch 0
+        ("inf", "inf.bin"),            // saturates to i64::MAX
+    ] {
+        let path = format!("/remote.php/dav/files/ocmtime/{name}");
+        let (status, _) = http(
+            server.addr,
+            "PUT",
+            &path,
+            &[("Authorization", auth.1.as_str()), ("X-OC-Mtime", value)],
+            b"x",
+        )
+        .await;
+        assert_eq!(status, 400, "X-OC-Mtime {value} -> 400, got {status}");
+    }
+
+    server._handle.abort();
+}
+
+/// S-3: the paginate arithmetic must saturate — an `X-NC-Paginate-Count`
+/// at i64::MAX used to overflow `count + 1` and panic the handler instead
+/// of answering 207 with the full result set.
+#[actix_web::test]
+async fn report_search_paginate_count_saturates() {
+    let data_dir = temp_data_dir("s3-paginate");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let (username, password, _) = seed_user(&server, "s3pag").await;
+    let auth = basic(&username, &password);
+    let auth_slice: [(String, String); 1] = [(auth.0.clone(), auth.1.clone())];
+
+    for name in ["alpha.txt", "beta.txt"] {
+        let (status, _) = http(
+            server.addr,
+            "PUT",
+            &format!("/remote.php/dav/files/s3pag/{name}"),
+            &auth_slice,
+            b"x",
+        )
+        .await;
+        assert_eq!(status, 201, "PUT {name}, got {status}");
+    }
+
+    let body = br#"<?xml version="1.0" encoding="utf-8" ?>
+<oc:searchrequest xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns">
+  <oc:search>
+    <d:where>
+      <d:like>
+        <d:prop><d:displayname/></d:prop>
+        <d:literal>%txt%</d:literal>
+      </d:like>
+    </d:where>
+  </oc:search>
+</oc:searchrequest>"#
+        .to_vec();
+    let (status, resp_headers, resp) = http_with_headers(
+        server.addr,
+        "REPORT",
+        "/remote.php/dav/files/s3pag",
+        &[
+            (auth.0.as_str(), auth.1.as_str()),
+            ("X-NC-Paginate", "true"),
+            ("X-NC-Paginate-Count", "9223372036854775807"),
+        ],
+        &body,
+    )
+    .await;
+    assert_eq!(
+        status, 207,
+        "i64::MAX paginate count -> 207, got {status} ({resp_headers})"
+    );
+    let xml = String::from_utf8_lossy(&resp);
+    assert!(
+        xml.contains("alpha.txt") && xml.contains("beta.txt"),
+        "both hits: {xml}"
+    );
+    // The page covers every row, so no next-page token may be emitted.
+    assert!(
+        !resp_headers.contains("X-NC-Paginate-Token"),
+        "no pagination token when the page is complete: {resp_headers}"
+    );
+
+    server._handle.abort();
+}
+
+/// O-6: the trashbin listing is capped; a truncated multistatus reports
+/// the full entry count via `X-OC-Total-Files` (Nextcloud's convention).
+#[actix_web::test]
+async fn trashbin_listing_capped_with_total_header() {
+    let data_dir = temp_data_dir("o6-trashbin");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let (username, password, user_id) = seed_user(&server, "o6trash").await;
+    let auth = basic(&username, &password);
+    let auth_slice: [(String, String); 1] = [(auth.0.clone(), auth.1.clone())];
+
+    // One real entry via DELETE, then enough direct rows to exceed the cap.
+    let (status, _) = http(
+        server.addr,
+        "PUT",
+        "/remote.php/dav/files/o6trash/victim.txt",
+        &auth_slice,
+        b"data",
+    )
+    .await;
+    assert_eq!(status, 201, "PUT, got {status}");
+    let (status, _) = http(
+        server.addr,
+        "DELETE",
+        "/remote.php/dav/files/o6trash/victim.txt",
+        &auth_slice,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 204, "DELETE, got {status}");
+
+    let pool = db::init_pool(&server.data_dir).await.expect("pool");
+    for i in 0..1000 {
+        sqlx::query(
+            "INSERT INTO trashbin (user_id, original_path, storage_path, is_dir, \
+             size_bytes, deleted_at, expires_at) VALUES (?, ?, ?, 0, 1, ?, '2099-01-01T00:00:00Z')",
+        )
+        .bind(&user_id)
+        .bind(format!("fake-{i}.txt"))
+        .bind(format!("/tmp/o6-trashbin/{i}"))
+        .bind(format!("2026-12-27T00:{:02}:{:02}Z", i / 60, i % 60))
+        .execute(&pool)
+        .await
+        .expect("insert trashbin row");
+    }
+
+    let (status, head, body) = http_with_headers(
+        server.addr,
+        "PROPFIND",
+        "/remote.php/dav/trashbin/o6trash/trash",
+        &auth_slice,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 207, "PROPFIND, got {status}");
+    let xml = String::from_utf8_lossy(&body);
+    let responses = xml.matches("<d:response>").count();
+    assert_eq!(responses, 1001, "entry responses, got {responses}");
+
+    // 1001 entries exceed the 1000 cap: the listing truncates and says so.
+    let total = head
+        .lines()
+        .find_map(|l| {
+            let (k, v) = l.split_once(':')?;
+            k.eq_ignore_ascii_case("x-oc-total-files")
+                .then(|| v.trim().to_string())
+        })
+        .expect("X-OC-Total-Files header on a truncated listing");
+    assert_eq!(total, "1001", "total count, got {total}");
+
+    server._handle.abort();
+}
+
+/// C-10: token collisions on restore must resolve deterministically
+/// (first-wins) — this pins the resolution the `tracing::warn` reports: a
+/// token duplicated inside a snapshot keeps the first share; a token
+/// already held by an existing row keeps that row.
+#[actix_web::test]
+async fn restore_shares_token_collisions_first_wins() {
+    let data_dir = temp_data_dir("c10-shares");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let (username, password, user_id) = seed_user(&server, "c10shares").await;
+    let auth = basic(&username, &password);
+    let auth_slice: [(String, String); 1] = [(auth.0.clone(), auth.1.clone())];
+
+    // An indexed file for the share FK.
+    let (status, _) = http(
+        server.addr,
+        "PUT",
+        "/remote.php/dav/files/c10shares/doc.txt",
+        &auth_slice,
+        b"data",
+    )
+    .await;
+    assert_eq!(status, 201, "PUT, got {status}");
+
+    let pool = db::init_pool(&server.data_dir).await.expect("pool");
+    let file_id: i64 =
+        sqlx::query_scalar("SELECT file_id FROM files_metadata WHERE user_id = ? AND rel_path = ?")
+            .bind(&user_id)
+            .bind("doc.txt")
+            .fetch_one(&pool)
+            .await
+            .expect("file id");
+
+    let snap = |id: &str, token: &str| webdav::storage::ShareSnapshot {
+        id: id.to_string(),
+        token: token.to_string(),
+        seq: None,
+        rel_path: "doc.txt".to_string(),
+        password_hash: None,
+        expires_at: None,
+        download_count: 0,
+        created_at: "2026-12-27T00:00:00Z".to_string(),
+    };
+
+    // An existing row already holds token "taken" (id "old").
+    sqlx::query(
+        "INSERT INTO public_shares (id, token, user_id, file_id, download_count, \
+         created_at) VALUES ('old', 'taken', ?, ?, 0, '2026-01-01T00:00:00Z')",
+    )
+    .bind(&user_id)
+    .bind(file_id)
+    .execute(&pool)
+    .await
+    .expect("seed existing share");
+
+    let restored = webdav::storage::restore_shares(
+        &pool,
+        &user_id,
+        &[
+            snap("new", "taken"), // collides with the existing row
+            snap("a", "dup"),     // duplicated inside the snapshot …
+            snap("b", "dup"),     // … first-wins keeps "a"
+        ],
+        "",
+        "",
+    )
+    .await
+    .expect("restore_shares");
+
+    // Only the first-wins row lands: "old" keeps "taken", "a" keeps "dup";
+    // "new" and "b" both lose their ON CONFLICT.
+    assert_eq!(restored, 1, "restored count, got {restored}");
+    let ids: Vec<String> =
+        sqlx::query_scalar("SELECT id FROM public_shares WHERE user_id = ? ORDER BY token")
+            .bind(&user_id)
+            .fetch_all(&pool)
+            .await
+            .expect("share ids");
+    assert_eq!(
+        ids,
+        vec!["a".to_string(), "old".to_string()],
+        "collision resolution"
+    );
+
+    server._handle.abort();
+}
+
+/// P-8: the ETag a client sees must be stable across GET/PROPFIND — the
+/// index-served etag and the stat-computed one must agree byte-for-byte,
+/// and conditional GETs must 304 against them.
+#[actix_web::test]
+async fn etag_stable_across_get_and_propfind() {
+    let data_dir = temp_data_dir("p8-etag");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let (username, password, _) = seed_user(&server, "p8etag").await;
+    let auth = basic(&username, &password);
+    let auth_slice: [(String, String); 1] = [(auth.0.clone(), auth.1.clone())];
+
+    let (status, _) = http(
+        server.addr,
+        "PUT",
+        "/remote.php/dav/files/p8etag/stable.txt",
+        &auth_slice,
+        b"hello",
+    )
+    .await;
+    assert_eq!(status, 201, "PUT, got {status}");
+
+    // The GET ETag is stable across repeated requests.
+    let get_etag = || {
+        let (addr, auth_slice) = (server.addr, &auth_slice);
+        async move {
+            let (status, head, _) = http_with_headers(
+                addr,
+                "GET",
+                "/remote.php/dav/files/p8etag/stable.txt",
+                auth_slice,
+                b"",
+            )
+            .await;
+            assert_eq!(status, 200, "GET, got {status}");
+            head.lines()
+                .find_map(|l| {
+                    let (k, v) = l.split_once(':')?;
+                    k.eq_ignore_ascii_case("etag").then(|| v.trim().to_string())
+                })
+                .expect("ETag header on GET")
+        }
+    };
+    let etag1 = get_etag().await;
+    let etag2 = get_etag().await;
+    assert_eq!(etag1, etag2, "ETag stable across GETs");
+
+    // A conditional GET 304s against it.
+    let (status, _, _) = http_with_headers(
+        server.addr,
+        "GET",
+        "/remote.php/dav/files/p8etag/stable.txt",
+        &[
+            ("If-None-Match", etag1.as_str()),
+            (auth.0.as_str(), auth.1.as_str()),
+        ],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 304, "conditional GET, got {status}");
+
+    // PROPFIND reports the same etag for the same file.
+    let (status, body) = http(
+        server.addr,
+        "PROPFIND",
+        "/remote.php/dav/files/p8etag",
+        &[("Depth", "1"), (auth.0.as_str(), auth.1.as_str())],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 207, "PROPFIND, got {status}");
+    let xml = String::from_utf8_lossy(&body);
+    assert!(
+        xml.contains(&etag1),
+        "PROPFIND oc:etag == GET ETag ({etag1}): {xml}"
+    );
+
+    server._handle.abort();
+}
+
+/// C-7: `Depth: infinity` used to walk exactly one level, so nested
+/// children never appeared in the response. It must now return the full
+/// nested subtree (bounded at PROPFIND_INFINITY_MAX_DEPTH levels).
+#[actix_web::test]
+async fn propfind_infinity_returns_nested_children() {
+    let data_dir = temp_data_dir("depthinf");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let (username, password, _user_id) = seed_user(&server, "depthinf").await;
+    let auth = basic(&username, &password);
+
+    // Nested structure written straight to disk: a/b/c.txt.
+    let files = data_dir.path().join("users/depthinf/files");
+    std::fs::create_dir_all(files.join("a/b")).expect("mkdir");
+    std::fs::write(files.join("a/b/c.txt"), b"deep").expect("write");
+
+    // Depth: 1 lists the immediate child directory only.
+    let (status, body) = http(
+        server.addr,
+        "PROPFIND",
+        "/remote.php/dav/files/depthinf/a",
+        &[("Depth", "1"), (auth.0.as_str(), auth.1.as_str())],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 207, "PROPFIND Depth:1, got {status}");
+    let xml = String::from_utf8_lossy(&body);
+    assert!(xml.contains("<d:collection"), "Depth:1 lists the child dir");
+    assert!(!xml.contains("c.txt"), "Depth:1 must not recurse: {xml}");
+
+    // Depth: infinity returns the nested child too.
+    let (status, body) = http(
+        server.addr,
+        "PROPFIND",
+        "/remote.php/dav/files/depthinf/a",
+        &[("Depth", "infinity"), (auth.0.as_str(), auth.1.as_str())],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 207, "PROPFIND Depth:infinity, got {status}");
+    let xml = String::from_utf8_lossy(&body);
+    assert!(
+        xml.contains("c.txt"),
+        "Depth:infinity returns the nested child: {xml}"
+    );
+
+    server._handle.abort();
+}
+
 /// Quota enforcement: mid-write PUT over the limit is rejected with 507,
 /// and a chunked upload whose declared OC-Total-Length exceeds the quota is
 /// rejected up front (also 507, per real Nextcloud's QuotaPlugin).
@@ -3498,6 +4007,191 @@ async fn search_getlastmodified_is_filesystem_mtime_not_index_time() {
     assert!(
         !bounded.contains("newer.jpg"),
         "2016 file outside the bound: {bounded}"
+    );
+
+    server._handle.abort();
+}
+
+/// Hardening batch 2, item 1 (O-1 batching + C-3 resilience): a large
+/// re-index must (a) survive an entry that raced away between read_dir and
+/// stat — a dangling symlink is skipped, not fatal — (b) index every
+/// statted entry across 500-row multi-row INSERT chunk boundaries, and
+/// (c) carry public shares and album memberships through the
+/// snapshot -> remove -> sync -> restore cycle (C-1 ordering) at scale.
+#[actix_web::test]
+async fn reindex_batched_survives_races_at_scale() {
+    let data_dir = temp_data_dir("reindex-batched");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let (_username, _password, user_id) = seed_user(&server, "walter").await;
+    let files_root = data_dir.path().join("users").join("walter").join("files");
+    std::fs::create_dir_all(files_root.join("sub")).expect("mkdir sub");
+
+    // 1200 files written straight to disk (no HTTP round trips): this
+    // crosses two 500-row multi-row INSERT chunk boundaries plus a
+    // remainder, and exercises the single-stat ETag path.
+    for i in 0..1200 {
+        std::fs::write(
+            files_root.join(format!("bulk-{i:04}.txt")),
+            format!("body {i}"),
+        )
+        .expect("write bulk file");
+    }
+    // One nested directory with one file inside it: the bottom-up
+    // directory-digest pass has work to do.
+    std::fs::write(files_root.join("sub").join("nested.txt"), "nested").expect("write nested");
+    // A dangling symlink: `metadata` follows it and fails with ENOENT.
+    // Pre-fix this aborts the whole sync; post-fix it is skipped (C-3).
+    std::os::unix::fs::symlink("nowhere-at-all", files_root.join("dangling.lnk")).expect("symlink");
+
+    let pool = db::init_pool(&server.data_dir).await.expect("pool");
+
+    // First sync: index everything so the share and membership have real
+    // file ids to point at.
+    webdav::storage::sync_tree(&pool, &user_id, &files_root)
+        .await
+        .expect("first sync");
+    let etag_before: String =
+        sqlx::query_scalar("SELECT etag FROM files_metadata WHERE user_id = ? AND rel_path = ?")
+            .bind(&user_id)
+            .bind("bulk-0000.txt")
+            .fetch_one(&pool)
+            .await
+            .expect("etag before");
+
+    // A public share and an album membership on bulk-0000.txt: both
+    // reference files_metadata.file_id and die with the rows when the
+    // re-index removes them (FK cascades, migrations 0001/0008).
+    let file_id: i64 =
+        sqlx::query_scalar("SELECT file_id FROM files_metadata WHERE user_id = ? AND rel_path = ?")
+            .bind(&user_id)
+            .bind("bulk-0000.txt")
+            .fetch_one(&pool)
+            .await
+            .expect("file_id");
+    let now = auth::users::now_utc();
+    sqlx::query(
+        "INSERT INTO public_shares (id, token, user_id, file_id, password_hash, \
+         expires_at, download_count, seq, created_at) \
+         VALUES (?, ?, ?, ?, NULL, NULL, 0, ?, ?)",
+    )
+    .bind("share-batch-1")
+    .bind("tok-batch-1")
+    .bind(&user_id)
+    .bind(file_id)
+    .bind(1i64)
+    .bind(&now)
+    .execute(&pool)
+    .await
+    .expect("share insert");
+    sqlx::query("INSERT INTO photos_albums (user_id, name, created_at) VALUES (?, ?, ?)")
+        .bind(&user_id)
+        .bind("BatchAlbum")
+        .bind(&now)
+        .execute(&pool)
+        .await
+        .expect("album insert");
+    let album_id: i64 = sqlx::query_scalar(
+        "SELECT id FROM photos_albums WHERE user_id = ? AND name = 'BatchAlbum'",
+    )
+    .bind(&user_id)
+    .fetch_one(&pool)
+    .await
+    .expect("album_id");
+    sqlx::query("INSERT INTO photos_album_members (album_id, file_id, added_at) VALUES (?, ?, ?)")
+        .bind(album_id)
+        .bind(file_id)
+        .bind(&now)
+        .execute(&pool)
+        .await
+        .expect("member insert");
+
+    // The destructive cycle the admin reindex runs (C-1 ordering):
+    // snapshot -> remove (cascades shares + members away) -> sync ->
+    // restore.
+    let shares = webdav::storage::snapshot_shares(&pool, &user_id, "")
+        .await
+        .expect("snapshot shares");
+    let members = webdav::albums::snapshot_memberships(&pool, &user_id)
+        .await
+        .expect("snapshot memberships");
+    webdav::storage::remove_metadata(&pool, &user_id, "")
+        .await
+        .expect("remove");
+    // RED pre-fix: the dangling symlink aborts the whole walk here.
+    webdav::storage::sync_tree(&pool, &user_id, &files_root)
+        .await
+        .expect("re-index");
+    let restored_shares = webdav::storage::restore_shares(&pool, &user_id, &shares, "", "")
+        .await
+        .expect("restore shares");
+    let restored_members = webdav::albums::restore_memberships(&pool, &user_id, &members)
+        .await
+        .expect("restore memberships");
+
+    assert_eq!(restored_shares, 1, "the share must survive the re-index");
+    assert_eq!(
+        restored_members, 1,
+        "the membership must survive the re-index"
+    );
+
+    // Every statted entry is indexed exactly once; the unreadable one is
+    // skipped, not fatal and not indexed either: 1200 bulk + 1 nested file
+    // + 1 directory row.
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM files_metadata WHERE user_id = ?")
+        .bind(&user_id)
+        .fetch_one(&pool)
+        .await
+        .expect("row count");
+    assert_eq!(
+        count, 1202,
+        "1201 files + 1 directory, dangling symlink skipped"
+    );
+    let dangling: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM files_metadata WHERE user_id = ? AND rel_path = ?",
+    )
+    .bind(&user_id)
+    .bind("dangling.lnk")
+    .fetch_one(&pool)
+    .await
+    .expect("dangling count");
+    assert_eq!(dangling, 0);
+
+    // The single-stat refactor must not change file ETags (same formula).
+    let etag_after: String =
+        sqlx::query_scalar("SELECT etag FROM files_metadata WHERE user_id = ? AND rel_path = ?")
+            .bind(&user_id)
+            .bind("bulk-0000.txt")
+            .fetch_one(&pool)
+            .await
+            .expect("etag after");
+    assert_eq!(
+        etag_before, etag_after,
+        "re-index ETags must stay wire-identical"
+    );
+
+    // The share still resolves to the recreated row.
+    let share_rel: Option<String> = sqlx::query_scalar(
+        "SELECT fm.rel_path FROM public_shares ps \
+         JOIN files_metadata fm ON fm.file_id = ps.file_id WHERE ps.token = ?",
+    )
+    .bind("tok-batch-1")
+    .fetch_optional(&pool)
+    .await
+    .expect("share join");
+    assert_eq!(share_rel.as_deref(), Some("bulk-0000.txt"));
+
+    // Directory ETags: the bottom-up pass fills them with real digests,
+    // not the empty placeholder.
+    let dir_etag: String =
+        sqlx::query_scalar("SELECT etag FROM files_metadata WHERE user_id = ? AND rel_path = ?")
+            .bind(&user_id)
+            .bind("sub")
+            .fetch_one(&pool)
+            .await
+            .expect("dir etag");
+    assert!(
+        dir_etag.starts_with('"') && dir_etag.len() > 2,
+        "bottom-up pass must fill directory ETags"
     );
 
     server._handle.abort();
@@ -6432,6 +7126,104 @@ async fn like_wildcards_do_not_match_siblings() {
         sib_row.as_deref(),
         Some("100X0_test/f.txt"),
         "the sibling's share survived the MOVE (restore_shares remap)"
+    );
+
+    server._handle.abort();
+}
+
+/// Hardening batch 2, item 12 (symlink-loop guard): a self-referential
+/// symlink (`loop -> .`) used to make every re-index walk descend through
+/// the link once per path length — `sync_subtree` stat'ed through it, saw a
+/// directory, and pushed it again. PATH_MAX eventually stops that with an
+/// ENAMETOOLONG, but only after indexing ~800 phantom `loop/...` levels per
+/// cycle. The walk now recognises canonicalised-path revisits and stops at
+/// the first one, indexing the real entries around the cycle.
+#[actix_web::test]
+async fn symlink_cycle_reindex_terminates() {
+    let data_dir = temp_data_dir("symlink-cycle");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let (username, _password, user_id) = seed_user(&server, "loopuser").await;
+    let files_root = data_dir.path().join("users").join(&username).join("files");
+    std::fs::write(files_root.join("real.txt"), b"real").expect("real file");
+    std::os::unix::fs::symlink(".", files_root.join("loop")).expect("self-referential symlink");
+
+    let pool = db::init_pool(&server.data_dir).await.expect("pool");
+    let reindex = webdav::storage::sync_tree(&pool, &user_id, &files_root);
+    tokio::time::timeout(std::time::Duration::from_secs(20), reindex)
+        .await
+        .expect("re-index must not hang on the symlink cycle")
+        .expect("re-index completes");
+
+    // The real entry is indexed...
+    let indexed: Option<String> = sqlx::query_scalar(
+        "SELECT rel_path FROM files_metadata WHERE user_id = ? AND rel_path = ?",
+    )
+    .bind(&user_id)
+    .bind("real.txt")
+    .fetch_optional(&pool)
+    .await
+    .expect("index lookup");
+    assert_eq!(indexed.as_deref(), Some("real.txt"), "real.txt indexed");
+
+    // ...and the cycle produces no phantom levels below `loop` (the walk
+    // stops at the canonicalised revisit instead of chasing the path limit).
+    let phantom: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM files_metadata WHERE user_id = ? AND rel_path LIKE 'loop/%'",
+    )
+    .bind(&user_id)
+    .fetch_one(&pool)
+    .await
+    .expect("phantom count");
+    assert_eq!(phantom, 0, "no phantom rows under the symlink cycle");
+
+    server._handle.abort();
+}
+
+/// P-10: the SEARCH ORDER BY (`mtime-epoch DESC, file_id DESC`) must be
+/// index-backed by `idx_files_search_sort` (migration 0010) so timeline
+/// queries read rows in order via an index scan instead of filesorting
+/// the whole subtree with a TEMP B-TREE.
+#[actix_web::test]
+async fn search_sort_plan_is_index_backed() {
+    let data_dir = temp_data_dir("search-sort");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let (_username, _password, user_id) = seed_user(&server, "searchsort").await;
+    let pool = db::init_pool(&server.data_dir).await.expect("pool");
+    for i in 0..20 {
+        sqlx::query(
+            "INSERT INTO files_metadata (user_id, rel_path, parent_path, etag, mime_type, size_bytes, is_dir, updated_at, mtime)
+             VALUES (?, 'sortprobe' || ? || '.txt', '', 'probe-etag', 'application/octet-stream', 1, 0, '2026-01-01T00:00:00Z', ?)",
+        )
+        .bind(&user_id)
+        .bind(i)
+        .bind(1700000000 + i64::from(i))
+        .execute(&pool)
+        .await
+        .expect("seed row");
+    }
+    // The exact sort shape `reports::query_files` emits.
+    let plan: Vec<(i64, i64, i64, String)> = sqlx::query_as(
+        "EXPLAIN QUERY PLAN SELECT file_id, rel_path FROM files_metadata \
+         WHERE user_id = ? \
+         ORDER BY COALESCE(NULLIF(mtime, 0), CAST(strftime('%s', updated_at) AS INTEGER)) DESC, file_id DESC \
+         LIMIT 10",
+    )
+    .bind(&user_id)
+    .fetch_all(&pool)
+    .await
+    .expect("explain");
+    let detail = plan
+        .iter()
+        .map(|(_, _, _, d)| d.as_str())
+        .collect::<Vec<_>>()
+        .join(" | ");
+    assert!(
+        detail.contains("idx_files_search_sort"),
+        "sort must use the search-sort index: {detail}"
+    );
+    assert!(
+        !detail.contains("TEMP B-TREE"),
+        "sort must not filesort: {detail}"
     );
 
     server._handle.abort();

@@ -1,0 +1,33 @@
+-- 0009_drop_redundant_indexes.sql: hardening batch 2, item 13 (O-3).
+--
+-- Full-survey result: exactly TWO indexes are fully shadowed by another
+-- index's leftmost prefix. The plan's "three redundant" estimate is
+-- corrected here — the third candidate was scrutinised and kept (see below).
+--
+-- 1. idx_app_passwords_user_id(user_id)  [0001]
+--    shadowed by idx_app_passwords_lookup(user_id, lookup_hash) [0004]:
+--    every user_id-only app_passwords query (the settings device list,
+--    per-user token listing) can use the composite index's prefix.
+--
+-- 2. idx_photos_albums_user(user_id)  [0008]
+--    shadowed by the implicit autoindex of UNIQUE(user_id, name) on
+--    photos_albums: album listings (`WHERE user_id = ?`) use its prefix.
+--
+-- Scrutinised and KEPT (no shadowing):
+--   idx_public_shares_user_id     — direct `WHERE ps.user_id = ?` filters
+--                                   (share list, OCS share snapshot) exist;
+--                                   no other index on public_shares starts
+--                                   with user_id.
+--   idx_files_user_parent         — UNIQUE(user_id, rel_path) does not
+--                                   cover parent_path lookups
+--                                   (children_digest / PROPFIND listing).
+--   idx_photos_album_members_file — the file_id FK cascade needs it;
+--                                   UNIQUE(album_id, file_id) starts at
+--                                   album_id.
+--   idx_trashbin_user_expires, idx_login_flow_expires, idx_users_status,
+--   idx_ssh_keys_user_id, idx_audit_target, idx_public_shares_file_id,
+--   idx_public_shares_seq, idx_files_user_favorite — each is the sole
+--   index for its access pattern (or a partial index).
+
+DROP INDEX IF EXISTS idx_app_passwords_user_id;
+DROP INDEX IF EXISTS idx_photos_albums_user;
