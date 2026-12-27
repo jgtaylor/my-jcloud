@@ -717,3 +717,63 @@ async fn app_password_revoke_rotate() {
         .expect_err("forged id");
     assert!(matches!(err, my_jcloud::error::AppError::NotFound(_)));
 }
+
+/// P-1: the verified-auth TTL cache. Two Basic-auth verifications with the
+/// same credential within the TTL perform exactly one Argon2 verify — the
+/// second is served from the cache — while a different credential is a
+/// different cache key and still verifies independently.
+#[actix_web::test]
+async fn verify_cache_second_auth_within_ttl_performs_one_verify() {
+    let data_dir = temp_data_dir("verify-cache");
+    let cfg = test_config(data_dir.path().to_path_buf());
+    let pool = db::init_pool(data_dir.path()).await.expect("init pool");
+    let secret = cfg.auth.session_secret.clone();
+
+    let carol = auth::users::create_user(&pool, &cfg, "carol", "carol@example.com", "user")
+        .await
+        .expect("create carol");
+    let (_id, plain) =
+        auth::app_passwords::create_app_password(&pool, &carol.id, "Laptop", &secret)
+            .await
+            .expect("create app password");
+
+    let cache = auth::verify_cache::VerifyCache::new();
+
+    // First auth: full Argon2 verification, cached on success.
+    let first =
+        auth::app_passwords::verify_basic_auth_with_cache(&pool, "carol", &plain, &secret, &cache)
+            .await
+            .expect("first verify");
+    assert_eq!(first.id, carol.id);
+    assert_eq!(cache.verify_count(), 1, "first auth performs one verify");
+
+    // Second auth within the TTL: cache hit — no additional verify. The 45 s
+    // TTL dwarfs this test's runtime, so the hit cannot be timing-flaky.
+    let second =
+        auth::app_passwords::verify_basic_auth_with_cache(&pool, "carol", &plain, &secret, &cache)
+            .await
+            .expect("second verify");
+    assert_eq!(second.id, carol.id);
+    assert_eq!(
+        cache.verify_count(),
+        1,
+        "second auth within the TTL is a cache hit — exactly one verify"
+    );
+
+    // A different credential is a different cache key: it verifies (and is
+    // counted) independently of the first device's entry.
+    let (_id2, plain2) =
+        auth::app_passwords::create_app_password(&pool, &carol.id, "Phone", &secret)
+            .await
+            .expect("create second app password");
+    let third =
+        auth::app_passwords::verify_basic_auth_with_cache(&pool, "carol", &plain2, &secret, &cache)
+            .await
+            .expect("third verify");
+    assert_eq!(third.id, carol.id);
+    assert_eq!(
+        cache.verify_count(),
+        2,
+        "the second credential verifies independently"
+    );
+}

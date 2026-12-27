@@ -30,6 +30,29 @@ pub fn verify_password(plain: &str, phc_hash: &str) -> bool {
 mod tests {
     use super::*;
 
+    /// Timing measurement for audit item P-1: one Argon2id verify at the
+    /// production parameters (argon2 0.6 defaults: m=19 MiB, t=2, p=1 —
+    /// measured ≈12.7 ms/verify; the audit's t=3 claim was wrong).
+    /// Not part of the default gate; run with
+    /// `cargo test --lib auth::passwords -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "timing measurement for P-1, not a gate test"]
+    fn measure_verify_time() {
+        const PASSWORD: &str = "measure-target-password-9UVWX";
+        let hash = hash_password(PASSWORD).expect("hash");
+        eprintln!("phc (encodes m/t/p params): {hash}");
+        const N: usize = 20;
+        let start = std::time::Instant::now();
+        for _ in 0..N {
+            assert!(verify_password(PASSWORD, &hash));
+        }
+        let elapsed = start.elapsed();
+        eprintln!(
+            "argon2id verify_password: {:?} average over {N} verifies (total {elapsed:?})",
+            elapsed / N as u32
+        );
+    }
+
     #[test]
     fn argon2_round_trip() {
         let hash = hash_password("correct horse battery staple").expect("hash");

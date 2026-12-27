@@ -108,6 +108,9 @@ pub async fn rotate_app_password(
     if rows == 0 {
         return Err(AppError::NotFound(format!("app password '{id}' not found")));
     }
+    // P-1: the old token must stop working at once even though the user's
+    // credential may be cached — evict every entry for this user.
+    crate::auth::verify_cache::VerifyCache::default_cache().evict_user(user_id);
     Ok(plain)
 }
 
@@ -128,6 +131,9 @@ pub async fn delete_app_password(
     if rows == 0 {
         return Err(AppError::NotFound(format!("app password '{id}' not found")));
     }
+    // P-1: revocation must take effect at once even though the credential
+    // may be cached — evict every entry for this user.
+    crate::auth::verify_cache::VerifyCache::default_cache().evict_user(user_id);
     Ok(())
 }
 
@@ -161,11 +167,44 @@ async fn touch_last_used(pool: &SqlitePool, id: &str) {
 ///
 /// A successful verification refreshes the device row's `last_used_at`
 /// (throttled), which is what the settings page's "Last Used" column reports.
+///
+/// # Caching (hardening item P-1)
+///
+/// Verification runs through the process-wide [`VerifyCache`]: a credential
+/// that verified within [`VERIFY_CACHE_TTL`][verify_cache::VERIFY_CACHE_TTL]
+/// skips the Argon2 check on subsequent requests — a desktop sync issues one
+/// request per file, so this removes the per-file Argon2 cost. The user row
+/// is always re-fetched, so suspend/activate, quota, and `used_bytes` changes
+/// apply on the next request; only the credential→user verification is
+/// cached. Rotation and revocation evict the user's entries eagerly, so
+/// those take effect at once; a credential revoked directly in the database
+/// keeps working for at most one TTL.
 pub async fn verify_basic_auth(
     pool: &SqlitePool,
     username: &str,
     password: &str,
     secret: &str,
+) -> Result<crate::auth::users::UserRow, AppError> {
+    verify_basic_auth_with_cache(
+        pool,
+        username,
+        password,
+        secret,
+        crate::auth::verify_cache::VerifyCache::default_cache(),
+    )
+    .await
+}
+
+/// [`verify_basic_auth`] against an explicit cache. The cache is injectable
+/// so tests can observe how many Argon2 verifies a burst of requests costs:
+/// the P-1 contract is that N requests carrying one credential perform
+/// exactly one verify within the TTL.
+pub async fn verify_basic_auth_with_cache(
+    pool: &SqlitePool,
+    username: &str,
+    password: &str,
+    secret: &str,
+    cache: &crate::auth::verify_cache::VerifyCache,
 ) -> Result<crate::auth::users::UserRow, AppError> {
     let user = crate::auth::users::get_user_by_username(pool, username)
         .await?
@@ -178,9 +217,16 @@ pub async fn verify_basic_auth(
         )));
     }
 
+    let digest = lookup_digest(secret, password);
+    if cache.is_verified(&user.id, &digest) {
+        // Verified within the TTL: skip the Argon2 check. `last_used_at` is
+        // refreshed on cache misses only — the one-hour throttle makes the
+        // difference unobservable, and it keeps bulk syncs write-free.
+        return Ok(user);
+    }
+
     // Fast path: the lookup digest narrows verification to the single device
     // row whose plaintext matches.
-    let digest = lookup_digest(secret, password);
     if let Some((id, hash)) = sqlx::query_as::<_, (String, String)>(
         "SELECT id, token_hash FROM app_passwords WHERE user_id = ? AND lookup_hash = ?",
     )
@@ -188,10 +234,13 @@ pub async fn verify_basic_auth(
     .bind(&digest)
     .fetch_optional(pool)
     .await?
-        && verify_app_password(password, &hash)
     {
-        touch_last_used(pool, &id).await;
-        return Ok(user);
+        cache.note_verify();
+        if verify_app_password(password, &hash) {
+            cache.mark_verified(&user.id, &digest);
+            touch_last_used(pool, &id).await;
+            return Ok(user);
+        }
     }
 
     // Slow path: rows predating migration 0004 have no lookup digest.
@@ -202,7 +251,9 @@ pub async fn verify_basic_auth(
     .fetch_all(pool)
     .await?;
     for (id, hash) in &rows {
+        cache.note_verify();
         if verify_app_password(password, hash) {
+            cache.mark_verified(&user.id, &digest);
             touch_last_used(pool, id).await;
             return Ok(user);
         }
