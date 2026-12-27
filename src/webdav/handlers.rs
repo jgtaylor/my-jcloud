@@ -1828,9 +1828,20 @@ async fn copy_resource(
     // Recursive copy on disk, timestamps included. Blocking recursion goes
     // to a worker thread so a large tree copy does not stall the actix
     // worker for its duration.
+    //
+    // Item 12 (symlink-loop guard): symlinks are copied AS symlinks, never
+    // followed. Following them made a symlink cycle recurse forever, and a
+    // followed link could only point inside the jail anyway (resolve_within
+    // rejects escapes), so preserving the link loses nothing and a dangling
+    // link no longer fails the whole COPY.
     fn copy_tree(src: &Path, dst: &Path) -> Result<(), AppError> {
-        let meta = std::fs::metadata(src)?;
-        if meta.is_dir() {
+        let lmeta = std::fs::symlink_metadata(src)?;
+        if lmeta.file_type().is_symlink() {
+            let target = std::fs::read_link(src)?;
+            std::os::unix::fs::symlink(target, dst)?;
+            return Ok(());
+        }
+        if lmeta.is_dir() {
             std::fs::create_dir_all(dst)?;
             for entry in std::fs::read_dir(src)?.filter_map(|e| e.ok()) {
                 let child_src = entry.path();

@@ -7130,3 +7130,51 @@ async fn like_wildcards_do_not_match_siblings() {
 
     server._handle.abort();
 }
+
+/// Hardening batch 2, item 12 (symlink-loop guard): a self-referential
+/// symlink (`loop -> .`) used to make every re-index walk descend through
+/// the link once per path length — `sync_subtree` stat'ed through it, saw a
+/// directory, and pushed it again. PATH_MAX eventually stops that with an
+/// ENAMETOOLONG, but only after indexing ~800 phantom `loop/...` levels per
+/// cycle. The walk now recognises canonicalised-path revisits and stops at
+/// the first one, indexing the real entries around the cycle.
+#[actix_web::test]
+async fn symlink_cycle_reindex_terminates() {
+    let data_dir = temp_data_dir("symlink-cycle");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let (username, _password, user_id) = seed_user(&server, "loopuser").await;
+    let files_root = data_dir.path().join("users").join(&username).join("files");
+    std::fs::write(files_root.join("real.txt"), b"real").expect("real file");
+    std::os::unix::fs::symlink(".", files_root.join("loop")).expect("self-referential symlink");
+
+    let pool = db::init_pool(&server.data_dir).await.expect("pool");
+    let reindex = webdav::storage::sync_tree(&pool, &user_id, &files_root);
+    tokio::time::timeout(std::time::Duration::from_secs(20), reindex)
+        .await
+        .expect("re-index must not hang on the symlink cycle")
+        .expect("re-index completes");
+
+    // The real entry is indexed...
+    let indexed: Option<String> = sqlx::query_scalar(
+        "SELECT rel_path FROM files_metadata WHERE user_id = ? AND rel_path = ?",
+    )
+    .bind(&user_id)
+    .bind("real.txt")
+    .fetch_optional(&pool)
+    .await
+    .expect("index lookup");
+    assert_eq!(indexed.as_deref(), Some("real.txt"), "real.txt indexed");
+
+    // ...and the cycle produces no phantom levels below `loop` (the walk
+    // stops at the canonicalised revisit instead of chasing the path limit).
+    let phantom: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM files_metadata WHERE user_id = ? AND rel_path LIKE 'loop/%'",
+    )
+    .bind(&user_id)
+    .fetch_one(&pool)
+    .await
+    .expect("phantom count");
+    assert_eq!(phantom, 0, "no phantom rows under the symlink cycle");
+
+    server._handle.abort();
+}

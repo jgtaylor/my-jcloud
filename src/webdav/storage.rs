@@ -231,10 +231,20 @@ fn file_etag(meta: &std::fs::Metadata) -> String {
 /// of the filesystem), and `etag_of` on a directory now only serves
 /// never-indexed entries and on-demand GET/MOVE/COPY responses.
 pub async fn etag_of(path: &Path) -> Result<String, AppError> {
-    etag_of_inner(path).await
+    etag_of_inner(path, 0).await
 }
 
-fn etag_of_inner(path: &Path) -> futures_util::future::BoxFuture<'_, Result<String, AppError>> {
+/// Item 12: recursion depth cap for on-demand directory ETags. A symlink
+/// cycle (`dir/loop -> dir`) makes every level resolve to the same content;
+/// past the cap the subtree collapses to a per-child `stat` instead of
+/// recursing (effectively) forever. Matches the WebDAV `Depth: infinity`
+/// bound.
+const ETAG_MAX_DEPTH: u32 = 64;
+
+fn etag_of_inner(
+    path: &Path,
+    depth: u32,
+) -> futures_util::future::BoxFuture<'_, Result<String, AppError>> {
     Box::pin(async move {
         let meta = tokio::fs::metadata(path).await?;
         if meta.is_dir() {
@@ -255,7 +265,17 @@ fn etag_of_inner(path: &Path) -> futures_util::future::BoxFuture<'_, Result<Stri
                 // failed child stat used to silently change the digest. A
                 // raced delete surfaces as an error here; the next PROPFIND
                 // recomputes against the settled state.
-                let child_etag = etag_of(&child).await?;
+                // Item 12: past the depth cap, collapse the subtree instead
+                // of recursing through a possible symlink cycle.
+                let child_etag = if depth >= ETAG_MAX_DEPTH {
+                    tracing::warn!(
+                        path = %child.display(),
+                        "etag_of: depth cap reached — collapsing deeper subtree (symlink cycle?)"
+                    );
+                    file_etag(&tokio::fs::metadata(&child).await?)
+                } else {
+                    etag_of_inner(&child, depth + 1).await?
+                };
                 children.push(format!("{name}:{child_etag}"));
             }
             Ok(format!("\"{}\"", short_hash(&children.join("|"))))
@@ -638,6 +658,16 @@ pub async fn sync_subtree(
     let mut dir_rels: Vec<String> = Vec::new();
     let mut batch: Vec<IndexRow> = Vec::new();
     let mut dropped = 0usize;
+    // Item 12 (symlink-loop guard): canonicalised paths of every directory
+    // the walk has entered. A symlink cycle (`loop -> .` or deeper rings)
+    // otherwise sends the walk back through the same content once per path
+    // length — PATH_MAX stops it only after ~800 phantom levels. A revisit
+    // of an already-entered canonical path stops the descent with a warn;
+    // the entry itself is still indexed as a row.
+    let mut seen_dirs: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
+    if let Ok(canon) = sub.canonicalize() {
+        seen_dirs.insert(canon);
+    }
 
     while let Some(dir) = stack.pop() {
         let mut dir_entries = match tokio::fs::read_dir(&dir).await {
@@ -726,8 +756,28 @@ pub async fn sync_subtree(
                 batch.clear();
             }
             if is_dir {
-                stack.push(entry);
-                dir_rels.push(rel);
+                // Item 12: descend only into not-yet-entered canonical
+                // paths. A symlink whose target is an ancestor (or a ring)
+                // canonicalises to a path already in `seen_dirs` — skip the
+                // descent visibly; the row above still indexes the link.
+                let revisit = match entry.canonicalize() {
+                    Ok(canon) => !seen_dirs.insert(canon),
+                    // Unresolvable link (e.g. a self-loop): no subtree to walk.
+                    Err(_) => true,
+                };
+                if revisit {
+                    tracing::warn!(
+                        path = %entry.display(),
+                        "re-index: symlink cycle — not descending"
+                    );
+                    // The row above still exists; put it through the
+                    // bottom-up digest pass so it carries a real etag
+                    // instead of the empty placeholder.
+                    dir_rels.push(rel);
+                } else {
+                    stack.push(entry);
+                    dir_rels.push(rel);
+                }
             }
         }
     }
