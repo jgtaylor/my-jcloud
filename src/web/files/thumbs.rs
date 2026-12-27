@@ -246,7 +246,7 @@ async fn serve_thumb(
         if rel.is_empty() {
             return Err(AppError::BadRequest("'file' is required".to_string()));
         }
-        let abs = resolve_dir(&root, &rel)?;
+        let abs = resolve_dir(&root, &rel).await?;
         let meta = std::fs::metadata(&abs).map_err(|e| storage::fs_error(e, &abs))?;
         if meta.is_dir() {
             return Err(AppError::NotFound("thumb expects a file".to_string()));

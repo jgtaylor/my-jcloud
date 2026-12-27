@@ -44,7 +44,7 @@ pub async fn mkdir(
     match web_context(&req, pool.get_ref(), &config).await {
         Ok((user, root)) => {
             let dir = form.dir.trim_matches('/').to_string();
-            let parent = resolve_dir(&root, &dir);
+            let parent = resolve_dir(&root, &dir).await;
             let result: Result<(), AppError> = async {
                 let parent = parent?;
                 let target = parent.join(name);
@@ -122,7 +122,7 @@ pub async fn rename(
                 let base = if dir.is_empty() {
                     root.to_path_buf()
                 } else {
-                    resolve_dir(&root, dir)?
+                    resolve_dir(&root, dir).await?
                 };
                 let source = base.join(from);
                 if !source.exists() {
@@ -226,7 +226,7 @@ pub async fn delete(
         Ok((user, root)) => {
             let dir = form.dir.trim_matches('/').to_string();
             let result: Result<(), AppError> = async {
-                let parent = resolve_dir(&root, &dir)?;
+                let parent = resolve_dir(&root, &dir).await?;
                 let target = parent.join(&name);
                 // triage #13: existence gate via the shared translator —
                 // ENOENT → 404 (the entry is gone), other io errors surface

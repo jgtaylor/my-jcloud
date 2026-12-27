@@ -401,7 +401,7 @@ pub async fn children(
     }
 
     let rel = dir.dir.trim_matches('/').to_string();
-    let target = match storage::resolve_within(&root, &rel) {
+    let target = match storage::resolve_within(&root, &rel).await {
         Ok(target) => target,
         Err(err) => return err.error_response(),
     };
@@ -490,7 +490,7 @@ pub async fn download(
                 .insert_header(("Location", format!("/s/{token}")))
                 .finish();
         }
-        let target = match storage::resolve_within(&root, &rel) {
+        let target = match storage::resolve_within(&root, &rel).await {
             Ok(target) => target,
             Err(err) => return err.error_response(),
         };

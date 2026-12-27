@@ -112,11 +112,13 @@ struct EditLoad {
     size_display: String,
 }
 
-fn load_editable(root: &Path, rel: &str) -> Result<EditLoad, String> {
+async fn load_editable(root: &Path, rel: &str) -> Result<EditLoad, String> {
     if rel.is_empty() {
         return Err("no file selected".to_string());
     }
-    let abs = resolve_dir(root, rel).map_err(|err| err.to_string())?;
+    let abs = resolve_dir(root, rel)
+        .await
+        .map_err(|err| err.to_string())?;
     // triage #13: only a missing file is "not found"; EACCES/ELOOP/etc.
     // surface their real cause instead of masquerading as a 404.
     let meta = std::fs::metadata(&abs).map_err(|e| match e.kind() {
@@ -194,7 +196,7 @@ pub async fn edit_form(
             let download_href = crate::web::url_encode_path(&rel);
             // Media files (images / video / audio) get an HTML5 preview
             // player instead of the text editor.
-            if let Ok(abs) = resolve_dir(&root, &rel)
+            if let Ok(abs) = resolve_dir(&root, &rel).await
                 && let Ok(meta) = std::fs::metadata(&abs)
                 && !meta.is_dir()
             {
@@ -212,7 +214,7 @@ pub async fn edit_form(
                     return media_page(&user, rel, kind, meta.len() as i64, mime, download_href);
                 }
             }
-            match load_editable(&root, &rel) {
+            match load_editable(&root, &rel).await {
                 Ok(load) => edit_page(
                     &user,
                     rel,
@@ -259,7 +261,7 @@ pub async fn edit_save(
         Ok((user, root)) => {
             let rel = form.file.trim_matches('/').to_string();
             let result: Result<i64, AppError> = async {
-                let abs = resolve_dir(&root, &rel)?;
+                let abs = resolve_dir(&root, &rel).await?;
                 let meta = std::fs::metadata(&abs).map_err(|e| storage::fs_error(e, &abs))?;
                 if meta.is_dir() {
                     return Err(AppError::BadRequest(

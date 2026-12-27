@@ -6116,3 +6116,323 @@ async fn aborted_upload_releases_reserved_quota() {
 
     server._handle.abort();
 }
+
+/// P-3/C-2: PROPFIND listings are built from `files_metadata`, not from a
+/// per-child stat. A file resized/re-dated on disk after its last index
+/// still lists with the indexed values — the index is the listing's source
+/// of truth and divergence is repaired by the next re-index. Entries
+/// created on disk since the last index (never indexed) still list, via the
+/// non-blocking stat fallback.
+#[actix_web::test]
+async fn propfind_index_is_listing_source_of_truth() {
+    let data_dir = temp_data_dir("propfind-index-truth");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let (username, password, _user_id) = seed_user(&server, "walter").await;
+    let auth = basic(&username, &password);
+
+    // PUT a 5-byte file with a client mtime: the index records 5 bytes,
+    // dated Fri, 14 Jul 2017 02:40:00 GMT.
+    let mut put_headers: Vec<(String, String)> = vec![auth.clone()];
+    put_headers.push(("X-OC-Mtime".to_string(), "1500000000".to_string()));
+    let (status, _) = http(
+        server.addr,
+        "PUT",
+        "/remote.php/dav/files/walter/truth.txt",
+        &put_headers,
+        b"hello",
+    )
+    .await;
+    assert_eq!(status, 201, "PUT truth.txt");
+
+    // Diverge on disk WITHOUT re-indexing: 500 bytes, dated Sep 2001.
+    let files_root = data_dir.path().join("users").join("walter").join("files");
+    let stale = files_root.join("truth.txt");
+    std::fs::write(&stale, vec![b'x'; 500]).expect("rewrite on disk");
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&stale)
+        .expect("open stale file")
+        .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000))
+        .expect("backdate on disk");
+
+    let mut list_headers: Vec<(String, String)> = vec![("Depth".to_string(), "1".to_string())];
+    list_headers.push(auth.clone());
+    let (status, body) = http(
+        server.addr,
+        "PROPFIND",
+        "/remote.php/dav/files/walter",
+        &list_headers,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 207, "PROPFIND");
+    let xml = String::from_utf8_lossy(&body).into_owned();
+    assert!(
+        xml.contains("<d:getcontentlength>5</d:getcontentlength>"),
+        "the indexed size wins over the diverged disk size: {xml}"
+    );
+    assert!(
+        xml.contains("Fri, 14 Jul 2017"),
+        "the indexed mtime wins over the diverged disk mtime: {xml}"
+    );
+    assert!(
+        !xml.contains("Sep 2001"),
+        "the diverged disk mtime must not leak into the listing: {xml}"
+    );
+
+    // An entry created on disk after the last index has no row; it must
+    // still list, via the non-blocking stat fallback, with its on-disk
+    // values.
+    std::fs::write(files_root.join("fresh.txt"), b"fresh!!").expect("create on disk");
+    let (status, body) = http(
+        server.addr,
+        "PROPFIND",
+        "/remote.php/dav/files/walter",
+        &list_headers,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 207, "PROPFIND with never-indexed entry");
+    let xml = String::from_utf8_lossy(&body).into_owned();
+    assert!(
+        xml.contains("fresh.txt"),
+        "never-indexed entries still list: {xml}"
+    );
+    assert!(
+        xml.contains("<d:getcontentlength>7</d:getcontentlength>"),
+        "the stat fallback reports on-disk sizes: {xml}"
+    );
+
+    server._handle.abort();
+}
+
+/// S-1/C-9: the subtree clauses must not treat `%`/`_` inside folder names
+/// as LIKE wildcards. `100%_test` as a LIKE pattern also matches
+/// `100X0_test` (% = any run, _ = any single char), so operations on
+/// `100%_test` must not touch its sibling: no over-delete of the sibling's
+/// index rows (remove_metadata), no quota drift (subtree_used_bytes), and
+/// no silent loss of the sibling's public share
+/// (snapshot_shares/restore_shares remap).
+#[actix_web::test]
+async fn like_wildcards_do_not_match_siblings() {
+    let data_dir = temp_data_dir("like-siblings");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let (username, password, user_id) = seed_user(&server, "walter").await;
+    let auth = basic(&username, &password);
+    let pool = db::init_pool(&server.data_dir).await.expect("pool");
+
+    // Two sibling folders whose names differ only at LIKE-wildcard
+    // positions. `%` is percent-encoded as `%25` in the request path.
+    let (status, _) = http(
+        server.addr,
+        "MKCOL",
+        "/remote.php/dav/files/walter/100%25_test",
+        &[(auth.0.as_str(), auth.1.as_str())],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 201, "MKCOL 100%_test");
+    let (status, _) = http(
+        server.addr,
+        "PUT",
+        "/remote.php/dav/files/walter/100%25_test/f.txt",
+        &[(auth.0.as_str(), auth.1.as_str())],
+        b"0123456789",
+    )
+    .await;
+    assert_eq!(status, 201, "PUT 100%_test/f.txt");
+    let (status, _) = http(
+        server.addr,
+        "MKCOL",
+        "/remote.php/dav/files/walter/100X0_test",
+        &[(auth.0.as_str(), auth.1.as_str())],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 201, "MKCOL 100X0_test");
+    let (status, _) = http(
+        server.addr,
+        "PUT",
+        "/remote.php/dav/files/walter/100X0_test/f.txt",
+        &[(auth.0.as_str(), auth.1.as_str())],
+        b"01234567890123456789",
+    )
+    .await;
+    assert_eq!(status, 201, "PUT 100X0_test/f.txt");
+
+    let used: i64 = sqlx::query_scalar("SELECT used_bytes FROM users WHERE id = ?")
+        .bind(&user_id)
+        .fetch_one(&pool)
+        .await
+        .expect("used_bytes");
+    assert_eq!(used, 30, "quota counts both subtrees");
+
+    // A public share on the sibling's file (seeded directly, as in the
+    // share-preservation test above).
+    let sib_id: i64 =
+        sqlx::query_scalar("SELECT file_id FROM files_metadata WHERE user_id = ? AND rel_path = ?")
+            .bind(&user_id)
+            .bind("100X0_test/f.txt")
+            .fetch_one(&pool)
+            .await
+            .expect("sibling row id");
+    sqlx::query(
+        "INSERT INTO public_shares (id, token, user_id, file_id, password_hash, \
+         expires_at, download_count, created_at) \
+         VALUES (?, ?, ?, ?, NULL, NULL, 0, ?)",
+    )
+    .bind("like-sib-share")
+    .bind("sibshare")
+    .bind(&user_id)
+    .bind(sib_id)
+    .bind(crate::auth::users::now_utc())
+    .execute(&pool)
+    .await
+    .expect("share row");
+
+    // DELETE '100%_test' -> trashbin.
+    let (status, _) = http(
+        server.addr,
+        "DELETE",
+        "/remote.php/dav/files/walter/100%25_test",
+        &[(auth.0.as_str(), auth.1.as_str())],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 204, "DELETE 100%_test");
+
+    // 1. Quota drift: the trashbin row records the deleted subtree's size.
+    //    An unescaped LIKE also sums '100X0_test' (30 instead of 10), so
+    //    the retention purge would free too much later.
+    let trash_size: i64 = sqlx::query_scalar(
+        "SELECT size_bytes FROM trashbin WHERE user_id = ? AND original_path = ?",
+    )
+    .bind(&user_id)
+    .bind("100%_test")
+    .fetch_one(&pool)
+    .await
+    .expect("trashbin row");
+    assert_eq!(
+        trash_size, 10,
+        "quota delta counts only the deleted subtree, not its wildcard twin"
+    );
+
+    // 2. Over-delete: the sibling's index rows must survive; the file must
+    //    still list (the listing is index-driven after P-3/C-2).
+    let (status, body) = http(
+        server.addr,
+        "PROPFIND",
+        "/remote.php/dav/files/walter",
+        &[("Depth", "1"), (auth.0.as_str(), auth.1.as_str())],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 207, "PROPFIND");
+    let xml = String::from_utf8_lossy(&body).into_owned();
+    assert!(
+        xml.contains("100X0_test"),
+        "the sibling survives an operation on its wildcard twin: {xml}"
+    );
+
+    // 3. Silent loss: the sibling's public share must survive (its
+    //    files_metadata row would cascade-delete with an over-matched
+    //    subtree).
+    let share_row: Option<(i64, String)> = sqlx::query_as(
+        "SELECT ps.file_id, fm.rel_path FROM public_shares ps \
+         JOIN files_metadata fm ON fm.file_id = ps.file_id \
+         WHERE ps.token = ?",
+    )
+    .bind("sibshare")
+    .fetch_optional(&pool)
+    .await
+    .expect("share lookup");
+    let (_file_id, rel_path) = share_row.expect("the sibling's share survived the DELETE");
+    assert_eq!(rel_path, "100X0_test/f.txt", "share stays on the sibling");
+
+    // 4. restore_shares remap: recreate '100%_test' with its own share and
+    //    MOVE it. snapshot_shares must capture only the moved subtree, and
+    //    restore_shares must re-point the moved share without dropping the
+    //    sibling's.
+    let (status, _) = http(
+        server.addr,
+        "MKCOL",
+        "/remote.php/dav/files/walter/100%25_test",
+        &[(auth.0.as_str(), auth.1.as_str())],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 201, "MKCOL 100%_test again");
+    let (status, _) = http(
+        server.addr,
+        "PUT",
+        "/remote.php/dav/files/walter/100%25_test/g.txt",
+        &[(auth.0.as_str(), auth.1.as_str())],
+        b"12345",
+    )
+    .await;
+    assert_eq!(status, 201, "PUT 100%_test/g.txt");
+    let own_id: i64 =
+        sqlx::query_scalar("SELECT file_id FROM files_metadata WHERE user_id = ? AND rel_path = ?")
+            .bind(&user_id)
+            .bind("100%_test/g.txt")
+            .fetch_one(&pool)
+            .await
+            .expect("own row id");
+    sqlx::query(
+        "INSERT INTO public_shares (id, token, user_id, file_id, password_hash, \
+         expires_at, download_count, created_at) \
+         VALUES (?, ?, ?, ?, NULL, NULL, 0, ?)",
+    )
+    .bind("like-own-share")
+    .bind("ownshare")
+    .bind(&user_id)
+    .bind(own_id)
+    .bind(crate::auth::users::now_utc())
+    .execute(&pool)
+    .await
+    .expect("own share row");
+
+    let (status, _) = http(
+        server.addr,
+        "MOVE",
+        "/remote.php/dav/files/walter/100%25_test",
+        &[
+            (auth.0.as_str(), auth.1.as_str()),
+            ("Destination", "/remote.php/dav/files/walter/moved"),
+        ],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 201, "MOVE 100%_test -> moved");
+
+    let own_row: Option<String> = sqlx::query_scalar(
+        "SELECT fm.rel_path FROM public_shares ps \
+         JOIN files_metadata fm ON fm.file_id = ps.file_id \
+         WHERE ps.token = ?",
+    )
+    .bind("ownshare")
+    .fetch_optional(&pool)
+    .await
+    .expect("own share lookup");
+    assert_eq!(
+        own_row.as_deref(),
+        Some("moved/g.txt"),
+        "the moved subtree's share is re-pointed"
+    );
+    let sib_row: Option<String> = sqlx::query_scalar(
+        "SELECT fm.rel_path FROM public_shares ps \
+         JOIN files_metadata fm ON fm.file_id = ps.file_id \
+         WHERE ps.token = ?",
+    )
+    .bind("sibshare")
+    .fetch_optional(&pool)
+    .await
+    .expect("sib share lookup");
+    assert_eq!(
+        sib_row.as_deref(),
+        Some("100X0_test/f.txt"),
+        "the sibling's share survived the MOVE (restore_shares remap)"
+    );
+
+    server._handle.abort();
+}

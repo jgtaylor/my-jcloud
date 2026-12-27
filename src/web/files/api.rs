@@ -45,7 +45,7 @@ pub async fn tree_json(
     let result: Result<Vec<TreeEntryJson>, AppError> = async {
         let (user, root) = web_context(&req, pool.get_ref(), &config).await?;
         let rel = dir.trim_matches('/').to_string();
-        let dir_path = resolve_dir(&root, &rel)?;
+        let dir_path = resolve_dir(&root, &rel).await?;
         if !dir_path.is_dir() {
             return Err(AppError::NotFound(format!("'{rel}' is not a directory")));
         }
@@ -216,7 +216,7 @@ pub async fn meta_json(
         if rel.is_empty() {
             return Err(AppError::BadRequest("'file' is required".to_string()));
         }
-        let abs = resolve_dir(&root, &rel)?;
+        let abs = resolve_dir(&root, &rel).await?;
         let meta = std::fs::metadata(&abs).map_err(|e| storage::fs_error(e, &abs))?;
         let name = abs
             .file_name()

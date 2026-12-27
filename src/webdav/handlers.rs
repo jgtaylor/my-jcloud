@@ -18,7 +18,7 @@ use crate::{
     },
     config::AppConfig,
     error::AppError,
-    webdav::{dav_oc_id, storage, storage::fs_error},
+    webdav::{dav_oc_id, reports, storage, storage::fs_error},
 };
 
 /// Which user tree a WebDAV path resolves against.
@@ -414,9 +414,9 @@ async fn run(
         DavTree::Staging => storage::user_uploads_root(config, username),
     };
     if !root.exists() {
-        std::fs::create_dir_all(&root)?;
+        tokio::fs::create_dir_all(&root).await?;
     }
-    let abs = storage::resolve_within(&root, &rel)?;
+    let abs = storage::resolve_within(&root, &rel).await?;
 
     let method = req.method().as_str();
     tracing::debug!(
@@ -501,7 +501,9 @@ pub(crate) async fn serve(
     abs: &Path,
     head_only: bool,
 ) -> Result<HttpResponse, AppError> {
-    let meta = std::fs::metadata(abs).map_err(|e| fs_error(e, abs))?;
+    let meta = tokio::fs::metadata(abs)
+        .await
+        .map_err(|e| fs_error(e, abs))?;
     if meta.is_dir() {
         // HEAD on a collection answers 200 with no body — the Nextcloud
         // desktop client's connection check HEADs the user root and reads
@@ -681,6 +683,12 @@ async fn current_etag(
 /// Copy a source entry's access/modify times onto a freshly created
 /// destination so a server-side COPY keeps the timestamps `ls -l` reports
 /// (real Nextcloud preserves them; `std::fs::copy` alone does not).
+///
+/// Deliberately synchronous: its only caller is `copy_tree`, which runs
+/// inside `spawn_blocking`, so the blocking syscalls are already off the
+/// async workers. The `let _ =` on `set_times` stays intentional — COPY
+/// timestamps are best-effort (a failed mtime restore must not fail an
+/// otherwise successful copy; Nextcloud behaves the same).
 fn preserve_times(src: &Path, dst: &Path) {
     let Ok(meta) = std::fs::metadata(src) else {
         return;
@@ -725,16 +733,35 @@ fn parse_oc_mtime(headers: &HeaderMap) -> Result<Option<SystemTime>, AppError> {
     })?))
 }
 
+/// One `files_metadata` row as the PROPFIND listing needs it. The index is
+/// the listing's source of truth (P-3/C-2): every listed property comes
+/// from the row, and a stale row (entry changed on disk since the last
+/// re-index) is repaired by the next re-index — there is deliberately no
+/// per-entry stat-reconciliation layer here.
+#[derive(sqlx::FromRow, Clone)]
+struct ListingRow {
+    rel_path: String,
+    file_id: i64,
+    etag: String,
+    favorite: i64,
+    size_bytes: i64,
+    is_dir: bool,
+    mime_type: String,
+    mtime: i64,
+}
+
 /// Build one `<d:response>` propstat block for an entry. `prefix` is the
 /// user's DAV base path (files or uploads tree) that hrefs are relative to.
 ///
-/// `row` is the entry's pre-fetched `(file_id, etag)` index row, when the
+/// `row` is the entry's pre-fetched `files_metadata` listing row, when the
 /// caller already has it (PROPFIND batches one `parent_path` query per
-/// listing and passes each child's row here). `None` means no
+/// listing and passes each child's row here). The row is the source of
+/// truth for every listed property (P-3/C-2). `None` means no
 /// `files_metadata` row was found (or the caller chose not to look: the
-/// staging tree skips DB lookups entirely). `skip_index` suppresses the
-/// on-demand index fallbacks in that case; directory ETags then come from a
-/// disk subtree walk instead of `children_digest`.
+/// staging tree skips DB lookups entirely); never-indexed entries fall back
+/// to one non-blocking stat. `skip_index` suppresses the on-demand index
+/// fallbacks in that case; directory ETags then come from a disk subtree
+/// walk instead of `children_digest`.
 #[allow(clippy::too_many_arguments)]
 async fn propstat(
     pool: &sqlx::SqlitePool,
@@ -743,7 +770,7 @@ async fn propstat(
     username: &str,
     prefix: &str,
     abs: &Path,
-    row: Option<(i64, String, i64)>,
+    row: Option<ListingRow>,
     skip_index: bool,
     instance_id: &str,
 ) -> Result<String, AppError> {
@@ -768,13 +795,67 @@ async fn propstat(
         format!("{prefix}/{}", xml_escape(&encoded.join("/")))
     };
 
-    let meta = std::fs::metadata(abs).map_err(|e| fs_error(e, abs))?;
-    let is_dir = meta.is_dir();
-    let size = if is_dir { 0 } else { meta.len() as i64 };
-    let content_type = if is_dir {
-        "httpd/unix-directory".to_string()
-    } else {
-        storage::mime_for(abs)
+    // P-3/C-2: the index is the listing's source of truth. An indexed row
+    // supplies every listed property — the per-child stat is gone. Two
+    // cases still touch the disk, both non-blocking: never-indexed entries
+    // (`row == None`: staging tree, or created on disk since the last
+    // re-index) and directory rows carrying the `mtime = 0` placeholder
+    // that `refresh_dir_etag` writes for propagated-ETag-only dirs. A
+    // stale row is repaired by the next re-index; there is deliberately no
+    // stat-reconciliation layer here.
+    let (is_dir, size, content_type, last_modified, etag, file_id, favorite) = match row {
+        Some(r) => {
+            let is_dir = r.is_dir;
+            let size = if is_dir { 0 } else { r.size_bytes };
+            let content_type = if is_dir {
+                "httpd/unix-directory".to_string()
+            } else if r.mime_type.is_empty() {
+                // `mime_for` is a pure path lookup (mime_guess), no IO.
+                storage::mime_for(abs)
+            } else {
+                r.mime_type
+            };
+            let last_modified = if is_dir && r.mtime == 0 {
+                // Placeholder date: recover the real one from the directory.
+                match tokio::fs::metadata(abs).await {
+                    Ok(m) => storage::http_date(&m),
+                    Err(_) => reports::http_date_from_epoch(r.mtime),
+                }
+            } else {
+                reports::http_date_from_epoch(r.mtime)
+            };
+            (
+                is_dir,
+                size,
+                content_type,
+                last_modified,
+                r.etag,
+                Some(r.file_id),
+                r.favorite,
+            )
+        }
+        None => {
+            let meta = tokio::fs::metadata(abs)
+                .await
+                .map_err(|e| fs_error(e, abs))?;
+            let is_dir = meta.is_dir();
+            let size = if is_dir { 0 } else { meta.len() as i64 };
+            let content_type = if is_dir {
+                "httpd/unix-directory".to_string()
+            } else {
+                storage::mime_for(abs)
+            };
+            let last_modified = storage::http_date(&meta);
+            // Never-indexed entries fall back to a disk hash (files: one
+            // stat; directories: subtree walk, rare) — unless the caller
+            // opted out of index lookups (staging tree).
+            let etag = if is_dir && !skip_index {
+                storage::children_digest(pool, &user.id, &rel).await?
+            } else {
+                storage::etag_of(abs).await?
+            };
+            (is_dir, size, content_type, last_modified, etag, None, 0)
+        }
     };
     // Nextcloud permission letters (real server: DavUtil::getDavPermissions):
     // G read, D delete, N rename, V move, then W (files) or C+K (directories).
@@ -782,20 +863,6 @@ async fn propstat(
     // G the client drops remote files; without C/K every new upload into an
     // existing directory is silently ignored.
     let perms = if is_dir { "RGDNVCK" } else { "RGDNVW" };
-    let last_modified = storage::http_date(&meta);
-    // Directory rows carry the propagated ETag, so listing a directory no
-    // longer re-walks every child subtree. Never-indexed entries fall back
-    // to a disk hash (files: one stat; directories: subtree walk, rare) —
-    // unless the caller opted out of index lookups (staging tree).
-    let etag = match &row {
-        Some((_, etag, _)) => etag.clone(),
-        None if is_dir && !skip_index => storage::children_digest(pool, &user.id, &rel).await?,
-        None => storage::etag_of(abs).await?,
-    };
-    let (file_id, favorite) = match &row {
-        Some((id, _, favorite)) => (Some(*id), *favorite),
-        None => (None, 0),
-    };
     let oc_fileid = match file_id {
         Some(id) => format!("<oc:fileid>{id}</oc:fileid>"),
         None => String::new(),
@@ -867,8 +934,9 @@ async fn propfind(
         .to_string_lossy()
         .to_string();
     let target_row = if tree == DavTree::Files && !target_rel.is_empty() {
-        sqlx::query_as::<_, (i64, String, i64)>(
-            "SELECT file_id, etag, favorite FROM files_metadata WHERE user_id = ? AND rel_path = ?",
+        sqlx::query_as::<_, ListingRow>(
+            "SELECT rel_path, file_id, etag, favorite, size_bytes, is_dir, mime_type, mtime \
+             FROM files_metadata WHERE user_id = ? AND rel_path = ?",
         )
         .bind(&user.id)
         .bind(&target_rel)
@@ -904,10 +972,12 @@ async fn propfind(
             // Batch one indexed query for the whole listing: the old
             // per-child lookup made every directory PROPFIND cost one query
             // per entry (and the UI polls these constantly).
-            let child_rows: std::collections::HashMap<String, (i64, String, i64)> =
-                if tree == DavTree::Files {
-                    sqlx::query_as::<_, (String, i64, String, i64)>(
-                        "SELECT rel_path, file_id, etag, favorite FROM files_metadata \
+            let child_rows: std::collections::HashMap<String, ListingRow> = if tree
+                == DavTree::Files
+            {
+                sqlx::query_as::<_, ListingRow>(
+                        "SELECT rel_path, file_id, etag, favorite, size_bytes, is_dir, mime_type, mtime \
+                         FROM files_metadata \
                          WHERE user_id = ? AND parent_path = ?",
                     )
                     .bind(&user.id)
@@ -915,11 +985,14 @@ async fn propfind(
                     .fetch_all(pool)
                     .await?
                     .into_iter()
-                    .map(|(rel, id, etag, favorite)| (rel, (id, etag, favorite)))
+                    .map(|r| {
+                        let key = r.rel_path.clone();
+                        (key, r)
+                    })
                     .collect()
-                } else {
-                    std::collections::HashMap::new()
-                };
+            } else {
+                std::collections::HashMap::new()
+            };
             for child in children {
                 let child_rel = child
                     .strip_prefix(root)
@@ -1018,7 +1091,10 @@ async fn put(
 
     let existed = abs.exists();
     let old_size = if existed {
-        std::fs::metadata(abs).map(|m| m.len() as i64).unwrap_or(0)
+        tokio::fs::metadata(abs)
+            .await
+            .map(|m| m.len() as i64)
+            .unwrap_or(0)
     } else {
         0
     };
@@ -1040,7 +1116,7 @@ async fn put(
         .parent()
         .ok_or_else(|| AppError::NotFound("missing parent directory".to_string()))?;
     // Auto-create parents (required for chunked-upload staging dirs).
-    std::fs::create_dir_all(parent)?;
+    tokio::fs::create_dir_all(parent).await?;
 
     // Stream the request body to disk. The quota was reserved atomically
     // above (C-4); an error or early client disconnect mid-body rolls back
@@ -1087,7 +1163,10 @@ async fn put(
     // reflects it.
     let mtime = parse_oc_mtime(headers)?;
     if let Some(st) = mtime {
-        std::fs::File::open(abs)?.set_times(FileTimes::new().set_modified(st))?;
+        tokio::fs::File::open(abs)
+            .await?
+            .set_times(tokio::fs::FileTimes::new().set_modified(st))
+            .await?;
     }
 
     // C-4 settle: correct the reservation to the bytes actually written.
@@ -1154,7 +1233,7 @@ async fn mkcol(
             parent.display()
         )));
     }
-    std::fs::create_dir(abs)?;
+    tokio::fs::create_dir(abs).await?;
     // Staging dirs (created by the client's MKCOL-with-Destination that
     // starts a chunked upload) are invisible to the files tree: never index.
     if tree == DavTree::Files {
@@ -1177,7 +1256,9 @@ async fn delete(
             "cannot delete the files root".to_string(),
         ));
     }
-    let meta = std::fs::metadata(abs).map_err(|e| fs_error(e, abs))?;
+    let meta = tokio::fs::metadata(abs)
+        .await
+        .map_err(|e| fs_error(e, abs))?;
 
     // Files-tree deletes go to the trashbin (D1, Nextcloud semantics): the
     // entry is relocated under <trashbin>/<id>, indexed out, and its bytes
@@ -1195,7 +1276,7 @@ async fn delete(
             .await
             .map_err(|e| AppError::Internal(format!("delete task join error: {e}")))??;
     } else {
-        std::fs::remove_file(abs)?;
+        tokio::fs::remove_file(abs).await?;
     }
     // Quota delta from one indexed subtree sum (staging deletes match no
     // rows, so files-tree quota is untouched — same guarantee as before,
@@ -1273,7 +1354,9 @@ async fn move_resource(
     // views, not copies). `parse_destination` strips the photos prefix, so
     // the destination arrives as `albums/<name>/<file>`.
     if dest_rel.starts_with("albums/") {
-        let meta = std::fs::metadata(abs).map_err(|e| fs_error(e, abs))?;
+        let meta = tokio::fs::metadata(abs)
+            .await
+            .map_err(|e| fs_error(e, abs))?;
         if meta.is_dir() {
             return Err(AppError::Conflict(
                 "albums hold files, not directories".to_string(),
@@ -1300,7 +1383,11 @@ async fn move_resource(
     let meta = if virtual_file_node {
         None
     } else {
-        Some(std::fs::metadata(abs).map_err(|e| fs_error(e, abs))?)
+        Some(
+            tokio::fs::metadata(abs)
+                .await
+                .map_err(|e| fs_error(e, abs))?,
+        )
     };
     let is_dir = meta.map(|m| m.is_dir()).unwrap_or(false);
 
@@ -1320,11 +1407,11 @@ async fn move_resource(
         )));
     }
 
-    let dest_abs = storage::resolve_within(&files_root, &dest_rel)?;
+    let dest_abs = storage::resolve_within(&files_root, &dest_rel).await?;
     let dest_parent = dest_abs
         .parent()
         .ok_or_else(|| AppError::NotFound("missing destination parent".to_string()))?;
-    std::fs::create_dir_all(dest_parent)?;
+    tokio::fs::create_dir_all(dest_parent).await?;
 
     if tree == DavTree::Staging && (virtual_file_node || is_dir) {
         // Concatenate the numbered chunk siblings in order into the
@@ -1337,12 +1424,20 @@ async fn move_resource(
         } else {
             abs.to_path_buf()
         };
-        let entries = std::fs::read_dir(&staging_dir).map_err(|e| fs_error(e, &staging_dir))?;
-        let mut parts: Vec<PathBuf> = entries
-            .filter_map(|e| e.ok())
-            .map(|e| e.path())
-            .filter(|p| p.file_name().and_then(|n| n.to_str()) != Some(".file"))
-            .collect();
+        let mut entries = tokio::fs::read_dir(&staging_dir)
+            .await
+            .map_err(|e| fs_error(e, &staging_dir))?;
+        let mut parts: Vec<PathBuf> = Vec::new();
+        while let Some(entry) = entries
+            .next_entry()
+            .await
+            .map_err(|e| fs_error(e, &staging_dir))?
+        {
+            let p = entry.path();
+            if p.file_name().and_then(|n| n.to_str()) != Some(".file") {
+                parts.push(p);
+            }
+        }
         parts.sort_by(|a, b| {
             let an = a
                 .file_name()
@@ -1379,14 +1474,18 @@ async fn move_resource(
             .map_err(|e| AppError::Internal(format!("cleanup task join error: {e}")))??;
 
         if let Some(st) = mtime {
-            std::fs::File::open(&dest_abs)?.set_times(FileTimes::new().set_modified(st))?;
+            tokio::fs::File::open(&dest_abs)
+                .await?
+                .set_times(tokio::fs::FileTimes::new().set_modified(st))
+                .await?;
         }
         // The assembled file counts toward quota for the first time
         // (staging chunks were never counted). Gated atomically (C-4): two
         // concurrent uploads assembling into a small quota cannot jointly
         // overshoot. On rejection the assembled file is removed before it
         // is indexed, so no phantom row is left behind.
-        let dest_size = std::fs::metadata(&dest_abs)
+        let dest_size = tokio::fs::metadata(&dest_abs)
+            .await
             .map(|m| m.len() as i64)
             .unwrap_or(0);
         if !storage::try_adjust_used_bytes(pool, &user.id, dest_size).await? {
@@ -1433,10 +1532,13 @@ async fn move_resource(
     }
     // File over file: allowed (overwrite).
 
-    std::fs::rename(abs, &dest_abs)?;
+    tokio::fs::rename(abs, &dest_abs).await?;
 
     if let Some(st) = mtime {
-        std::fs::File::open(&dest_abs)?.set_times(FileTimes::new().set_modified(st))?;
+        tokio::fs::File::open(&dest_abs)
+            .await?
+            .set_times(tokio::fs::FileTimes::new().set_modified(st))
+            .await?;
     }
 
     // Shares and album memberships on the moved item would cascade-delete
@@ -1512,7 +1614,9 @@ async fn copy_resource(
     // member-add). `parse_destination` strips the photos prefix, so the
     // destination arrives as `albums/<name>/<file>`.
     if dest_rel.starts_with("albums/") {
-        let meta = std::fs::metadata(abs).map_err(|e| fs_error(e, abs))?;
+        let meta = tokio::fs::metadata(abs)
+            .await
+            .map_err(|e| fs_error(e, abs))?;
         if meta.is_dir() {
             return Err(AppError::Conflict(
                 "albums hold files, not directories".to_string(),
@@ -1527,11 +1631,13 @@ async fn copy_resource(
             HttpResponse::NoContent().finish()
         });
     }
-    let meta = std::fs::metadata(abs).map_err(|e| fs_error(e, abs))?;
+    let meta = tokio::fs::metadata(abs)
+        .await
+        .map_err(|e| fs_error(e, abs))?;
     let is_dir = meta.is_dir();
 
     let files_root = storage::user_root(config, &user.username);
-    let dest_abs = storage::resolve_within(&files_root, &dest_rel)?;
+    let dest_abs = storage::resolve_within(&files_root, &dest_rel).await?;
     let dest_parent = dest_abs
         .parent()
         .ok_or_else(|| AppError::NotFound("missing destination parent".to_string()))?;

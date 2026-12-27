@@ -106,7 +106,7 @@ pub async fn details_fragment(
         if rel.is_empty() {
             return Err(AppError::BadRequest("'file' is required".to_string()));
         }
-        let abs = resolve_dir(&root, &rel)?;
+        let abs = resolve_dir(&root, &rel).await?;
         let meta = std::fs::metadata(&abs).map_err(|e| storage::fs_error(e, &abs))?;
         if meta.is_dir() {
             return Err(AppError::NotFound("details expect a file".to_string()));

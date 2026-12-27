@@ -169,7 +169,7 @@ async fn stage_multipart(
                         // decode exactly once here — the single decode
                         // point for multipart fields (triage #9).
                         upload.dir = decode_rel(&String::from_utf8_lossy(&buf));
-                        scratch.target_dir = Some(resolve_dir(root, &upload.dir)?);
+                        scratch.target_dir = Some(resolve_dir(root, &upload.dir).await?);
                     }
                     Some("mtime") => {
                         // Browsers cannot put per-file metadata in a
