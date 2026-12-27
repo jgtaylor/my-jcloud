@@ -2767,7 +2767,10 @@ async fn search_by_oc_id_resolves_single_file() {
     .await;
     assert_eq!(status, 207);
     let xml = String::from_utf8_lossy(&resp);
-    assert!(xml.contains("Documents/notes.md"), "canonical oc:id hit: {xml}");
+    assert!(
+        xml.contains("Documents/notes.md"),
+        "canonical oc:id hit: {xml}"
+    );
     assert!(!xml.contains("other.txt"), "only the oc:id hit: {xml}");
 
     // Legacy bare-number shape (pre-canonical client caches).
@@ -2782,7 +2785,10 @@ async fn search_by_oc_id_resolves_single_file() {
     .await;
     assert_eq!(status, 207);
     let xml = String::from_utf8_lossy(&resp);
-    assert!(xml.contains("Documents/notes.md"), "legacy oc:id hit: {xml}");
+    assert!(
+        xml.contains("Documents/notes.md"),
+        "legacy oc:id hit: {xml}"
+    );
     assert!(!xml.contains("other.txt"), "only the legacy hit: {xml}");
 
     // Foreign-instance suffix: matches nothing, never the whole tree.
@@ -4993,7 +4999,12 @@ async fn album_member_propfind_carries_full_file_properties() {
         &[],
     )
     .await;
-    assert_eq!(status, 201, "COPY into album: {}", String::from_utf8_lossy(&body));
+    assert_eq!(
+        status,
+        201,
+        "COPY into album: {}",
+        String::from_utf8_lossy(&body)
+    );
 
     // The member listing must carry the full file property set.
     let (status, xml) = propfind_body(
@@ -5011,7 +5022,10 @@ async fn album_member_propfind_carries_full_file_properties() {
         xml.contains("<d:getcontenttype>image/jpeg</d:getcontenttype>"),
         "member content type: {xml}"
     );
-    assert!(xml.contains("<oc:size>4</oc:size>"), "member oc:size: {xml}");
+    assert!(
+        xml.contains("<oc:size>4</oc:size>"),
+        "member oc:size: {xml}"
+    );
     assert!(
         xml.contains("<oc:favorite>0</oc:favorite>"),
         "member favorite: {xml}"
@@ -5971,6 +5985,95 @@ async fn direct_url_token_plays_without_auth_headers() {
     )
     .await;
     assert_eq!(status, 403, "token bound to its file");
+
+    server._handle.abort();
+}
+
+/// P-3/C-2: PROPFIND listings are built from `files_metadata`, not from a
+/// per-child stat. A file resized/re-dated on disk after its last index
+/// still lists with the indexed values — the index is the listing's source
+/// of truth and divergence is repaired by the next re-index. Entries
+/// created on disk since the last index (never indexed) still list, via the
+/// non-blocking stat fallback.
+#[actix_web::test]
+async fn propfind_index_is_listing_source_of_truth() {
+    let data_dir = temp_data_dir("propfind-index-truth");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let (username, password, _user_id) = seed_user(&server, "walter").await;
+    let auth = basic(&username, &password);
+
+    // PUT a 5-byte file with a client mtime: the index records 5 bytes,
+    // dated Fri, 14 Jul 2017 02:40:00 GMT.
+    let mut put_headers: Vec<(String, String)> = vec![auth.clone()];
+    put_headers.push(("X-OC-Mtime".to_string(), "1500000000".to_string()));
+    let (status, _) = http(
+        server.addr,
+        "PUT",
+        "/remote.php/dav/files/walter/truth.txt",
+        &put_headers,
+        b"hello",
+    )
+    .await;
+    assert_eq!(status, 201, "PUT truth.txt");
+
+    // Diverge on disk WITHOUT re-indexing: 500 bytes, dated Sep 2001.
+    let files_root = data_dir.path().join("users").join("walter").join("files");
+    let stale = files_root.join("truth.txt");
+    std::fs::write(&stale, vec![b'x'; 500]).expect("rewrite on disk");
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&stale)
+        .expect("open stale file")
+        .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000))
+        .expect("backdate on disk");
+
+    let mut list_headers: Vec<(String, String)> = vec![("Depth".to_string(), "1".to_string())];
+    list_headers.push(auth.clone());
+    let (status, body) = http(
+        server.addr,
+        "PROPFIND",
+        "/remote.php/dav/files/walter",
+        &list_headers,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 207, "PROPFIND");
+    let xml = String::from_utf8_lossy(&body).into_owned();
+    assert!(
+        xml.contains("<d:getcontentlength>5</d:getcontentlength>"),
+        "the indexed size wins over the diverged disk size: {xml}"
+    );
+    assert!(
+        xml.contains("Fri, 14 Jul 2017"),
+        "the indexed mtime wins over the diverged disk mtime: {xml}"
+    );
+    assert!(
+        !xml.contains("Sep 2001"),
+        "the diverged disk mtime must not leak into the listing: {xml}"
+    );
+
+    // An entry created on disk after the last index has no row; it must
+    // still list, via the non-blocking stat fallback, with its on-disk
+    // values.
+    std::fs::write(files_root.join("fresh.txt"), b"fresh!!").expect("create on disk");
+    let (status, body) = http(
+        server.addr,
+        "PROPFIND",
+        "/remote.php/dav/files/walter",
+        &list_headers,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 207, "PROPFIND with never-indexed entry");
+    let xml = String::from_utf8_lossy(&body).into_owned();
+    assert!(
+        xml.contains("fresh.txt"),
+        "never-indexed entries still list: {xml}"
+    );
+    assert!(
+        xml.contains("<d:getcontentlength>7</d:getcontentlength>"),
+        "the stat fallback reports on-disk sizes: {xml}"
+    );
 
     server._handle.abort();
 }

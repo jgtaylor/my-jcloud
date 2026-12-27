@@ -18,7 +18,7 @@ use crate::{
     },
     config::AppConfig,
     error::AppError,
-    webdav::{dav_oc_id, storage, storage::fs_error},
+    webdav::{dav_oc_id, reports, storage, storage::fs_error},
 };
 
 /// Which user tree a WebDAV path resolves against.
@@ -717,16 +717,35 @@ fn parse_oc_mtime(headers: &HeaderMap) -> Result<Option<SystemTime>, AppError> {
     })?))
 }
 
+/// One `files_metadata` row as the PROPFIND listing needs it. The index is
+/// the listing's source of truth (P-3/C-2): every listed property comes
+/// from the row, and a stale row (entry changed on disk since the last
+/// re-index) is repaired by the next re-index — there is deliberately no
+/// per-entry stat-reconciliation layer here.
+#[derive(sqlx::FromRow, Clone)]
+struct ListingRow {
+    rel_path: String,
+    file_id: i64,
+    etag: String,
+    favorite: i64,
+    size_bytes: i64,
+    is_dir: bool,
+    mime_type: String,
+    mtime: i64,
+}
+
 /// Build one `<d:response>` propstat block for an entry. `prefix` is the
 /// user's DAV base path (files or uploads tree) that hrefs are relative to.
 ///
-/// `row` is the entry's pre-fetched `(file_id, etag)` index row, when the
+/// `row` is the entry's pre-fetched `files_metadata` listing row, when the
 /// caller already has it (PROPFIND batches one `parent_path` query per
-/// listing and passes each child's row here). `None` means no
+/// listing and passes each child's row here). The row is the source of
+/// truth for every listed property (P-3/C-2). `None` means no
 /// `files_metadata` row was found (or the caller chose not to look: the
-/// staging tree skips DB lookups entirely). `skip_index` suppresses the
-/// on-demand index fallbacks in that case; directory ETags then come from a
-/// disk subtree walk instead of `children_digest`.
+/// staging tree skips DB lookups entirely); never-indexed entries fall back
+/// to one non-blocking stat. `skip_index` suppresses the on-demand index
+/// fallbacks in that case; directory ETags then come from a disk subtree
+/// walk instead of `children_digest`.
 #[allow(clippy::too_many_arguments)]
 async fn propstat(
     pool: &sqlx::SqlitePool,
@@ -735,7 +754,7 @@ async fn propstat(
     username: &str,
     prefix: &str,
     abs: &Path,
-    row: Option<(i64, String, i64)>,
+    row: Option<ListingRow>,
     skip_index: bool,
     instance_id: &str,
 ) -> Result<String, AppError> {
@@ -760,13 +779,67 @@ async fn propstat(
         format!("{prefix}/{}", xml_escape(&encoded.join("/")))
     };
 
-    let meta = std::fs::metadata(abs).map_err(|e| fs_error(e, abs))?;
-    let is_dir = meta.is_dir();
-    let size = if is_dir { 0 } else { meta.len() as i64 };
-    let content_type = if is_dir {
-        "httpd/unix-directory".to_string()
-    } else {
-        storage::mime_for(abs)
+    // P-3/C-2: the index is the listing's source of truth. An indexed row
+    // supplies every listed property — the per-child stat is gone. Two
+    // cases still touch the disk, both non-blocking: never-indexed entries
+    // (`row == None`: staging tree, or created on disk since the last
+    // re-index) and directory rows carrying the `mtime = 0` placeholder
+    // that `refresh_dir_etag` writes for propagated-ETag-only dirs. A
+    // stale row is repaired by the next re-index; there is deliberately no
+    // stat-reconciliation layer here.
+    let (is_dir, size, content_type, last_modified, etag, file_id, favorite) = match row {
+        Some(r) => {
+            let is_dir = r.is_dir;
+            let size = if is_dir { 0 } else { r.size_bytes };
+            let content_type = if is_dir {
+                "httpd/unix-directory".to_string()
+            } else if r.mime_type.is_empty() {
+                // `mime_for` is a pure path lookup (mime_guess), no IO.
+                storage::mime_for(abs)
+            } else {
+                r.mime_type
+            };
+            let last_modified = if is_dir && r.mtime == 0 {
+                // Placeholder date: recover the real one from the directory.
+                match tokio::fs::metadata(abs).await {
+                    Ok(m) => storage::http_date(&m),
+                    Err(_) => reports::http_date_from_epoch(r.mtime),
+                }
+            } else {
+                reports::http_date_from_epoch(r.mtime)
+            };
+            (
+                is_dir,
+                size,
+                content_type,
+                last_modified,
+                r.etag,
+                Some(r.file_id),
+                r.favorite,
+            )
+        }
+        None => {
+            let meta = tokio::fs::metadata(abs)
+                .await
+                .map_err(|e| fs_error(e, abs))?;
+            let is_dir = meta.is_dir();
+            let size = if is_dir { 0 } else { meta.len() as i64 };
+            let content_type = if is_dir {
+                "httpd/unix-directory".to_string()
+            } else {
+                storage::mime_for(abs)
+            };
+            let last_modified = storage::http_date(&meta);
+            // Never-indexed entries fall back to a disk hash (files: one
+            // stat; directories: subtree walk, rare) — unless the caller
+            // opted out of index lookups (staging tree).
+            let etag = if is_dir && !skip_index {
+                storage::children_digest(pool, &user.id, &rel).await?
+            } else {
+                storage::etag_of(abs).await?
+            };
+            (is_dir, size, content_type, last_modified, etag, None, 0)
+        }
     };
     // Nextcloud permission letters (real server: DavUtil::getDavPermissions):
     // G read, D delete, N rename, V move, then W (files) or C+K (directories).
@@ -774,20 +847,6 @@ async fn propstat(
     // G the client drops remote files; without C/K every new upload into an
     // existing directory is silently ignored.
     let perms = if is_dir { "RGDNVCK" } else { "RGDNVW" };
-    let last_modified = storage::http_date(&meta);
-    // Directory rows carry the propagated ETag, so listing a directory no
-    // longer re-walks every child subtree. Never-indexed entries fall back
-    // to a disk hash (files: one stat; directories: subtree walk, rare) —
-    // unless the caller opted out of index lookups (staging tree).
-    let etag = match &row {
-        Some((_, etag, _)) => etag.clone(),
-        None if is_dir && !skip_index => storage::children_digest(pool, &user.id, &rel).await?,
-        None => storage::etag_of(abs).await?,
-    };
-    let (file_id, favorite) = match &row {
-        Some((id, _, favorite)) => (Some(*id), *favorite),
-        None => (None, 0),
-    };
     let oc_fileid = match file_id {
         Some(id) => format!("<oc:fileid>{id}</oc:fileid>"),
         None => String::new(),
@@ -859,8 +918,9 @@ async fn propfind(
         .to_string_lossy()
         .to_string();
     let target_row = if tree == DavTree::Files && !target_rel.is_empty() {
-        sqlx::query_as::<_, (i64, String, i64)>(
-            "SELECT file_id, etag, favorite FROM files_metadata WHERE user_id = ? AND rel_path = ?",
+        sqlx::query_as::<_, ListingRow>(
+            "SELECT rel_path, file_id, etag, favorite, size_bytes, is_dir, mime_type, mtime \
+             FROM files_metadata WHERE user_id = ? AND rel_path = ?",
         )
         .bind(&user.id)
         .bind(&target_rel)
@@ -896,10 +956,12 @@ async fn propfind(
             // Batch one indexed query for the whole listing: the old
             // per-child lookup made every directory PROPFIND cost one query
             // per entry (and the UI polls these constantly).
-            let child_rows: std::collections::HashMap<String, (i64, String, i64)> =
-                if tree == DavTree::Files {
-                    sqlx::query_as::<_, (String, i64, String, i64)>(
-                        "SELECT rel_path, file_id, etag, favorite FROM files_metadata \
+            let child_rows: std::collections::HashMap<String, ListingRow> = if tree
+                == DavTree::Files
+            {
+                sqlx::query_as::<_, ListingRow>(
+                        "SELECT rel_path, file_id, etag, favorite, size_bytes, is_dir, mime_type, mtime \
+                         FROM files_metadata \
                          WHERE user_id = ? AND parent_path = ?",
                     )
                     .bind(&user.id)
@@ -907,11 +969,14 @@ async fn propfind(
                     .fetch_all(pool)
                     .await?
                     .into_iter()
-                    .map(|(rel, id, etag, favorite)| (rel, (id, etag, favorite)))
+                    .map(|r| {
+                        let key = r.rel_path.clone();
+                        (key, r)
+                    })
                     .collect()
-                } else {
-                    std::collections::HashMap::new()
-                };
+            } else {
+                std::collections::HashMap::new()
+            };
             for child in children {
                 let child_rel = child
                     .strip_prefix(root)
