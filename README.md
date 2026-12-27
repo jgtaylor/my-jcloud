@@ -96,7 +96,7 @@ Current state: [`docs/STATUS.md`](docs/STATUS.md).
 ## Development
 
 ```sh
-cargo check && cargo test      # 103 tests: unit + integration (web, dav, ssh, auth)
+cargo check && cargo test      # unit + integration (web, dav, ssh, auth)
 cargo run -- --config config.toml
 ```
 

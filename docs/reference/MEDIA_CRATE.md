@@ -2,8 +2,8 @@
 
 > **Status:** REFERENCE · edit in place, keep in sync with code.
 > **Authoritative for:** the `jcloud-media` workspace crate — public API and format ownership.
-> **Last verified:** 2026-12-26 · commit `f03b76e` (main; per-user
-> thumbnail cache path).
+> **Last verified:** 2026-12-27 · commit `344cd81` (main; per-user
+> thumbnail cache path; dev-section test counts de-rotted).
 
 `crates/jcloud-media/` is a workspace member of the my-jcloud repo. It owns
 **all file-format knowledge** for the web viewer's media features: metadata
@@ -198,7 +198,7 @@ instead — see PROJECT_STATUS §2.6l/§2.6m.
 
 ```sh
 cargo test -p jcloud-media                              # 25 crate tests
-cargo test --workspace                                 # 138 total (25 + 113)
+cargo test --workspace                                 # full workspace gate
 cargo clippy --workspace --all-targets -- -D warnings   # zero-warning bar
 ```
 

@@ -7,16 +7,21 @@
 > (committed `6f11bf4`, `161fb95`, `c95793d`). This file is the ranked,
 > de-duplicated follow-up list; per-finding detail lives in the reports.
 > **No code was changed by the audit itself.**
+>
+> **2026-12-27 update:** items 1, 2, 4, 5, 6 and 7 are DONE via the hardening
+> batch (`docs/planning/HARDENING-2026-12-27-PLAN.md`), merged to main at
+> `344cd81`; gate 186/186. Items 3, 8, 9, 10 remain open.
 
 ## Ranked follow-ups (impact/effort)
 
-1. **P-1 — TTL-cache verified DAV auth** (perf, high). Full Argon2id verify
+1. **P-1 — TTL-cache verified DAV auth** (perf, high). **DONE `9e0b056`.**
+   Full Argon2id verify
    (t=3/m=19 MiB) on *every* request; desktop client = one request per file.
    Cache `(user_id, lookup_digest) → UserRow` for 30–60 s; removes >99% of
    verifies during bulk sync. Not found by any other dimension. Measure first
    (time `verify_password` on prod).
 2. **P-3/C-2 — delete the per-child stat in PROPFIND for indexed rows**
-   (perf high + correctness medium). `files_metadata` already stores
+   (perf high + correctness medium). **DONE `1330b58`.** `files_metadata` already stores
    size/is_dir/mime/mtime and the batched query already runs — the fix is
    deletion, not spawn_blocking.
 3. **O-1/P-14 — one transaction per re-index + single stat per entry**
@@ -24,18 +29,21 @@
    dominate the 111.8 s / 100k-file re-index; batching should cut it
    dramatically. Also batch `restore_*` INSERT loops.
 4. **S-1/C-9 — escape LIKE wildcards in `storage.rs`** (security medium,
-   corroborated by two independent audits). `%`/`_` folder names over-match
+   corroborated by two independent audits). **DONE `0911f8b`.** `%`/`_` folder names over-match
    siblings: quota drift, over-delete, and silent loss of sibling public
    shares on move/re-index. Reuse `reports.rs:197` `escape_like` +
    `ESCAPE '\'` in the three clauses.
-5. **C-1 — finish the async-IO migration** (correctness high). Remaining
+5. **C-1 — finish the async-IO migration** (correctness high). **DONE
+   `0a5f80a` + `b0c36af` + `df81260`.** Remaining
    blocking `std::fs` in serve/mkcol/put-tail/delete paths → `tokio::fs` or
    `spawn_blocking`. Note items 2 and 3 remove the hottest instances first,
    shrinking this.
-6. **C-4 — atomic quota check** (correctness medium). `UPDATE users SET
+6. **C-4 — atomic quota check** (correctness medium). **DONE `6378426`**
+   (reserve-then-settle with abort rollback). `UPDATE users SET
    used_bytes = used_bytes + ? WHERE … AND (quota_bytes < 0 OR …)` +
    rows_affected, instead of the stale in-memory snapshot.
 7. **P-7 — `ReaderStream::with_capacity(file, 256 KiB)`** (perf medium).
+   **DONE `8b3a6c4`** (six sites).
    One line; ~640k→~20k dispatches/GB on media streams.
 8. **Readability highs** — unify the divergent `etag_list_matches`
    (`handlers.rs:599` vs `ocs.rs:67`, two different contracts, same name);

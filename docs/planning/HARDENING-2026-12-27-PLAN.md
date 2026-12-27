@@ -143,11 +143,11 @@ modules use) and apply `ESCAPE '\'` in the three clauses.
 
 ## Progress tracker (parent-maintained)
 
-- [ ] P-1 (A)
-- [ ] P-7 (A)
-- [ ] C-4 (A)
-- [ ] P-3/C-2 (B)
-- [ ] C-1 (B)
-- [ ] S-1/C-9 (B)
-- [ ] Merge + gate on main
+- [x] P-1 (A) — `9e0b056`, gate 182/182; measured verify ~12.7 ms (t=2, not t=3 — audit claim corrected)
+- [x] P-7 (A) — `8b3a6c4`, gate 182/182, six sites converted
+- [x] C-4 (A) — `6378426`, gate 184/184; reserve-then-settle + abort rollback; merged to main (fast-forward)
+- [x] P-3/C-2 (B) — `1330b58`, gate 182/182; index as source of truth, stat fallback only for never-indexed rows + mtime=0 dir placeholders
+- [x] C-1 (B) — `0a5f80a` (handlers.rs) + `b0c36af` (trashbin.rs) + `df81260` (storage.rs + web/files/*); request-path IO async, clippy clean
+- [x] S-1/C-9 (B) — `0911f8b`, gate 183/183; escape_like + `ESCAPE '\'` in the three subtree clauses; sibling regression test
+- [x] Merge + gate on main — A merged ff at `6378426`; B merged `344cd81` (3 conflicts resolved: PUT quota path keeps the C-4 atomic reserve; tests keep both suites); main gate **186 passed / 0 failed / 1 ignored**, clippy 0, fmt clean
 - [ ] 0.1.0-24 proposal
