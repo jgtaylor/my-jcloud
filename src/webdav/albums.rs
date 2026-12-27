@@ -48,6 +48,13 @@ pub struct MemberRow {
     pub size_bytes: i64,
     /// MIME type (`files_metadata.mime_type`).
     pub mime_type: String,
+    /// Quoted entity tag (`files_metadata.etag`) — the same value the
+    /// main-tree PROPFIND emits for this file (V5: NextcloudKit parses
+    /// `d:getetag` and strips the quotes; the member listing used to
+    /// omit it entirely).
+    pub etag: String,
+    /// `files_metadata.favorite` flag (0/1).
+    pub favorite: i64,
 }
 
 /// Create an album for `user_id`. A duplicate `(user_id, name)` pair is a
@@ -278,8 +285,8 @@ pub async fn list_members(
     user_id: &str,
     album_id: i64,
 ) -> Result<Vec<MemberRow>, AppError> {
-    let rows: Vec<(String, i64, i64, i64, String)> = sqlx::query_as(
-        "SELECT f.rel_path, f.file_id, f.mtime, f.size_bytes, f.mime_type \
+    let rows: Vec<(String, i64, i64, i64, String, String, i64)> = sqlx::query_as(
+        "SELECT f.rel_path, f.file_id, f.mtime, f.size_bytes, f.mime_type, f.etag, f.favorite \
          FROM photos_album_members m \
          JOIN files_metadata f ON f.file_id = m.file_id \
          WHERE m.album_id = ? AND f.user_id = ? AND f.is_dir = 0 \
@@ -292,13 +299,15 @@ pub async fn list_members(
     Ok(rows
         .into_iter()
         .map(
-            |(rel_path, file_id, mtime, size_bytes, mime_type)| MemberRow {
+            |(rel_path, file_id, mtime, size_bytes, mime_type, etag, favorite)| MemberRow {
                 display_name: rel_path.rsplit('/').next().unwrap_or(&rel_path).to_string(),
                 rel_path,
                 file_id,
                 mtime,
                 size_bytes,
                 mime_type,
+                etag,
+                favorite,
             },
         )
         .collect())
@@ -594,16 +603,28 @@ pub async fn album_entry(
                         xml.push_str(&format!(
                             "<d:response><d:href>{href}</d:href><d:propstat><d:prop>\
                              <d:displayname>{display}</d:displayname>\
+                             <d:resourcetype/>\
                              <d:getlastmodified>{mtime}</d:getlastmodified>\
                              <d:getcontentlength>{size}</d:getcontentlength>\
+                             <d:getcontenttype>{content_type}</d:getcontenttype>\
+                             <d:getetag>{etag}</d:getetag>\
+                             <oc:permissions>RGDNVW</oc:permissions>\
+                             <oc:size>{size}</oc:size>\
                              <oc:fileid>{file_id}</oc:fileid>\
                              <oc:id>{oc_id}</oc:id>\
+                             <oc:favorite>{favorite}</oc:favorite>\
+                             <oc:owner-id>{owner}</oc:owner-id>\
                              <nc:has-preview>{preview}</nc:has-preview>\
                              </d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>\n",
                             href = xml_escape(&href),
                             display = xml_escape(&member.display_name),
                             mtime = http_date_from_epoch(member.mtime),
                             size = member.size_bytes,
+                            content_type = xml_escape(&member.mime_type),
+                            // The index row's quoted etag — identical to
+                            // what the main-tree PROPFIND emits for this
+                            // file (V5: NextcloudKit strips the quotes).
+                            etag = member.etag,
                             file_id = member.file_id,
                             // Canonical `dav_oc_id` shape: the iOS client
                             // stores this value and recovers the file id
@@ -611,6 +632,8 @@ pub async fn album_entry(
                             // split on "oc"); without it the album photo
                             // tap guard fails silently.
                             oc_id = dav_oc_id(member.file_id, &config.server.instance_id),
+                            favorite = member.favorite,
+                            owner = xml_escape(&user.username),
                             preview = if has_preview { "1" } else { "0" },
                         ));
                     }

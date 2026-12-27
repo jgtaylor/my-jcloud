@@ -405,6 +405,26 @@ pub(crate) async fn handle(
                     .then(|| lit.parse::<i64>().ok())
                     .flatten()
             });
+            // `d:eq` on `oc:id` — the canonical `{file_id:08}{instance_id}`
+            // (or the legacy bare-number shape from pre-canonical client
+            // caches). Without this branch the condition was ignored and
+            // the whole tree came back instead of the single file — the
+            // reverse-sync loop behind the iOS "try again later" banner.
+            // Parse the numeric prefix; require the suffix to be empty or
+            // this instance's id (FROM_GOOGLE.md 2026-12-27).
+            let oc_id_eq = parsed
+                .conditions
+                .iter()
+                .find(|(op, prop, _)| op == "eq" && prop == "id");
+            let file_id = file_id.or_else(|| {
+                oc_id_eq.and_then(|(_, _, lit)| {
+                    let digits: String = lit.chars().take_while(char::is_ascii_digit).collect();
+                    let suffix = &lit[digits.len()..];
+                    let resolvable =
+                        !digits.is_empty() && (suffix.is_empty() || suffix == instance_id);
+                    resolvable.then(|| digits.parse::<i64>().ok()).flatten()
+                })
+            });
             if let Some(file_id) = file_id {
                 query_files(
                     pool,
@@ -416,6 +436,11 @@ pub(crate) async fn handle(
                     },
                 )
                 .await?
+            } else if oc_id_eq.is_some() {
+                // An `oc:id` this instance cannot resolve (foreign
+                // instance, sentinel, garbage): match nothing rather than
+                // ignoring the filter and returning the whole tree.
+                Vec::new()
             } else {
                 let base = parsed
                     .scope_href

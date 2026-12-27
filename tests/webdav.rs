@@ -2715,6 +2715,96 @@ async fn search_by_file_id() {
     server._handle.abort();
 }
 
+/// V5: SEARCH by canonical `<oc:id>` (`{file_id:08}{instance_id}`) resolves
+/// to exactly that file — the iOS client's album-tap re-fetch path. Before
+/// the branch existed the `d:eq` condition was ignored and the whole tree
+/// came back instead of one file (the reverse-sync loop behind the
+/// "try again later" banner). The legacy bare-number shape from
+/// pre-canonical client caches must still resolve; a foreign-instance
+/// suffix must resolve to nothing, not to the whole tree.
+#[actix_web::test]
+async fn search_by_oc_id_resolves_single_file() {
+    let data_dir = temp_data_dir("cs1-search-ocid");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let (username, password, user_id) = seed_user(&server, "walter").await;
+    seed_search_tree(&server, &username, &password).await;
+    let auth = basic(&username, &password);
+    let auth_slice: [(String, String); 1] = [(auth.0.clone(), auth.1.clone())];
+
+    let pool = db::init_pool(&server.data_dir).await.expect("pool");
+    let file_id: i64 =
+        sqlx::query_scalar("SELECT file_id FROM files_metadata WHERE user_id = ? AND rel_path = ?")
+            .bind(&user_id)
+            .bind("Documents/notes.md")
+            .fetch_one(&pool)
+            .await
+            .expect("file_id");
+
+    let search = |literal: String| {
+        format!(
+            r#"<?xml version="1.0" encoding="utf-8" ?>
+<d:searchrequest xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns">
+  <d:basicsearch>
+    <d:select><d:prop><d:displayname/></d:prop></d:select>
+    <d:from><d:scope><d:href>/remote.php/dav/files/walter</d:href><d:depth>infinity</d:depth></d:scope></d:from>
+    <d:where><d:eq><d:prop><oc:id/></d:prop><d:literal>{literal}</d:literal></d:eq></d:where>
+  </d:basicsearch>
+</d:searchrequest>"#
+        )
+        .into_bytes()
+    };
+
+    // Canonical shape: `{file_id:08}` + the instance id pinned by the
+    // test harness config.
+    let body = search(format!("{file_id:08}ocb1smt20ext3"));
+    let (status, resp) = http(
+        server.addr,
+        "SEARCH",
+        "/remote.php/dav/files/walter",
+        &auth_slice,
+        &body,
+    )
+    .await;
+    assert_eq!(status, 207);
+    let xml = String::from_utf8_lossy(&resp);
+    assert!(xml.contains("Documents/notes.md"), "canonical oc:id hit: {xml}");
+    assert!(!xml.contains("other.txt"), "only the oc:id hit: {xml}");
+
+    // Legacy bare-number shape (pre-canonical client caches).
+    let body = search(format!("{file_id}"));
+    let (status, resp) = http(
+        server.addr,
+        "SEARCH",
+        "/remote.php/dav/files/walter",
+        &auth_slice,
+        &body,
+    )
+    .await;
+    assert_eq!(status, 207);
+    let xml = String::from_utf8_lossy(&resp);
+    assert!(xml.contains("Documents/notes.md"), "legacy oc:id hit: {xml}");
+    assert!(!xml.contains("other.txt"), "only the legacy hit: {xml}");
+
+    // Foreign-instance suffix: matches nothing, never the whole tree.
+    let body = search(format!("{file_id:08}oczzzzzzzzzz"));
+    let (status, resp) = http(
+        server.addr,
+        "SEARCH",
+        "/remote.php/dav/files/walter",
+        &auth_slice,
+        &body,
+    )
+    .await;
+    assert_eq!(status, 207);
+    let xml = String::from_utf8_lossy(&resp);
+    assert!(
+        !xml.contains("<d:response>"),
+        "foreign instance resolves to no hits, not the whole tree: {xml}"
+    );
+
+    server._handle.abort();
+}
+
 /// CS1: REPORT oc:search-files with pattern + limit.
 #[actix_web::test]
 async fn report_search_files_pattern_and_limit() {
@@ -4851,6 +4941,109 @@ async fn propfind_body(
     headers.extend(auth_slice.iter().cloned());
     let (status, _, body) = http_with_headers(server.addr, "PROPFIND", path, &headers, &[]).await;
     (status, String::from_utf8_lossy(&body).into_owned())
+}
+
+/// V5: the album member PROPFIND carries the same per-file property set
+/// the main tree emits — `oc:permissions`, `d:getetag` (quoted, identical
+/// to the tree's value for the same file), `d:getcontenttype`, `oc:size`,
+/// `oc:favorite`, `oc:owner-id`, `d:resourcetype`. NextcloudKit parses
+/// `oc:permissions` into `file.permissions` and strips etag quotes
+/// (FROM_GOOGLE.md 2026-12-27; the member propstat used to carry only
+/// displayname/getlastmodified/getcontentlength/fileid/id/has-preview).
+#[actix_web::test]
+async fn album_member_propfind_carries_full_file_properties() {
+    let data_dir = temp_data_dir("album-member-props");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let (username, password, _) = seed_user(&server, "walter").await;
+    let auth = basic(&username, &password);
+    let auth_slice: [(String, String); 1] = [(auth.0.clone(), auth.1.clone())];
+
+    // A photo in the library, copied into an album.
+    let (status, _) = http(
+        server.addr,
+        "PUT",
+        "/remote.php/dav/files/walter/pic.jpg",
+        &auth_slice,
+        b"jpeg",
+    )
+    .await;
+    assert_eq!(status, 201, "PUT pic.jpg");
+    let (status, _) = http(
+        server.addr,
+        "MKCOL",
+        "/remote.php/dav/photos/walter/albums/Doggies/",
+        &auth_slice,
+        &[],
+    )
+    .await;
+    assert_eq!(status, 201, "MKCOL album");
+    let mut copy_headers: Vec<(String, String)> = vec![(
+        "Destination".to_string(),
+        format!(
+            "http://{}/remote.php/dav/photos/walter/albums/Doggies/pic.jpg",
+            server.addr
+        ),
+    )];
+    copy_headers.extend(auth_slice.iter().cloned());
+    let (status, _, body) = http_with_headers(
+        server.addr,
+        "COPY",
+        "/remote.php/dav/files/walter/pic.jpg",
+        &copy_headers,
+        &[],
+    )
+    .await;
+    assert_eq!(status, 201, "COPY into album: {}", String::from_utf8_lossy(&body));
+
+    // The member listing must carry the full file property set.
+    let (status, xml) = propfind_body(
+        &server,
+        &auth_slice,
+        "/remote.php/dav/photos/walter/albums/Doggies/",
+    )
+    .await;
+    assert_eq!(status, 207, "album PROPFIND");
+    assert!(
+        xml.contains("<oc:permissions>RGDNVW</oc:permissions>"),
+        "member permissions: {xml}"
+    );
+    assert!(
+        xml.contains("<d:getcontenttype>image/jpeg</d:getcontenttype>"),
+        "member content type: {xml}"
+    );
+    assert!(xml.contains("<oc:size>4</oc:size>"), "member oc:size: {xml}");
+    assert!(
+        xml.contains("<oc:favorite>0</oc:favorite>"),
+        "member favorite: {xml}"
+    );
+    assert!(
+        xml.contains("<oc:owner-id>walter</oc:owner-id>"),
+        "member owner: {xml}"
+    );
+    assert!(
+        xml.contains("<d:resourcetype/>"),
+        "member resourcetype: {xml}"
+    );
+
+    // The member etag must be quoted and identical to the main tree's
+    // value for the same file (same index row, same wire contract).
+    let (_, tree_xml) = propfind_body(&server, &auth_slice, "/remote.php/dav/files/walter/").await;
+    let pos = tree_xml.find("pic.jpg").expect("pic.jpg in tree listing");
+    let etag_start = tree_xml[pos..]
+        .find("<d:getetag>\"")
+        .map(|i| i + pos)
+        .expect("tree etag");
+    let etag_end = tree_xml[etag_start..]
+        .find("</d:getetag>")
+        .map(|i| i + etag_start)
+        .expect("tree etag end");
+    let tree_etag = &tree_xml[etag_start..etag_end];
+    assert!(
+        xml.contains(tree_etag),
+        "member carries the tree's quoted etag: {tree_etag} not in {xml}"
+    );
+
+    server._handle.abort();
 }
 
 /// Round 5 (F-2d): the iOS client adds photos to an album with
