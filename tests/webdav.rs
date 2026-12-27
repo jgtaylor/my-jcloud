@@ -273,6 +273,9 @@ async fn spawn_server_with(data_dir: PathBuf, version: Option<&str>) -> TestServ
                 web::resource("/ocs/v2.php/cloud/capabilities")
                     .route(web::get().to(my_jcloud::api::ocs::capabilities)),
             )
+            // POST-only logout (batch-2 CSRF item): GET /logout was a
+            // state-changing GET any <img src> could trigger.
+            .service(web::resource("/logout").route(web::post().to(my_jcloud::web::login::logout)))
             .service(
                 web::resource("/ocs/v2.php/cloud/user")
                     .route(web::get().to(my_jcloud::api::ocs::ocs_user)),
@@ -6783,6 +6786,46 @@ async fn search_body_over_cap_rejected() {
     )
     .await;
     assert_eq!(status, 413, "oversized body -> 413");
+
+    server._handle.abort();
+}
+
+/// Batch-2 CSRF item: logout is POST-only. `GET /logout` was a
+/// state-changing GET that any embedded resource (`<img src="/logout">`)
+/// could trigger; it now answers 405 while POST still redirects to the
+/// login page.
+#[actix_web::test]
+async fn logout_requires_post() {
+    let data_dir = temp_data_dir("logout-csrf");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let (username, password, _user_id) = seed_user(&server, "logoutuser").await;
+    let auth = basic(&username, &password);
+
+    // GET -> 405 (method not routed on the resource).
+    let (status, _) = http(
+        server.addr,
+        "GET",
+        "/logout",
+        &[(auth.0.as_str(), auth.1.as_str())],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 405, "GET /logout -> 405");
+
+    // POST -> 302 to /login with the cookie cleared.
+    let (status, headers, _) = http_with_headers(
+        server.addr,
+        "POST",
+        "/logout",
+        &[(auth.0.as_str(), auth.1.as_str())],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 302, "POST /logout -> 302");
+    assert!(
+        header_value(&headers, "Location").as_deref() == Some("/login"),
+        "redirects to /login: {headers}"
+    );
 
     server._handle.abort();
 }

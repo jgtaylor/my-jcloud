@@ -321,11 +321,7 @@ async fn run() -> anyhow::Result<()> {
                     .route(web::get().to(ui::login::show))
                     .route(web::post().to(ui::login::submit)),
             )
-            .service(
-                web::resource("/logout")
-                    .route(web::get().to(ui::login::logout))
-                    .route(web::post().to(ui::login::logout)),
-            )
+            .service(web::resource("/logout").route(web::post().to(ui::login::logout)))
             .service(web::resource("/files").route(web::get().to(ui::files::list)))
             .service(web::resource("/files/download").route(web::get().to(ui::files::download)))
             .service(web::resource("/files/thumb").route(web::get().to(ui::files::thumb)))

@@ -265,10 +265,13 @@ pub async fn submit(
     }
 }
 
-/// `GET|POST /logout` — drop the session cookie and show the login page.
+/// `POST /logout` — drop the session cookie and show the login page.
 ///
 /// All of the user's previously issued session tokens are revoked as well,
 /// so a copied/stolen cookie stops working immediately.
+///
+/// POST-only (batch-2 CSRF item): as a GET this was a state-changing
+/// request any embedded resource could trigger.
 pub async fn logout(
     req: HttpRequest,
     pool: web::Data<sqlx::SqlitePool>,
