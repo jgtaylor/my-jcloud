@@ -746,7 +746,7 @@ take the defensible default and record it here. Reference copy of
 
 | Task | Owner | Status | Commit |
 |---|---|---|---|
-| Phase 0: deps + migration 0011 + config structs + PageContext branding | main | pending | |
+| Phase 0: deps + migration 0011 + config structs + PageContext branding | main | DONE | 874e460 |
 | A1: move/copy/delete/rename/restore actions + UI | A | pending | |
 | A2: compress-download | A | pending | |
 | A3: Office preview via Collabora | A | pending | |
