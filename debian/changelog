@@ -1,3 +1,19 @@
+my-jcloud (0.1.0-22) unstable; urgency=medium
+
+  * Canonical <oc:id> (c813dac): the iOS client recovers file ids with
+    splitOcId (split on "oc", exactly two parts required) and the album
+    photo tap guard fails silently otherwise — the "try again later"
+    banner when opening a photo inside an album. my-jcloud emitted three
+    inconsistent shapes ({id:08} bare, files/{owner}/{rel_path}, and
+    nothing for album members). Now every <oc:id> and the MOVE
+    OC-FileID header route through webdav::dav_oc_id = {file_id:08}
+    + persisted random instance id (oc + 10 lowercase alphanumerics at
+    <data_dir>/db/instance_id, overridable via [server] instance_id);
+    the tail excludes "oc" so splitOcId always sees two parts. Two new
+    tests; gate 179/179, clippy and fmt clean.
+
+ -- Joshua Taylor <sonicbphuct@gmail.com>  So, 27 Dez 2026 03:05:37 +0100
+
 my-jcloud (0.1.0-21) unstable; urgency=medium
 
   * DNG strip previews (5c1eecb): 0.1.0-20's IFD1 fallback did not
