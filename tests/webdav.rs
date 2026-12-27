@@ -143,6 +143,23 @@ async fn spawn_server_with(data_dir: PathBuf, version: Option<&str>) -> TestServ
                 web::resource("/ocs/v2.php/apps/dav/api/v1/direct")
                     .route(web::post().to(my_jcloud::api::apps::misc::direct)),
             )
+            // Public-link sharing (mirrors main.rs — the harness App
+            // previously lacked these, so every shares probe fell through
+            // to the unknown-app catch-all).
+            .service(
+                web::resource("/ocs/v2.php/apps/files_sharing/api/v1/shares")
+                    .route(web::get().to(my_jcloud::api::apps::sharing::list_shares))
+                    .route(web::post().to(my_jcloud::api::apps::sharing::create_share)),
+            )
+            .service(
+                web::resource("/ocs/v2.php/apps/files_sharing/api/v1/shares/{id}")
+                    .route(web::put().to(my_jcloud::api::apps::sharing::update_share))
+                    .route(web::delete().to(my_jcloud::api::apps::sharing::delete_share)),
+            )
+            .service(
+                web::resource("/ocs/v2.php/apps/files_sharing/api/v1/sharees")
+                    .route(web::get().to(my_jcloud::api::apps::sharing::sharees)),
+            )
             .service(
                 web::resource("/ocs/v2.php/apps/{tail:.*}")
                     .route(web::route().to(my_jcloud::api::apps::unknown_app)),
@@ -6534,6 +6551,102 @@ async fn ocs_config_values_are_xml_escaped() {
     assert!(
         texts.iter().any(|t| t.trim() == tricky),
         "configured version round-trips through escaping: {texts:?} in {xml}"
+    );
+
+    server._handle.abort();
+}
+
+/// O-5 coverage for the OCS files_sharing create path: creating a link
+/// returns its token/url, repeating the create is idempotent (the same
+/// link comes back, no duplicate), and an unindexed path answers 404.
+/// The create path folds its existence check into the INSERT itself;
+/// this locks the observable behaviour around that.
+#[actix_web::test]
+async fn ocs_share_create_idempotent_and_404() {
+    let data_dir = temp_data_dir("ocs-share");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let (username, password, _user_id) = seed_user(&server, "shareowner").await;
+    let auth = basic(&username, &password);
+    let ocs_headers = vec![
+        auth.clone(),
+        ("OCS-APIRequest".to_string(), "true".to_string()),
+        (
+            "Content-Type".to_string(),
+            "application/x-www-form-urlencoded".to_string(),
+        ),
+    ];
+
+    // Index a file through the WebDAV upload path.
+    let (status, _) = http(
+        server.addr,
+        "PUT",
+        "/remote.php/dav/files/shareowner/shared.txt",
+        std::slice::from_ref(&auth),
+        b"share me",
+    )
+    .await;
+    assert_eq!(status, 201, "PUT indexes the file");
+
+    // Create a public link (JSON wire for easy assertions).
+    let (status, _, body) = http_with_headers(
+        server.addr,
+        "POST",
+        "/ocs/v2.php/apps/files_sharing/api/v1/shares?format=json",
+        &ocs_headers,
+        b"path=shared.txt",
+    )
+    .await;
+    assert_eq!(
+        status,
+        200,
+        "create share: {}",
+        String::from_utf8_lossy(&body)
+    );
+    let json: serde_json::Value = serde_json::from_slice(&body).expect("json envelope");
+    let token = json["ocs"]["data"]["token"]
+        .as_str()
+        .expect("token in ocs.data")
+        .to_string();
+    assert!(!token.is_empty(), "token present");
+    assert!(
+        json["ocs"]["data"]["url"]
+            .as_str()
+            .unwrap_or("")
+            .contains(&token),
+        "url carries the token"
+    );
+
+    // Repeat: idempotent — the same link comes back.
+    let (status, _, body2) = http_with_headers(
+        server.addr,
+        "POST",
+        "/ocs/v2.php/apps/files_sharing/api/v1/shares?format=json",
+        &ocs_headers,
+        b"path=shared.txt",
+    )
+    .await;
+    assert_eq!(status, 200, "repeat create");
+    let json2: serde_json::Value = serde_json::from_slice(&body2).expect("json envelope");
+    assert_eq!(
+        json2["ocs"]["data"]["token"].as_str(),
+        Some(token.as_str()),
+        "idempotent create returns the same link"
+    );
+
+    // Unindexed path -> 404.
+    let (status, _, body3) = http_with_headers(
+        server.addr,
+        "POST",
+        "/ocs/v2.php/apps/files_sharing/api/v1/shares?format=json",
+        &ocs_headers,
+        b"path=missing.txt",
+    )
+    .await;
+    assert_eq!(status, 404, "unindexed path -> 404");
+    let body3 = String::from_utf8_lossy(&body3);
+    assert!(
+        body3.contains("not found"),
+        "404 body explains the miss: {body3}"
     );
 
     server._handle.abort();

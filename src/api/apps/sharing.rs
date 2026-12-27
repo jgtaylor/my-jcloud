@@ -132,13 +132,6 @@ pub async fn create_share(
     if let Some(existing) = row {
         return Ok(share_response(&req, &existing, &user, &config));
     }
-    let (file_id,): (i64,) =
-        sqlx::query_as("SELECT file_id FROM files_metadata WHERE user_id = ? AND rel_path = ?")
-            .bind(&user.id)
-            .bind(&rel)
-            .fetch_optional(pool.get_ref())
-            .await?
-            .ok_or_else(|| AppError::NotFound(format!("'{rel}' is not indexed yet")))?;
     let password_hash = match form.password.as_deref().map(str::trim) {
         Some(p) if !p.is_empty() => Some(crate::auth::app_passwords::hash_app_password(p)?),
         _ => None,
@@ -156,20 +149,32 @@ pub async fn create_share(
     let seq: i64 = sqlx::query_scalar("SELECT COALESCE(MAX(seq), 0) + 1 FROM public_shares")
         .fetch_one(pool.get_ref())
         .await?;
-    sqlx::query(
+    // O-5: the existence check folds into the INSERT itself — the
+    // `INSERT .. SELECT .. FROM files_metadata WHERE user/rel_path`
+    // inserts zero rows when the file is not indexed, saving one round
+    // trip per create. The NOT NULL `file_id` FK keeps a dangling share
+    // from ever landing; zero rows answer the same 404 the separate
+    // check used to raise.
+    let inserted = sqlx::query(
         "INSERT INTO public_shares (id, token, user_id, file_id, password_hash, \
-         expires_at, seq, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+         expires_at, seq, created_at) \
+         SELECT ?, ?, ?, m.file_id, ?, ?, ?, ? \
+         FROM files_metadata m WHERE m.user_id = ? AND m.rel_path = ?",
     )
     .bind(&id)
     .bind(&token)
     .bind(&user.id)
-    .bind(file_id)
     .bind(password_hash)
     .bind(expires_at)
     .bind(seq)
     .bind(crate::auth::users::now_utc())
+    .bind(&user.id)
+    .bind(&rel)
     .execute(pool.get_ref())
     .await?;
+    if inserted.rows_affected() == 0 {
+        return Err(AppError::NotFound(format!("'{rel}' is not indexed yet")));
+    }
     let row: ShareRow = sqlx::query_as(
         "SELECT s.seq, s.token, s.file_id, s.password_hash, s.expires_at, s.created_at, \
          m.rel_path, m.mime_type, m.is_dir \
