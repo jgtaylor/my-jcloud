@@ -150,10 +150,15 @@ Detail and rationale: `docs/history/PROJECT_STATUS.md` §§3–4 and the
   `planning/FEATURE_TRIAGE.md` verification item 4).
 - **Performance:** Tier 3/4 candidates in
   `planning/OPTIMIZATION_CANDIDATES.md` (deferred).
-- **Five-dimension codebase audit (2026-12-27, in progress):** security,
-  correctness, readability, optimisation, performance — delegated to
-  subagents; reports land in `docs/reviews/AUDIT-2026-12-27-*.md` when
-  they land.
+- **Five-dimension codebase audit (2026-12-27): COMPLETE.** Security,
+  correctness, readability, optimisation, performance via three waves of
+  subagents; reports in `docs/reviews/AUDIT-2026-12-27-{security,correctness,
+  readability,optimisation,performance}.md` (`6f11bf4`, `161fb95`,
+  `c95793d`); ranked follow-up list in
+  `docs/planning/AUDIT-2026-12-27-FOLLOWUPS.md`. No critical/high security
+  findings; top headroom = per-request Argon2 verify (P-1), per-child PROPFIND
+  stat (P-3/C-2), re-index autocommit (O-1/P-14), unescaped LIKEs (S-1/C-9).
+  No code changed by the audit; gate 179/179 re-verified at `f663f7f`.
 
 ## Verified state (latest)
 
