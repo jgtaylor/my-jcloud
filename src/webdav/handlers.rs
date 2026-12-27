@@ -21,6 +21,18 @@ use crate::{
     webdav::{dav_oc_id, reports, storage, storage::fs_error},
 };
 
+/// The path arguments of a DAV dispatch, grouped so the adjacent
+/// `username: Option<&str>` / `rel_path_raw: &str` pair can never swap
+/// silently (N3, readability report §1.4).
+pub(crate) struct DavTarget<'a> {
+    /// `None` for the path-less DAV roots: the user comes from the
+    /// credentials instead of a `{username}` path segment.
+    pub(crate) username: Option<&'a str>,
+    /// Raw (still percent-encoded) path relative to the selected tree.
+    pub(crate) rel_path_raw: &'a str,
+    pub(crate) tree: DavTree,
+}
+
 /// Which user tree a WebDAV path resolves against.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum DavTree {
@@ -135,7 +147,7 @@ pub async fn path_fallback(
     }
     // Match on the string form: `http` 1.x's `Method` enum only carries the
     // standard methods, so DAV extensions (PROPFIND, MKCOL, …) are only
-    // reachable via `as_str()` — the same trick `run()` uses. GET joins the
+    // reachable via `as_str()` — the same trick `dispatch_dav()` uses. GET joins the
     // set so downloads work from constructed URLs, not just from the
     // PROPFIND hrefs; an unknown GET that matches no file keeps its 404.
     let is_dav = matches!(
@@ -290,14 +302,16 @@ pub async fn dispatch(
     rel_path_raw: String,
     tree: DavTree,
 ) -> HttpResponse {
-    let result = run(
+    let result = dispatch_dav(
         req,
         payload,
         pool.get_ref(),
         &config,
-        Some(username.as_str()),
-        &rel_path_raw,
-        tree,
+        DavTarget {
+            username: Some(username.as_str()),
+            rel_path_raw: &rel_path_raw,
+            tree,
+        },
     )
     .await;
     match result {
@@ -317,14 +331,16 @@ pub async fn dispatch_authed(
     rel_path_raw: String,
     tree: DavTree,
 ) -> HttpResponse {
-    let result = run(
+    let result = dispatch_dav(
         req,
         payload,
         pool.get_ref(),
         &config,
-        None,
-        &rel_path_raw,
-        tree,
+        DavTarget {
+            username: None,
+            rel_path_raw: &rel_path_raw,
+            tree,
+        },
     )
     .await;
     match result {
@@ -333,17 +349,18 @@ pub async fn dispatch_authed(
     }
 }
 
-async fn run(
+async fn dispatch_dav(
     req: HttpRequest,
     payload: actix_web::web::Payload,
     pool: &sqlx::SqlitePool,
     config: &AppConfig,
-    // `None` takes the user from the credentials instead of a `{username}`
-    // path segment — the path-less DAV roots have no user segment.
-    username: Option<&str>,
-    rel_path_raw: &str,
-    tree: DavTree,
+    target: DavTarget<'_>,
 ) -> Result<HttpResponse, AppError> {
+    let DavTarget {
+        username,
+        rel_path_raw,
+        tree,
+    } = target;
     let headers = req.headers().clone();
     // The iOS video player (VLC) fetches the `direct` endpoint's URL with
     // no Authorization header (V5 on-device 2026-12-27: five 401s per
