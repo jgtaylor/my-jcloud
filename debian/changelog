@@ -1,3 +1,16 @@
+my-jcloud (0.1.0-21) unstable; urgency=medium
+
+  * DNG strip previews (5c1eecb): 0.1.0-20's IFD1 fallback did not
+    cover the two V5 album DNGs — phone DNGs carry NO IFD1; the whole
+    image is a baseline JPEG in the IFD0 strip (Compression 0x0103 = 7,
+    strip magic ffd8ffe0, verified on IMG_5686/5687.DNG on cloud1).
+    tiff_embedded_jpeg (ex tiff_ifd1_jpeg) now falls back to that
+    strip when no IFD carries the 0x0201/0x0202 preview tags. Red test
+    decode_image_falls_back_to_dng_jpeg_strip; gate 177/177, clippy
+    and fmt clean.
+
+ -- Joshua Taylor <sonicbphuct@gmail.com>  So, 27 Dez 2026 01:56:26 +0100
+
 my-jcloud (0.1.0-20) unstable; urgency=medium
 
   * DNG previews (5f3a383): the iOS album tile and in-album view for
