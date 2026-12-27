@@ -94,17 +94,57 @@ pub(super) fn user_thumbs_root(
 /// Single-flight guards: at most one in-flight decode per cache key, so a
 /// burst of parallel thumb requests (the grid view fires one per visible
 /// row) decodes each image once instead of N times.
+///
+/// P-12: the map is bounded — at most `THUMB_FLIGHT_CAP` keys, oldest
+/// unlocked entry evicted first. Unbounded, a long-running server retains
+/// one entry per distinct (path, mtime, size, width) thumbnail ever
+/// requested. An evicted entry whose flight is still held by a latecomer
+/// lets that one decode run twice for the same key — the post-acquire
+/// cache re-check absorbs it; the cap is worth the rare duplicate.
+const THUMB_FLIGHT_CAP: usize = 1024;
+
+struct ThumbFlight {
+    mutex: std::sync::Arc<tokio::sync::Mutex<()>>,
+    last_used: std::time::Instant,
+}
+
 static THUMB_FLIGHTS: std::sync::OnceLock<
-    std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<tokio::sync::Mutex<()>>>>,
+    std::sync::Mutex<std::collections::HashMap<String, ThumbFlight>>,
 > = std::sync::OnceLock::new();
 
 fn thumb_flight(key: &str) -> std::sync::Arc<tokio::sync::Mutex<()>> {
     let map = THUMB_FLIGHTS.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
     let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
-    guard
-        .entry(key.to_string())
-        .or_insert_with(|| std::sync::Arc::new(tokio::sync::Mutex::new(())))
-        .clone()
+    if let Some(flight) = guard.get_mut(key) {
+        flight.last_used = std::time::Instant::now();
+        return flight.mutex.clone();
+    }
+    // Bounded (P-12): evict oldest unlocked entries when at cap. An entry
+    // whose mutex is still locked backs an in-flight decode and must
+    // survive; if everything is locked, the cap is exceeded by one insert
+    // rather than dropping a live flight.
+    while guard.len() >= THUMB_FLIGHT_CAP {
+        let victim = guard
+            .iter()
+            .filter(|(_, f)| f.mutex.try_lock().is_ok())
+            .min_by_key(|(_, f)| f.last_used)
+            .map(|(k, _)| k.clone());
+        match victim {
+            Some(k) => {
+                guard.remove(&k);
+            }
+            None => break,
+        }
+    }
+    let mutex = std::sync::Arc::new(tokio::sync::Mutex::new(()));
+    guard.insert(
+        key.to_string(),
+        ThumbFlight {
+            mutex: mutex.clone(),
+            last_used: std::time::Instant::now(),
+        },
+    );
+    mutex
 }
 
 /// What the thumb endpoint serves: the JPEG bytes plus their cache key as
@@ -526,5 +566,43 @@ pub fn sweep_thumb_cache(data_dir: &std::path::Path) {
         sweep_dir(&entry.path());
         // Remove the partition when it emptied out.
         let _ = std::fs::remove_dir(entry.path());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// P-12: the flight map stays bounded — far more keys than the cap
+    /// evict the oldest unlocked entries instead of growing without
+    /// limit, and a repeated key returns the same flight (dedup intact).
+    #[test]
+    fn thumb_flights_are_bounded() {
+        let first = thumb_flight("unit-test-flight-0");
+        let again = thumb_flight("unit-test-flight-0");
+        assert!(
+            std::sync::Arc::ptr_eq(&first, &again),
+            "same key returns the same flight"
+        );
+
+        for i in 1..(THUMB_FLIGHT_CAP + 64) {
+            thumb_flight(&format!("unit-test-flight-{i}"));
+        }
+
+        let map = THUMB_FLIGHTS.get().expect("initialised");
+        let guard = map.lock().unwrap_or_else(|e| e.into_inner());
+        assert!(
+            guard.len() <= THUMB_FLIGHT_CAP,
+            "flight map bounded: {} entries",
+            guard.len()
+        );
+        assert!(
+            guard.contains_key(&format!("unit-test-flight-{}", THUMB_FLIGHT_CAP + 63)),
+            "newest keys survive"
+        );
+        assert!(
+            !guard.contains_key("unit-test-flight-0"),
+            "oldest key evicted"
+        );
     }
 }
