@@ -207,12 +207,30 @@ pub struct PageContext {
     pub over_quota: bool,
     /// Human-readable space remaining; empty when unlimited.
     pub quota_available_display: String,
+    /// Branded app name for the sidebar, page titles and login screen.
+    pub app_name: String,
+    /// Project/source repository URL shown in the Web UI footer.
+    pub github_url: String,
+    /// Public base URL of this server (absolute share links, shell chrome).
+    pub external_url: String,
+    /// Short subtitle shown under the app name in the login/shell chrome.
+    pub tagline: String,
 }
 
 impl PageContext {
     /// Build the per-request page context from an authenticated `UserRow`:
     /// identity, the active nav entry, and the quota widget state.
+    ///
+    /// Branding falls back to [`AppConfig::default`]; request handlers that
+    /// hold the live config should call
+    /// [`PageContext::from_user_with_config`] instead.
     pub fn from_user(user: &UserRow, active_nav: &str) -> Self {
+        Self::from_user_with_config(user, active_nav, &AppConfig::default())
+    }
+
+    /// Same as [`PageContext::from_user`] but takes the live [`AppConfig`]
+    /// for the `[branding]` + `[server] external_url` fields.
+    pub fn from_user_with_config(user: &UserRow, active_nav: &str, config: &AppConfig) -> Self {
         Self {
             user_name: user.username.clone(),
             user_display: user.display_name.clone(),
@@ -223,6 +241,10 @@ impl PageContext {
             quota_percent: quota_percent(user.used_bytes, user.quota_bytes),
             over_quota: quota_over(user.used_bytes, user.quota_bytes),
             quota_available_display: quota_available_display(user.used_bytes, user.quota_bytes),
+            app_name: config.branding.app_name.clone(),
+            github_url: config.branding.github_url.clone(),
+            external_url: config.server.external_url.clone(),
+            tagline: config.branding.tagline.clone(),
         }
     }
 }

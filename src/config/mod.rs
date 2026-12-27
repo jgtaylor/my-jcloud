@@ -33,6 +33,12 @@ pub struct AppConfig {
     pub retention: RetentionConfig,
     /// `[tracing]` — log verbosity, output format and log file.
     pub tracing: TracingConfig,
+    /// `[branding]` — Web UI identity and links.
+    pub branding: BrandingConfig,
+    /// `[admin_logs]` — in-app traffic/auth telemetry and retention.
+    pub admin_logs: AdminLogsConfig,
+    /// `[integrations]` — Collabora Online (WOPI) & notification hooks.
+    pub integrations: IntegrationsConfig,
 }
 
 /// `[server]` section.
@@ -202,6 +208,97 @@ impl Default for TracingConfig {
             level: DEFAULT_LOG_FILTER.to_string(),
             format: "pretty".to_string(),
             log_file: String::new(),
+        }
+    }
+}
+
+/// `[branding]` section — Web UI identity and links.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BrandingConfig {
+    /// Display name shown in the sidebar, page titles, and login screen.
+    pub app_name: String,
+    /// Optional project/source repository URL shown in the Web UI footer.
+    pub github_url: String,
+    /// Short subtitle shown under the app name in the login/shell chrome.
+    pub tagline: String,
+}
+
+impl Default for BrandingConfig {
+    fn default() -> Self {
+        Self {
+            app_name: "my-jcloud".to_string(),
+            github_url: "https://github.com/jgtaylor/my-jcloud".to_string(),
+            tagline: "Lightweight Cloud Storage".to_string(),
+        }
+    }
+}
+
+/// `[admin_logs]` section — in-app traffic/auth ring buffer & optional
+/// external proxy log reader.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AdminLogsConfig {
+    /// Enable the in-app SQLite request & auth telemetry middleware.
+    pub enabled: bool,
+    /// Days of telemetry rows to retain before background pruning.
+    pub retention_days: u32,
+    /// Hard upper bound on rows kept in `http_access_log` (oldest pruned first).
+    pub max_rows: u64,
+    /// Optional path to an external reverse-proxy or JSON log file (empty = disabled).
+    pub external_log_path: String,
+    /// Format of `external_log_path`: `"auto"`, `"caddy_json"`,
+    /// `"apache_combined"`, or `"jcloud_json"`.
+    pub external_log_format: String,
+}
+
+impl Default for AdminLogsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            retention_days: 30,
+            max_rows: 250_000,
+            external_log_path: String::new(),
+            external_log_format: "auto".to_string(),
+        }
+    }
+}
+
+/// `[integrations]` section — Collabora Online (WOPI) & notification hooks.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct IntegrationsConfig {
+    /// Internal/reachable base URL of Collabora Online / CODE (e.g.
+    /// `https://office.example.com` or `http://127.0.0.1:9980`). Empty =
+    /// unconfigured.
+    pub collabora_url: String,
+    /// Optional browser-facing Collabora URL if different from
+    /// `collabora_url` (defaults to `collabora_url` when empty).
+    pub collabora_public_url: String,
+    /// Master toggle for Collabora/WOPI editing.
+    pub collabora_wopi_enabled: bool,
+    /// HMAC-SHA256 signing secret for WOPI access tokens (auto-generated
+    /// ephemeral key per boot if empty).
+    pub collabora_wopi_secret: String,
+    /// Allow self-signed TLS certs when fetching `/hosting/discovery` on a
+    /// LAN Collabora instance.
+    pub collabora_allow_insecure_tls: bool,
+    /// Discovery XML cache TTL in seconds (default 300s).
+    pub collabora_discovery_ttl_secs: u64,
+    /// Optional webhook URL for admin user-notification fan-out (stub).
+    pub notifications_webhook_url: String,
+}
+
+impl Default for IntegrationsConfig {
+    fn default() -> Self {
+        Self {
+            collabora_url: String::new(),
+            collabora_public_url: String::new(),
+            collabora_wopi_enabled: false,
+            collabora_wopi_secret: String::new(),
+            collabora_allow_insecure_tls: false,
+            collabora_discovery_ttl_secs: 300,
+            notifications_webhook_url: String::new(),
         }
     }
 }
