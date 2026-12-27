@@ -12,6 +12,8 @@
 
 pub mod classifier;
 pub mod external_logs;
+/// Non-blocking request middleware recording classified access events.
+pub mod middleware;
 pub mod pruner;
 
 use sqlx::SqlitePool;

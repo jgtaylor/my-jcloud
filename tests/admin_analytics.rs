@@ -466,3 +466,159 @@ async fn external_log_reader_parses_all_formats_and_degrades_gracefully() {
         "unparseable file must degrade with an inline message"
     );
 }
+
+/// B3: the traffic telemetry middleware must record one classified access
+/// event per request: client IP (leftmost `X-Forwarded-For` entry only in
+/// proxy mode, else `peer_addr`), query-stripped path in storage, status,
+/// latency, UA capped at 256 chars, and full-URI classification (so probes
+/// hidden in the query string are still tagged).
+#[actix_web::test]
+async fn middleware_records_classified_access_events() {
+    use actix_web::{App, HttpResponse, test, web};
+    use my_jcloud::config::AppConfig;
+    use std::net::SocketAddr;
+
+    let dir = temp_data_dir("middleware");
+    let pool = db::init_pool(dir.path()).await.expect("init pool");
+    let (handle, rx) = telemetry::TelemetryHandle::channel();
+    let writer = telemetry::spawn_writer(pool.clone(), rx);
+
+    let mut config = AppConfig::default();
+    config.auth.proxy_mode = true;
+    let middleware = telemetry::middleware::TrafficTelemetry::new(handle.clone(), &config);
+
+    let app = test::init_service(
+        App::new()
+            .wrap(middleware)
+            .route(
+                "/files",
+                web::get().to(|| async { HttpResponse::Ok().body("ok") }),
+            )
+            .default_service(web::route().to(|| async { HttpResponse::NotFound().finish() })),
+    )
+    .await;
+
+    let peer: SocketAddr = "127.0.0.1:5555".parse().expect("socket addr");
+
+    // 1. Legitimate in-app request (proxy mode + Remote-User header, 300-char
+    //    UA that must be capped at 256 chars).
+    let long_ua = "x".repeat(300);
+    let req = test::TestRequest::get()
+        .uri("/files")
+        .peer_addr(peer)
+        .insert_header(("user-agent", long_ua))
+        .insert_header(("remote-user", "alice"))
+        .to_request();
+    let res = test::call_service(&app, req).await;
+    assert_eq!(res.status(), 200);
+
+    // 2. Scanner probe.
+    let req = test::TestRequest::get()
+        .uri("/.env")
+        .peer_addr(peer)
+        .to_request();
+    let res = test::call_service(&app, req).await;
+    assert_eq!(res.status(), 404);
+
+    // 3. Traversal probe behind a proxy chain: leftmost XFF entry wins.
+    let req = test::TestRequest::get()
+        .uri("/files/../../etc/passwd")
+        .peer_addr(peer)
+        .insert_header(("x-forwarded-for", "203.0.113.9, 10.0.0.1"))
+        .to_request();
+    let res = test::call_service(&app, req).await;
+    assert_eq!(res.status(), 404);
+
+    // 4. Probe hidden in the query string: the stored path must be
+    //    query-stripped, but classification sees the full URI.
+    let req = test::TestRequest::get()
+        .uri("/files?cmd=sleep(5)")
+        .peer_addr(peer)
+        .to_request();
+    let res = test::call_service(&app, req).await;
+    assert_eq!(res.status(), 200);
+
+    // 5. proxy_mode off: XFF must be ignored, peer address wins.
+    let mut offline = config.clone();
+    offline.auth.proxy_mode = false;
+    let middleware_offline = telemetry::middleware::TrafficTelemetry::new(handle.clone(), &offline);
+    let app_offline = test::init_service(
+        App::new()
+            .wrap(middleware_offline)
+            .route(
+                "/files",
+                web::get().to(|| async { HttpResponse::Ok().body("ok") }),
+            )
+            .default_service(web::route().to(|| async { HttpResponse::NotFound().finish() })),
+    )
+    .await;
+    let peer2: SocketAddr = "10.9.8.7:4444".parse().expect("socket addr");
+    let req = test::TestRequest::get()
+        .uri("/files")
+        .peer_addr(peer2)
+        .insert_header(("x-forwarded-for", "1.2.3.4"))
+        .to_request();
+    let res = test::call_service(&app_offline, req).await;
+    assert_eq!(res.status(), 200);
+
+    // Let the 500 ms writer tick persist everything.
+    tokio::time::sleep(Duration::from_millis(900)).await;
+
+    type AccessRow = (
+        String,
+        String,
+        i32,
+        Option<String>,
+        String,
+        Option<String>,
+        String,
+    );
+    let rows: Vec<AccessRow> = sqlx::query_as(
+        "SELECT path, ip, status, username, traffic_class, attack_tag, user_agent \
+             FROM http_access_log ORDER BY id",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("fetch access rows");
+
+    assert_eq!(rows.len(), 5, "one access event per request");
+
+    // 1. Legitimate request: web_ui, no tag, proxy username, UA capped.
+    assert_eq!(rows[0].0, "/files");
+    assert_eq!(rows[0].1, "127.0.0.1");
+    assert_eq!(rows[0].2, 200);
+    assert_eq!(rows[0].3.as_deref(), Some("alice"));
+    assert_eq!(rows[0].4, "web_ui");
+    assert_eq!(rows[0].5, None);
+    assert_eq!(
+        rows[0].6.len(),
+        256,
+        "user-agent must be capped at 256 chars"
+    );
+
+    // 2. Scanner probe.
+    assert_eq!(rows[1].0, "/.env");
+    assert_eq!(rows[1].4, "scanner_attack");
+    assert_eq!(rows[1].5.as_deref(), Some("scanner_probe"));
+
+    // 3. Traversal probe: leftmost XFF entry, not the peer address.
+    assert_eq!(rows[2].1, "203.0.113.9");
+    assert_eq!(rows[2].5.as_deref(), Some("path_traversal"));
+
+    // 4. Query string stripped from storage; full URI classified.
+    assert_eq!(rows[3].0, "/files");
+    assert_eq!(rows[3].5.as_deref(), Some("sqli_probe"));
+
+    // 5. proxy_mode off: XFF ignored, peer address wins.
+    assert_eq!(rows[4].1, "10.9.8.7");
+
+    // The wrapped apps hold handle clones; dropping them releases every
+    // sender so the writer can drain and exit.
+    drop(app);
+    drop(app_offline);
+    drop(handle);
+    tokio::time::timeout(Duration::from_secs(5), writer)
+        .await
+        .expect("writer must exit after all senders drop")
+        .expect("writer task must not panic");
+}
