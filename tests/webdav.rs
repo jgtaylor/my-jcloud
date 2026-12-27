@@ -161,6 +161,10 @@ async fn spawn_server_with(data_dir: PathBuf, version: Option<&str>) -> TestServ
                     .route(web::get().to(my_jcloud::api::apps::sharing::sharees)),
             )
             .service(
+                web::resource("/files/share")
+                    .route(web::post().to(my_jcloud::web::files::create_share)),
+            )
+            .service(
                 web::resource("/ocs/v2.php/apps/{tail:.*}")
                     .route(web::route().to(my_jcloud::api::apps::unknown_app)),
             )
@@ -6648,6 +6652,70 @@ async fn ocs_share_create_idempotent_and_404() {
         body3.contains("not found"),
         "404 body explains the miss: {body3}"
     );
+
+    server._handle.abort();
+}
+
+/// O-5 (web-UI path): `POST /files/share` creates a public link and
+/// answers 404 for an unindexed path — the existence check folded into
+/// the INSERT must keep both behaviours.
+#[actix_web::test]
+async fn ui_share_create_and_404() {
+    let data_dir = temp_data_dir("ui-share");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let (username, password, _user_id) = seed_user(&server, "uiowner").await;
+    let auth = basic(&username, &password);
+
+    let (status, _) = http(
+        server.addr,
+        "PUT",
+        "/remote.php/dav/files/uiowner/link-me.txt",
+        std::slice::from_ref(&auth),
+        b"link me",
+    )
+    .await;
+    assert_eq!(status, 201, "PUT indexes the file");
+
+    let headers = vec![
+        auth,
+        ("Accept".to_string(), "application/json".to_string()),
+        (
+            "Content-Type".to_string(),
+            "application/x-www-form-urlencoded".to_string(),
+        ),
+    ];
+    let (status, _, body) = http_with_headers(
+        server.addr,
+        "POST",
+        "/files/share",
+        &headers,
+        b"file=link-me.txt",
+    )
+    .await;
+    assert_eq!(
+        status,
+        200,
+        "create share: {}",
+        String::from_utf8_lossy(&body)
+    );
+    let json: serde_json::Value = serde_json::from_slice(&body).expect("json envelope");
+    assert_eq!(json["ok"], true, "ok flag");
+    let token = json["token"].as_str().expect("token").to_string();
+    assert!(
+        json["url"].as_str().unwrap_or("").contains(&token),
+        "url carries the token"
+    );
+
+    // Unindexed path -> 404.
+    let (status, _, _) = http_with_headers(
+        server.addr,
+        "POST",
+        "/files/share",
+        &headers,
+        b"file=nope.txt",
+    )
+    .await;
+    assert_eq!(status, 404, "unindexed path -> 404");
 
     server._handle.abort();
 }
