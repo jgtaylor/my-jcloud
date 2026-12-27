@@ -262,10 +262,10 @@ Neither agent: pushes, deploys, touches production (`cloud1.lan`), runs
 | P-8 index ETag | A | DONE | 71bbb16 |
 | C-10 token collision | A | DONE | 4893c2c |
 | O-6 trashbin LIMIT | A | DONE | 2716b5c |
-| symlink-loop guard | A | pending | |
-| O-3 redundant indexes | A | pending | |
-| P-10 SEARCH sort index | A | pending | |
-| photos comment handlers.rs:205 | A | pending | |
+| symlink-loop guard | A | DONE | 7534af5 |
+| O-3 redundant indexes | A | DONE | 944415a |
+| P-10 SEARCH sort index | A | DONE | 6d39844 |
+| photos comment handlers.rs:205 | A | DONE | 6bd48d4 |
 | N1 StagingOutcome | B | pending | |
 | N4 random_token dedup | B | pending | |
 | etag_list_matches unify | B | pending | |

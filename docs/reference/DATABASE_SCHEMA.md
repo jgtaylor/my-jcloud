@@ -2,11 +2,11 @@
 
 > **Status:** REFERENCE · edit in place, keep in sync with code.
 > **Authoritative for:** the SQLite schema — tables, indexes, migration order.
-> **Last verified:** 2026-12-26 · commit `adee3a5` (main; F-2 photos
-> albums — `photos_albums` / `photos_album_members`, FK cascades, reindex
-> snapshot/restore). Previous: `3eb82f1` (SEARCH timestamp contract —
-> `mtime` backs `d:getlastmodified`/ordering/date bounds, `updated_at` is
-> emitted as `nc:upload_time`).
+> **Last verified:** 2026-12-27 · commits `944415a` + `6d39844` (hardening
+> batch 2 — migration 0009 drops two shadowed indexes; migration 0010 adds
+> `idx_files_search_sort` backing the SEARCH ORDER BY). Previous: `adee3a5`
+> (main; F-2 photos albums — `photos_albums` / `photos_album_members`, FK
+> cascades, reindex snapshot/restore).
 
 ## 1. Connection & Engine Configuration
 `my-jcloud` uses **SQLite** via **`sqlx` `0.9.1`** with embedded migrations (`sqlx::migrate!("./migrations")`).
@@ -82,7 +82,9 @@ CREATE TABLE app_passwords (
     created_at TEXT NOT NULL
 );
 
-CREATE INDEX idx_app_passwords_user_id ON app_passwords(user_id);
+-- Migration 0004: user_id-only queries (device list, token listing) use
+-- this composite's leftmost prefix, so 0009 drops the standalone
+-- idx_app_passwords_user_id it shadowed.
 CREATE INDEX idx_app_passwords_lookup ON app_passwords(user_id, lookup_hash);
 ```
 
@@ -152,6 +154,16 @@ CREATE INDEX idx_files_user_parent ON files_metadata(user_id, parent_path);
 -- just those rows (partial index).
 CREATE INDEX idx_files_user_favorite ON files_metadata(user_id, favorite)
     WHERE favorite = 1;
+-- Migration 0010 (P-10): backs the SEARCH ORDER BY
+-- (COALESCE(NULLIF(mtime,0), strftime('%s',updated_at)) DESC, file_id DESC)
+-- so timeline queries read in index order instead of filesorting; the
+-- DESC order is satisfied by a backwards index scan. Keep the expression
+-- semantically identical to the ORDER BY in src/webdav/reports.rs.
+CREATE INDEX idx_files_search_sort ON files_metadata(
+    user_id,
+    COALESCE(NULLIF(mtime, 0), CAST(strftime('%s', updated_at) AS INTEGER)),
+    file_id
+);
 ```
 
 `mtime` (migration `0006_mtime.sql`) is the filesystem modification time in
@@ -194,8 +206,8 @@ CREATE TABLE photos_albums (
     UNIQUE(user_id, name)
 );
 
-CREATE INDEX idx_photos_albums_user ON photos_albums(user_id);
-
+-- Migration 0009 drops idx_photos_albums_user: the UNIQUE(user_id, name)
+-- autoindex already covers `WHERE user_id = ?` album listings.
 CREATE TABLE photos_album_members (
     album_id INTEGER NOT NULL REFERENCES photos_albums(id) ON DELETE CASCADE,
     file_id INTEGER NOT NULL REFERENCES files_metadata(file_id) ON DELETE CASCADE,
