@@ -74,6 +74,12 @@ does). One commit; gate is the verification (wire behaviour unchanged).
 separately at `src/webdav/storage.rs:816-827` (`UPDATE … MAX(0,
 used_bytes + ?)`). Two concurrent uploads can jointly overshoot.
 
+(Important consideration) on partial/aborted PUTs: When reserving OC-Total-Length upfront via the
+atomic UPDATE, make sure any error or early client disconnect during the
+body stream rolls back the unused delta
+(adjust_used_bytes(user.id, -(reserved - actual_written))), so an
+interrupted upload never permanently leaks quota.
+
 - **Fix:** conditional UPDATE — `UPDATE users SET used_bytes = used_bytes
   + ? … WHERE id = ? AND (quota_bytes < 0 OR used_bytes + ? <= quota_bytes)`
   — and treat `rows_affected == 0` as quota-exceeded (map to the existing
