@@ -463,8 +463,22 @@ async fn dispatch_dav(
             )
             .await
         }
-        "GET" => serve(&headers, &abs, ServeMode::Get).await,
-        "HEAD" => serve(&headers, &abs, ServeMode::Head).await,
+        "GET" => {
+            let index = if tree == DavTree::Files {
+                storage::index_etag(pool, &user.id, &rel).await
+            } else {
+                None
+            };
+            serve(&headers, &abs, ServeMode::Get, index.as_ref()).await
+        }
+        "HEAD" => {
+            let index = if tree == DavTree::Files {
+                storage::index_etag(pool, &user.id, &rel).await
+            } else {
+                None
+            };
+            serve(&headers, &abs, ServeMode::Head, index.as_ref()).await
+        }
         "PUT" => put(payload, &headers, pool, &user, &root, &abs, tree).await,
         "MKCOL" => mkcol(pool, &user, &root, &abs, tree).await,
         "DELETE" => delete(pool, config, &user, tree, &root, &abs, &rel).await,
@@ -533,6 +547,7 @@ pub(crate) async fn serve(
     headers: &HeaderMap,
     abs: &Path,
     mode: ServeMode,
+    index: Option<&(String, i64, i64)>,
 ) -> Result<HttpResponse, AppError> {
     let meta = tokio::fs::metadata(abs)
         .await
@@ -558,7 +573,24 @@ pub(crate) async fn serve(
         )));
     }
 
-    let etag = storage::etag_of(abs).await?;
+    // P-8: serve the indexed etag when the row is fresh — its (size, mtime)
+    // still match the stat above, so it is byte-identical to the recomputed
+    // one. Unindexed/stale paths fall back to `etag_of`.
+    let etag = match index {
+        Some((etag, size, mtime))
+            if *size == meta.len() as i64
+                && *mtime
+                    == meta
+                        .modified()
+                        .ok()
+                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map(|d| d.as_secs() as i64)
+                        .unwrap_or(0) =>
+        {
+            etag.clone()
+        }
+        _ => storage::etag_of(abs).await?,
+    };
 
     // Conditional GET/HEAD: an `If-None-Match` that matches the current ETag
     // answers 304 Not Modified with no body.

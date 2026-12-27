@@ -919,6 +919,85 @@ async fn report_search_paginate_count_saturates() {
     server._handle.abort();
 }
 
+/// P-8: the ETag a client sees must be stable across GET/PROPFIND — the
+/// index-served etag and the stat-computed one must agree byte-for-byte,
+/// and conditional GETs must 304 against them.
+#[actix_web::test]
+async fn etag_stable_across_get_and_propfind() {
+    let data_dir = temp_data_dir("p8-etag");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let (username, password, _) = seed_user(&server, "p8etag").await;
+    let auth = basic(&username, &password);
+    let auth_slice: [(String, String); 1] = [(auth.0.clone(), auth.1.clone())];
+
+    let (status, _) = http(
+        server.addr,
+        "PUT",
+        "/remote.php/dav/files/p8etag/stable.txt",
+        &auth_slice,
+        b"hello",
+    )
+    .await;
+    assert_eq!(status, 201, "PUT, got {status}");
+
+    // The GET ETag is stable across repeated requests.
+    let get_etag = || {
+        let (addr, auth_slice) = (server.addr, &auth_slice);
+        async move {
+            let (status, head, _) = http_with_headers(
+                addr,
+                "GET",
+                "/remote.php/dav/files/p8etag/stable.txt",
+                auth_slice,
+                b"",
+            )
+            .await;
+            assert_eq!(status, 200, "GET, got {status}");
+            head.lines()
+                .find_map(|l| {
+                    let (k, v) = l.split_once(':')?;
+                    k.eq_ignore_ascii_case("etag").then(|| v.trim().to_string())
+                })
+                .expect("ETag header on GET")
+        }
+    };
+    let etag1 = get_etag().await;
+    let etag2 = get_etag().await;
+    assert_eq!(etag1, etag2, "ETag stable across GETs");
+
+    // A conditional GET 304s against it.
+    let (status, _, _) = http_with_headers(
+        server.addr,
+        "GET",
+        "/remote.php/dav/files/p8etag/stable.txt",
+        &[
+            ("If-None-Match", etag1.as_str()),
+            (auth.0.as_str(), auth.1.as_str()),
+        ],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 304, "conditional GET, got {status}");
+
+    // PROPFIND reports the same etag for the same file.
+    let (status, body) = http(
+        server.addr,
+        "PROPFIND",
+        "/remote.php/dav/files/p8etag",
+        &[("Depth", "1"), (auth.0.as_str(), auth.1.as_str())],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 207, "PROPFIND, got {status}");
+    let xml = String::from_utf8_lossy(&body);
+    assert!(
+        xml.contains(&etag1),
+        "PROPFIND oc:etag == GET ETag ({etag1}): {xml}"
+    );
+
+    server._handle.abort();
+}
+
 /// C-7: `Depth: infinity` used to walk exactly one level, so nested
 /// children never appeared in the response. It must now return the full
 /// nested subtree (bounded at PROPFIND_INFINITY_MAX_DEPTH levels).

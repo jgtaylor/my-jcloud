@@ -265,6 +265,28 @@ fn etag_of_inner(path: &Path) -> futures_util::future::BoxFuture<'_, Result<Stri
     })
 }
 
+/// P-8: the indexed `(etag, size_bytes, mtime)` for `rel_path`, or `None`
+/// when unindexed. The caller compares size/mtime against a fresh stat and
+/// may then serve the stored etag directly: when they match, it is
+/// byte-identical to the one [`etag_of`] would recompute, so the SHA256 of
+/// `"mtime|size"` (and the second `stat` inside `etag_of`) is skipped on
+/// every conditional GET. Stale or missing rows fall back transparently.
+pub async fn index_etag(
+    pool: &sqlx::SqlitePool,
+    user_id: &str,
+    rel_path: &str,
+) -> Option<(String, i64, i64)> {
+    sqlx::query_as::<_, (String, i64, i64)>(
+        "SELECT etag, size_bytes, mtime FROM files_metadata WHERE user_id = ? AND rel_path = ?",
+    )
+    .bind(user_id)
+    .bind(rel_path)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten()
+}
+
 /// MIME type for a path (defaults to octet-stream).
 pub fn mime_for(path: &Path) -> String {
     mime_guess::from_path(path)

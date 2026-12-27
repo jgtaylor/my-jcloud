@@ -544,6 +544,9 @@ pub async fn trashbin_entry(
                     req.headers(),
                     path,
                     crate::webdav::handlers::ServeMode::Get,
+                    // Trashbin entries are not in `files_metadata` under the
+                    // user's tree; always compute from the stat.
+                    None,
                 )
                 .await
             }
