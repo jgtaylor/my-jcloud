@@ -3503,6 +3503,191 @@ async fn search_getlastmodified_is_filesystem_mtime_not_index_time() {
     server._handle.abort();
 }
 
+/// Hardening batch 2, item 1 (O-1 batching + C-3 resilience): a large
+/// re-index must (a) survive an entry that raced away between read_dir and
+/// stat — a dangling symlink is skipped, not fatal — (b) index every
+/// statted entry across 500-row multi-row INSERT chunk boundaries, and
+/// (c) carry public shares and album memberships through the
+/// snapshot -> remove -> sync -> restore cycle (C-1 ordering) at scale.
+#[actix_web::test]
+async fn reindex_batched_survives_races_at_scale() {
+    let data_dir = temp_data_dir("reindex-batched");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let (_username, _password, user_id) = seed_user(&server, "walter").await;
+    let files_root = data_dir.path().join("users").join("walter").join("files");
+    std::fs::create_dir_all(files_root.join("sub")).expect("mkdir sub");
+
+    // 1200 files written straight to disk (no HTTP round trips): this
+    // crosses two 500-row multi-row INSERT chunk boundaries plus a
+    // remainder, and exercises the single-stat ETag path.
+    for i in 0..1200 {
+        std::fs::write(
+            files_root.join(format!("bulk-{i:04}.txt")),
+            format!("body {i}"),
+        )
+        .expect("write bulk file");
+    }
+    // One nested directory with one file inside it: the bottom-up
+    // directory-digest pass has work to do.
+    std::fs::write(files_root.join("sub").join("nested.txt"), "nested").expect("write nested");
+    // A dangling symlink: `metadata` follows it and fails with ENOENT.
+    // Pre-fix this aborts the whole sync; post-fix it is skipped (C-3).
+    std::os::unix::fs::symlink("nowhere-at-all", files_root.join("dangling.lnk")).expect("symlink");
+
+    let pool = db::init_pool(&server.data_dir).await.expect("pool");
+
+    // First sync: index everything so the share and membership have real
+    // file ids to point at.
+    webdav::storage::sync_tree(&pool, &user_id, &files_root)
+        .await
+        .expect("first sync");
+    let etag_before: String =
+        sqlx::query_scalar("SELECT etag FROM files_metadata WHERE user_id = ? AND rel_path = ?")
+            .bind(&user_id)
+            .bind("bulk-0000.txt")
+            .fetch_one(&pool)
+            .await
+            .expect("etag before");
+
+    // A public share and an album membership on bulk-0000.txt: both
+    // reference files_metadata.file_id and die with the rows when the
+    // re-index removes them (FK cascades, migrations 0001/0008).
+    let file_id: i64 =
+        sqlx::query_scalar("SELECT file_id FROM files_metadata WHERE user_id = ? AND rel_path = ?")
+            .bind(&user_id)
+            .bind("bulk-0000.txt")
+            .fetch_one(&pool)
+            .await
+            .expect("file_id");
+    let now = auth::users::now_utc();
+    sqlx::query(
+        "INSERT INTO public_shares (id, token, user_id, file_id, password_hash, \
+         expires_at, download_count, seq, created_at) \
+         VALUES (?, ?, ?, ?, NULL, NULL, 0, ?, ?)",
+    )
+    .bind("share-batch-1")
+    .bind("tok-batch-1")
+    .bind(&user_id)
+    .bind(file_id)
+    .bind(1i64)
+    .bind(&now)
+    .execute(&pool)
+    .await
+    .expect("share insert");
+    sqlx::query("INSERT INTO photos_albums (user_id, name, created_at) VALUES (?, ?, ?)")
+        .bind(&user_id)
+        .bind("BatchAlbum")
+        .bind(&now)
+        .execute(&pool)
+        .await
+        .expect("album insert");
+    let album_id: i64 = sqlx::query_scalar(
+        "SELECT id FROM photos_albums WHERE user_id = ? AND name = 'BatchAlbum'",
+    )
+    .bind(&user_id)
+    .fetch_one(&pool)
+    .await
+    .expect("album_id");
+    sqlx::query("INSERT INTO photos_album_members (album_id, file_id, added_at) VALUES (?, ?, ?)")
+        .bind(album_id)
+        .bind(file_id)
+        .bind(&now)
+        .execute(&pool)
+        .await
+        .expect("member insert");
+
+    // The destructive cycle the admin reindex runs (C-1 ordering):
+    // snapshot -> remove (cascades shares + members away) -> sync ->
+    // restore.
+    let shares = webdav::storage::snapshot_shares(&pool, &user_id, "")
+        .await
+        .expect("snapshot shares");
+    let members = webdav::albums::snapshot_memberships(&pool, &user_id)
+        .await
+        .expect("snapshot memberships");
+    webdav::storage::remove_metadata(&pool, &user_id, "")
+        .await
+        .expect("remove");
+    // RED pre-fix: the dangling symlink aborts the whole walk here.
+    webdav::storage::sync_tree(&pool, &user_id, &files_root)
+        .await
+        .expect("re-index");
+    let restored_shares = webdav::storage::restore_shares(&pool, &user_id, &shares, "", "")
+        .await
+        .expect("restore shares");
+    let restored_members = webdav::albums::restore_memberships(&pool, &user_id, &members)
+        .await
+        .expect("restore memberships");
+
+    assert_eq!(restored_shares, 1, "the share must survive the re-index");
+    assert_eq!(
+        restored_members, 1,
+        "the membership must survive the re-index"
+    );
+
+    // Every statted entry is indexed exactly once; the unreadable one is
+    // skipped, not fatal and not indexed either: 1200 bulk + 1 nested file
+    // + 1 directory row.
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM files_metadata WHERE user_id = ?")
+        .bind(&user_id)
+        .fetch_one(&pool)
+        .await
+        .expect("row count");
+    assert_eq!(
+        count, 1202,
+        "1201 files + 1 directory, dangling symlink skipped"
+    );
+    let dangling: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM files_metadata WHERE user_id = ? AND rel_path = ?",
+    )
+    .bind(&user_id)
+    .bind("dangling.lnk")
+    .fetch_one(&pool)
+    .await
+    .expect("dangling count");
+    assert_eq!(dangling, 0);
+
+    // The single-stat refactor must not change file ETags (same formula).
+    let etag_after: String =
+        sqlx::query_scalar("SELECT etag FROM files_metadata WHERE user_id = ? AND rel_path = ?")
+            .bind(&user_id)
+            .bind("bulk-0000.txt")
+            .fetch_one(&pool)
+            .await
+            .expect("etag after");
+    assert_eq!(
+        etag_before, etag_after,
+        "re-index ETags must stay wire-identical"
+    );
+
+    // The share still resolves to the recreated row.
+    let share_rel: Option<String> = sqlx::query_scalar(
+        "SELECT fm.rel_path FROM public_shares ps \
+         JOIN files_metadata fm ON fm.file_id = ps.file_id WHERE ps.token = ?",
+    )
+    .bind("tok-batch-1")
+    .fetch_optional(&pool)
+    .await
+    .expect("share join");
+    assert_eq!(share_rel.as_deref(), Some("bulk-0000.txt"));
+
+    // Directory ETags: the bottom-up pass fills them with real digests,
+    // not the empty placeholder.
+    let dir_etag: String =
+        sqlx::query_scalar("SELECT etag FROM files_metadata WHERE user_id = ? AND rel_path = ?")
+            .bind(&user_id)
+            .bind("sub")
+            .fetch_one(&pool)
+            .await
+            .expect("dir etag");
+    assert!(
+        dir_etag.starts_with('"') && dir_etag.len() > 2,
+        "bottom-up pass must fill directory ETags"
+    );
+
+    server._handle.abort();
+}
+
 /// F-2: album CRUD on the photos DAV tree. MKCOL creates (201), PROPFIND
 /// lists with `nc:nbItems`, DELETE removes (204). Membership is DB-side:
 /// inserted directly (the add-member wire format is a post-deploy discovery).

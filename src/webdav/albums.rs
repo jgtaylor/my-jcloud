@@ -9,14 +9,14 @@ use actix_web::{HttpRequest, HttpResponse, ResponseError, web};
 use sqlx::SqlitePool;
 
 use crate::{
-    auth::{extractor::authenticate_dav, users::UserRow},
+    auth::{extractor::authenticate_dav, users::UserRow, users::now_utc},
     config::AppConfig,
     error::AppError,
     webdav::{
         dav_oc_id,
         handlers::xml_escape,
         reports::http_date_from_epoch,
-        storage::{percent_decode, percent_encode_segment},
+        storage::{INDEX_BATCH_CHUNK, percent_decode, percent_encode_segment},
     },
 };
 
@@ -347,35 +347,26 @@ pub async fn snapshot_memberships(
 /// Re-insert memberships after a full delete+re-sync: look each file up by
 /// its (unchanged) rel_path; files that vanished stay gone (their members
 /// died with them — correct). Mirrors `restore_shares` semantics.
+///
+/// Hardening batch 2, item 1: chunked `rel_path -> file_id` lookups and
+/// multi-row `INSERT OR IGNORE` chunks inside one transaction, instead of
+/// one statement per membership. `added_at` is stamped once per call with
+/// [`now_utc`] — the same `%Y-%m-%dT%H:%M:%SZ` format the per-row
+/// `strftime('now')` produced.
 pub async fn restore_memberships(
     pool: &SqlitePool,
     user_id: &str,
     snapshots: &[MembershipSnapshot],
 ) -> Result<usize, AppError> {
-    let mut restored = 0usize;
-    for snap in snapshots {
-        let res = sqlx::query(
-            "INSERT OR IGNORE INTO photos_album_members (album_id, file_id, added_at) \
-             SELECT ?, f.file_id, strftime('%Y-%m-%dT%H:%M:%SZ','now') \
-             FROM files_metadata f \
-             WHERE f.user_id = ? AND f.rel_path = ?",
-        )
-        .bind(snap.album_id)
-        .bind(user_id)
-        .bind(&snap.rel_path)
-        .execute(pool)
-        .await?;
-        restored += res.rows_affected() as usize;
-    }
-    Ok(restored)
+    restore_memberships_mapped(pool, user_id, snapshots, |snap| snap.rel_path.clone()).await
 }
 
 /// Re-insert memberships after a rename: prefix-rewrite each snapshot
 /// rel_path (`old_rel` → `new_rel`, and `old_rel/...` → `new_rel/...` for
-/// directory renames), then re-insert using the same INSERT OR IGNORE /
-/// rel_path-lookup body as [`restore_memberships`]. Files that vanished stay
-/// gone (their members died with them — correct). Unaffected memberships
-/// re-insert as no-ops. Mirrors `restore_shares`' old/new prefix semantics.
+/// directory renames), then re-insert using the same batched body as
+/// [`restore_memberships`]. Files that vanished stay gone (their members
+/// died with them — correct). Unaffected memberships re-insert as no-ops.
+/// Mirrors `restore_shares`' old/new prefix semantics.
 pub async fn restore_memberships_renamed(
     pool: &SqlitePool,
     user_id: &str,
@@ -384,28 +375,91 @@ pub async fn restore_memberships_renamed(
     new_rel: &str,
 ) -> Result<usize, AppError> {
     let old_prefix = format!("{old_rel}/");
-    let mut restored = 0usize;
-    for snap in snapshots {
-        let rel_path = if snap.rel_path == old_rel {
+    restore_memberships_mapped(pool, user_id, snapshots, |snap| {
+        if snap.rel_path == old_rel {
             new_rel.to_string()
         } else if let Some(rest) = snap.rel_path.strip_prefix(&old_prefix) {
             format!("{new_rel}/{rest}")
         } else {
             snap.rel_path.clone()
-        };
-        let res = sqlx::query(
-            "INSERT OR IGNORE INTO photos_album_members (album_id, file_id, added_at) \
-             SELECT ?, f.file_id, strftime('%Y-%m-%dT%H:%M:%SZ','now') \
-             FROM files_metadata f \
-             WHERE f.user_id = ? AND f.rel_path = ?",
-        )
-        .bind(snap.album_id)
-        .bind(user_id)
-        .bind(&rel_path)
-        .execute(pool)
-        .await?;
-        restored += res.rows_affected() as usize;
+        }
+    })
+    .await
+}
+
+/// Shared batched body behind [`restore_memberships`] /
+/// [`restore_memberships_renamed`]: map each snapshot to its target
+/// rel_path, resolve file ids in chunked lookups, then multi-row
+/// `INSERT OR IGNORE` chunks inside one transaction. Returns the number of
+/// memberships actually inserted.
+async fn restore_memberships_mapped(
+    pool: &SqlitePool,
+    user_id: &str,
+    snapshots: &[MembershipSnapshot],
+    map_rel: impl Fn(&MembershipSnapshot) -> String,
+) -> Result<usize, AppError> {
+    if snapshots.is_empty() {
+        return Ok(0);
     }
+    let targets: Vec<(usize, String)> = snapshots
+        .iter()
+        .enumerate()
+        .map(|(idx, snap)| (idx, map_rel(snap)))
+        .collect();
+
+    let mut tx = pool.begin().await?;
+
+    let mut file_ids: std::collections::HashMap<String, i64> =
+        std::collections::HashMap::with_capacity(targets.len());
+    for chunk in targets.chunks(INDEX_BATCH_CHUNK) {
+        let mut sql = String::from(
+            "SELECT rel_path, file_id FROM files_metadata WHERE user_id = ? AND rel_path IN (",
+        );
+        for (i, _) in chunk.iter().enumerate() {
+            if i > 0 {
+                sql.push(',');
+            }
+            sql.push('?');
+        }
+        sql.push(')');
+        let mut query = sqlx::query_as::<_, (String, i64)>(sqlx::AssertSqlSafe(sql)).bind(user_id);
+        for (_, rel) in chunk {
+            query = query.bind(rel);
+        }
+        for (rel, file_id) in query.fetch_all(&mut *tx).await? {
+            file_ids.insert(rel, file_id);
+        }
+    }
+
+    let now = now_utc();
+    let mut restored = 0usize;
+    for chunk in targets.chunks(INDEX_BATCH_CHUNK) {
+        let insertable: Vec<(usize, i64)> = chunk
+            .iter()
+            .filter_map(|(idx, rel)| file_ids.get(rel).map(|&file_id| (*idx, file_id)))
+            .collect();
+        if insertable.is_empty() {
+            continue;
+        }
+        let mut sql = String::from(
+            "INSERT OR IGNORE INTO photos_album_members (album_id, file_id, added_at) VALUES ",
+        );
+        for (i, _) in insertable.iter().enumerate() {
+            if i > 0 {
+                sql.push(',');
+            }
+            sql.push_str("(?, ?, ?)");
+        }
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
+        for (idx, file_id) in &insertable {
+            query = query
+                .bind(snapshots[*idx].album_id)
+                .bind(file_id)
+                .bind(&now);
+        }
+        restored += query.execute(&mut *tx).await?.rows_affected() as usize;
+    }
+    tx.commit().await?;
     Ok(restored)
 }
 
