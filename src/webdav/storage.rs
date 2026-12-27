@@ -990,12 +990,62 @@ pub async fn restore_shares(
     // Multi-row inserts; shares whose file did not survive the rebuild stay
     // dropped. Token collisions still skip (ON CONFLICT DO NOTHING),
     // matching the old per-row semantics.
-    let mut restored = 0usize;
-    for chunk in targets.chunks(INDEX_BATCH_CHUNK) {
-        let insertable: Vec<(usize, i64)> = chunk
+    let insertable_all: Vec<(usize, i64)> = targets
+        .iter()
+        .filter_map(|(idx, rel)| file_ids.get(rel).map(|&file_id| (*idx, file_id)))
+        .collect();
+
+    // C-10: make token collisions visible instead of silently skipping
+    // them. The insert below keeps its deterministic first-wins resolution;
+    // every losing token gets a warn so the loss is diagnosable. An
+    // existing row whose id matches the snapshot's is the same share coming
+    // home — nothing lost, not warned.
+    {
+        let mut seen = std::collections::HashSet::with_capacity(insertable_all.len());
+        for (idx, _) in &insertable_all {
+            if !seen.insert(snapshots[*idx].token.as_str()) {
+                tracing::warn!(
+                    token = %snapshots[*idx].token,
+                    user_id,
+                    "public-share token duplicated inside a restore snapshot — \
+                     keeping the first share"
+                );
+            }
+        }
+        let snap_id_of: std::collections::HashMap<&str, &str> = insertable_all
             .iter()
-            .filter_map(|(idx, rel)| file_ids.get(rel).map(|&file_id| (*idx, file_id)))
+            .map(|(idx, _)| (snapshots[*idx].token.as_str(), snapshots[*idx].id.as_str()))
             .collect();
+        for chunk in insertable_all.chunks(INDEX_BATCH_CHUNK) {
+            let mut sql = String::from("SELECT token, id FROM public_shares WHERE token IN (");
+            for (i, _) in chunk.iter().enumerate() {
+                if i > 0 {
+                    sql.push(',');
+                }
+                sql.push('?');
+            }
+            sql.push(')');
+            let mut query = sqlx::query_as::<_, (String, String)>(sqlx::AssertSqlSafe(sql));
+            for (idx, _) in chunk {
+                query = query.bind(snapshots[*idx].token.as_str());
+            }
+            for (token, existing_id) in query.fetch_all(&mut *tx).await? {
+                if snap_id_of.get(token.as_str()).copied() == Some(existing_id.as_str()) {
+                    continue; // the same share coming home
+                }
+                tracing::warn!(
+                    token = %token,
+                    user_id,
+                    "public-share token collision on restore — keeping the \
+                     existing share, dropping the snapshot row"
+                );
+            }
+        }
+    }
+
+    let mut restored = 0usize;
+    for chunk in insertable_all.chunks(INDEX_BATCH_CHUNK) {
+        let insertable = chunk;
         if insertable.is_empty() {
             continue;
         }
@@ -1011,7 +1061,7 @@ pub async fn restore_shares(
         }
         sql.push_str(" ON CONFLICT(token) DO NOTHING");
         let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
-        for (idx, file_id) in &insertable {
+        for (idx, file_id) in insertable {
             let snap = &snapshots[*idx];
             query = query
                 .bind(&snap.id)

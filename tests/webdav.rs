@@ -919,6 +919,92 @@ async fn report_search_paginate_count_saturates() {
     server._handle.abort();
 }
 
+/// C-10: token collisions on restore must resolve deterministically
+/// (first-wins) — this pins the resolution the `tracing::warn` reports: a
+/// token duplicated inside a snapshot keeps the first share; a token
+/// already held by an existing row keeps that row.
+#[actix_web::test]
+async fn restore_shares_token_collisions_first_wins() {
+    let data_dir = temp_data_dir("c10-shares");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let (username, password, user_id) = seed_user(&server, "c10shares").await;
+    let auth = basic(&username, &password);
+    let auth_slice: [(String, String); 1] = [(auth.0.clone(), auth.1.clone())];
+
+    // An indexed file for the share FK.
+    let (status, _) = http(
+        server.addr,
+        "PUT",
+        "/remote.php/dav/files/c10shares/doc.txt",
+        &auth_slice,
+        b"data",
+    )
+    .await;
+    assert_eq!(status, 201, "PUT, got {status}");
+
+    let pool = db::init_pool(&server.data_dir).await.expect("pool");
+    let file_id: i64 =
+        sqlx::query_scalar("SELECT file_id FROM files_metadata WHERE user_id = ? AND rel_path = ?")
+            .bind(&user_id)
+            .bind("doc.txt")
+            .fetch_one(&pool)
+            .await
+            .expect("file id");
+
+    let snap = |id: &str, token: &str| webdav::storage::ShareSnapshot {
+        id: id.to_string(),
+        token: token.to_string(),
+        seq: None,
+        rel_path: "doc.txt".to_string(),
+        password_hash: None,
+        expires_at: None,
+        download_count: 0,
+        created_at: "2026-12-27T00:00:00Z".to_string(),
+    };
+
+    // An existing row already holds token "taken" (id "old").
+    sqlx::query(
+        "INSERT INTO public_shares (id, token, user_id, file_id, download_count, \
+         created_at) VALUES ('old', 'taken', ?, ?, 0, '2026-01-01T00:00:00Z')",
+    )
+    .bind(&user_id)
+    .bind(file_id)
+    .execute(&pool)
+    .await
+    .expect("seed existing share");
+
+    let restored = webdav::storage::restore_shares(
+        &pool,
+        &user_id,
+        &[
+            snap("new", "taken"), // collides with the existing row
+            snap("a", "dup"),     // duplicated inside the snapshot …
+            snap("b", "dup"),     // … first-wins keeps "a"
+        ],
+        "",
+        "",
+    )
+    .await
+    .expect("restore_shares");
+
+    // Only the first-wins row lands: "old" keeps "taken", "a" keeps "dup";
+    // "new" and "b" both lose their ON CONFLICT.
+    assert_eq!(restored, 1, "restored count, got {restored}");
+    let ids: Vec<String> =
+        sqlx::query_scalar("SELECT id FROM public_shares WHERE user_id = ? ORDER BY token")
+            .bind(&user_id)
+            .fetch_all(&pool)
+            .await
+            .expect("share ids");
+    assert_eq!(
+        ids,
+        vec!["a".to_string(), "old".to_string()],
+        "collision resolution"
+    );
+
+    server._handle.abort();
+}
+
 /// P-8: the ETag a client sees must be stable across GET/PROPFIND — the
 /// index-served etag and the stat-computed one must agree byte-for-byte,
 /// and conditional GETs must 304 against them.
