@@ -575,3 +575,47 @@ midnight rotation, §9).
 sign-off in STATUS.md and close V5. Any deviation: note the step, the
 expected vs observed behaviour, and the approximate time — the journal
 grep + uploaded log pin it down.
+### 10.1 V5 round 2 — on-device defects found 2026-12-27, fixed in 0.1.0-20/21
+
+User report: videos do not play; album shows no cover; "inside the
+album, I couldn't view the photo"; removing a photo appears to work but
+the photo comes back. Journal + DB triage pinned three root causes,
+all RED-tested then fixed:
+
+1. **Video 401s (7828921).** VLC fetches the `direct` endpoint's URL
+   with no `Authorization` header — five 401s per clip on
+   `DSCN0744.MOV` (fileId 217104). The endpoint now appends a
+   stateless HMAC-SHA256 `nc-token` bound to one (user, file), 2 h TTL,
+   keyed on `auth.session_secret` (`src/auth/direct_token.rs`); the DAV
+   files-tree handler accepts it when no header auth is present and
+   403s a token replayed on a different path.
+2. **DNG previews 404 (5f3a383 + 5c1eecb).** The album's two
+   `IMG_568x.DNG` members answered `core/preview … mode=cover` 404
+   ~20× each — `decode_image()` had no RAW path, which blanked both
+   the album tile and the in-album view (the user's "couldn't view the
+   photo"). 0.1.0-20 added an IFD1 embedded-JPEG fallback; production
+   check then showed the real shape: **phone DNGs carry no IFD1 at
+   all** — the whole image is a baseline JPEG in the IFD0 strip
+   (Compression 0x0103 = 7, strip magic `ffd8ffe0`, verified on
+   IMG_5686/5687.DNG). `tiff_embedded_jpeg` now serves that strip too.
+3. **Member removal 404 (7cfdc05).** The client removes members via
+   the flat album view, so it DELETEs the member's *file name*
+   (`DELETE …/albums/V5%20Test%20Rename/IMG_5686.DNG`) while the
+   indexed `rel_path` carries directories — 404, the membership row
+   survived, and the photo reappeared on the next album sync.
+   `member_entry` now resolves through `photos_album_members`: exact
+   `rel_path` wins, otherwise basename match.
+
+**Deployment (cloud1, 2026-12-27):** 0.1.0-20 (`bca404a`) then
+0.1.0-21 (`82e9cb7`, `5c1eecb` DNG strip fallback), both installed and
+active. Production verification after 0.1.0-21: DNG previews
+fileId 234663/234665 → 200 `image/jpeg` (125,367 B / 102,581 B, was
+404 65 B); JPG members 200; `direct` URL fetched with no auth header →
+200 (was 401 ×5); tampered token → 401; journal clean. Gate:
+177/177 tests, clippy and fmt clean.
+
+**Still open on-device:** user re-run of the V5 checklist against
+0.1.0-21 — video playback in the client, album cover + in-album
+photo view for the DNG members, and a member removal that stays
+removed (the basename fix has no production wire replay yet; it is
+covered by `photos_album_member_delete_by_basename_nested`).
