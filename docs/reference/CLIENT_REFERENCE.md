@@ -1,10 +1,9 @@
 # CLIENT_REFERENCE — Nextcloud client dogfood (iOS Photos/Media focus)
 
-**Last verified:** 2026-12-26 @ `a4db4ae` (Round 5: album write ops —
-COPY/MOVE/DELETE member — video-preview short-clip retry, and the NK
-`direct` endpoint all fixed per the client wire format; gate 167/167,
-clippy clean, fmt clean. Package 0.1.0-18 + deploy + on-device
-confirmation pending. 0.1.0-17 remains what runs on cloud1.)
+**Last verified:** 2026-12-27 @ `d4de5b0` (0.1.0-23 deployed: album-member
+propstat parity + SEARCH `d:eq`/`oc:id` `16bd25c`, wire-verified; in-album
+tap resolved — client cache, user-confirmed; gate 181/181 via
+`cargo test --workspace`. Earlier: 2026-12-26 @ `a4db4ae` Round 5.)
 **Status:** living investigation log + memory for client-compat work. This doc
 is the working record of the 2026-12-26 dogfood session: what the clients did,
 what the server answered, why the iOS Photos experience is wrong, and the fix
@@ -524,6 +523,18 @@ Reference artefacts on cloud1: `/tmp/search1.xml` (client's first SEARCH body),
 - Repeated per-file PROPFINDs (329 distinct files, 185 of them ≥4×) were
   observed in the earlier analysis; with RC-1 fixed, re-check whether they
   persist before treating them as a separate defect.
+- **Stray `PROPFIND …/albums/Doggies/ → 404` — closed benign (2026-12-27,
+  tree `d4de5b0`).** One-shot client/server race at album-delete time:
+  `deleteAlbum` (DELETE → 204, 01:03:08.572) and an already-queued
+  `fetchAlbumPhotos(for: "Doggies")` (NCK `NextcloudKit+Albums.swift:195`)
+  fire in the same burst — nothing cancels in-flight fetches — and the
+  server correctly 404s, because `album_entry` resolves the name through a
+  live `find_album` against `photos_albums` with no fallback
+  (`albums.rs:571-573`). Zero further Doggies requests after 01:03:09;
+  production DB then showed only the Kitties row (22 members, no orphaned
+  memberships, no Doggies remnants). **Albums are resolved purely by live
+  DB lookup — there is no server-side album cache** — so future "stale
+  404" reports can close immediately. No server cleanup was needed.
 
 ## 10. V5 on-device checklist (added 2026-12-27, target: 0.1.0-19)
 
