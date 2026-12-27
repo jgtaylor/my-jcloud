@@ -25,7 +25,6 @@ docs/
 │   ├── CLIENT_API_GAPS.md       (CS items: SEARCH/REPORT, avatars, OCS apps)
 │   ├── SECURITY_TRIAGE.md       (SEC-ARCH + errors-audit closure log)
 │   ├── AUDIT-2026-12-27-FOLLOWUPS.md (ranked items from 2026-12-27 5-dim audit)
-│   ├── HARDENING-2026-12-27-PLAN.md  (Batch 1 execution plan — DONE, merge `344cd81`; archive after 0.1.0-24)
 │   ├── PLUGIN_ARCHITECTURE.md   (PA items: plugin options, CalDAV/CardDAV/editing roadmap)
 │   └── implementation-gantt.html (dated roadmap visualization)
 ├── history/                     ← append-only logs & archived completed plans (never rewrite)
@@ -33,7 +32,7 @@ docs/
 │   ├── IRL_TESTS.md             (dated test-session log)
 │   ├── IMPLEMENTATION_ROADMAP.md  (FROZEN — executed)
 │   ├── MANAGEMENT_AND_LIFECYCLE.md (FROZEN design intent)
-│   └── plans/                   (archived completed execution plans, e.g. PHOTOS_ALBUMS_PLAN.md)
+│   └── plans/                   (archived completed execution plans, e.g. HARDENING-2026-12-27-PLAN.md)
 ├── reviews/                     ← immutable dated snapshots (do not edit)
 │   ├── Muse-Glimmer-SEC-ARCH-REVIEW.md
 │   ├── JCLOUD-MEDIA-AUDIT-2026-12-22.md

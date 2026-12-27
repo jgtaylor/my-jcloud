@@ -9,7 +9,7 @@
 > **No code was changed by the audit itself.**
 >
 > **2026-12-27 update:** items 1, 2, 4, 5, 6 and 7 are DONE via the hardening
-> batch (`docs/planning/HARDENING-2026-12-27-PLAN.md`), merged to main at
+> batch (`docs/history/plans/HARDENING-2026-12-27-PLAN.md`), merged to main at
 > `344cd81`; gate 186/186. Items 3, 8, 9, 10 remain open.
 
 ## Ranked follow-ups (impact/effort)

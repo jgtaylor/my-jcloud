@@ -1,9 +1,9 @@
 # CLIENT_REFERENCE — Nextcloud client dogfood (iOS Photos/Media focus)
 
-**Last verified:** 2026-12-27 @ `d4de5b0` (0.1.0-23 deployed: album-member
-propstat parity + SEARCH `d:eq`/`oc:id` `16bd25c`, wire-verified; in-album
-tap resolved — client cache, user-confirmed; gate 181/181 via
-`cargo test --workspace`. Earlier: 2026-12-26 @ `a4db4ae` Round 5.)
+**Last verified:** 2026-12-27 @ `00186be` (0.1.0-24 deployed + wire-verified:
+status.php, PROPFIND 207×44 canonical `oc:id`, PUT/GET/DELETE round-trip;
+plan pointers re-pointed to `history/plans/`. Earlier: 2026-12-27 @ `d4de5b0`
+0.1.0-23; 2026-12-26 @ `a4db4ae` Round 5.)
 **Status:** living investigation log + memory for client-compat work. This doc
 is the working record of the 2026-12-26 dogfood session: what the clients did,
 what the server answered, why the iOS Photos experience is wrong, and the fix
@@ -182,7 +182,7 @@ rename). MKCOL now returns 201; albums are DB-backed
 via PROPFIND with `nc:nbItems`. **Still open:** the member add/remove wire
 format is unobserved — member ops answer 501 and journal the request
 (`member_entry`); capture it from the iOS client log after the next deploy
-(post-deploy checklist step 4, `planning/PHOTOS_ALBUMS_PLAN.md`).
+(post-deploy checklist step 4, `history/plans/PHOTOS_ALBUMS_PLAN.md`).
 
 **Round 2 addendum (2026-12-26, post-deploy dogfood of `0.1.0-14`):** with
 F-2 deployed (migration 0008 applied on cloud1), the Albums tab still
@@ -447,7 +447,7 @@ parser also copes with NextcloudKit's unclosed
    COPY/MOVE/DELETE-member, short-clip video preview, the NK `direct`
    endpoint (`4c43e67`, `cb9aca4`, `a4db4ae`), packaged 0.1.0-18
    (`66866f4`), deployed + live-verified on cloud1. Remaining: on-device
-   confirmation (checklist step 4, `planning/PHOTOS_ALBUMS_PLAN.md`).
+   confirmation (checklist step 4, `history/plans/PHOTOS_ALBUMS_PLAN.md`).
 3. **F-3 — reindex semantics — done, `adee3a5` (+ `f7a1e69`).**
    `/admin/reindex`, rsync re-index, and the web-UI rename now snapshot
    and restore album memberships by rel_path (RC-2 cascade caveat);

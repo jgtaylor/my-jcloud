@@ -1,5 +1,8 @@
 # F-2: Photos albums on the DAV photos tree (DB-backed)
 
+> **ARCHIVED 2026-12-27:** DONE — executed, shipped (0.1.0-16..19 + Round 2
+> in 0.1.0-15-era fixes) and dogfood-verified; moved out of `planning/`.
+>
 > **Status:** DONE · implemented 2026-12-26 — Tasks 1–8 complete; code at
 > `503e0a3`, `800a007`, `f7343c7`, `974cb24`, `adee3a5` (145/145 green);
 > plan fix `b5afe0e`. Member add/remove wire format + deploy verification

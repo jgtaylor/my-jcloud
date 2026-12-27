@@ -6,6 +6,10 @@
 > (`/home/jgtaylor/workspace/my-jcloud`, branch `main`) is NOT edited by
 > the agents; the parent merges both branches afterwards and re-runs the
 > full gate. This file is read-only for the agents.
+>
+> **ARCHIVED 2026-12-27:** all six items executed, merged (`344cd81`),
+> gated 186/186, packaged `00186be` and deployed to production as
+> `0.1.0-24` (14:19 CET, wire-verified). Tracker below is final.
 
 ## Ground rules (both agents)
 
