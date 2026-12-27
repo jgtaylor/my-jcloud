@@ -251,7 +251,7 @@ Neither agent: pushes, deploys, touches production (`cloud1.lan`), runs
 
 | Item | Owner | Status | Hash |
 |---|---|---|---|
-| 3 re-index batching (+C-3) | A | pending | |
+| 3 re-index batching (+C-3) | A | DONE | 19f55f8 |
 | 9 xml_escape single-pass | A | pending | |
 | chunked quota bypass | A | pending | |
 | N2 ServeMode | A | pending | |
