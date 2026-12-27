@@ -757,9 +757,9 @@ take the defensible default and record it here. Reference copy of
 | A8: lightbox | A | pending | |
 | A9: help center + admin content | A | pending | |
 | A10: docs slice (files area) | A | pending | |
-| B1: telemetry events + queries + retention | B | pending | |
-| B2: classifier + backfill | B | pending | |
-| B3: security-event middleware | B | pending | |
+| B1: telemetry events + queries + retention | B | DONE | ae5265a |
+| B2: classifier + backfill | B | DONE | cb23e3f |
+| B3: security-event middleware | B | DONE | fc6a0fa |
 | B4: admin refactor + traffic/attack/login | B | pending | |
 | B5: groups CRUD + members | B | pending | |
 | B6: integrations + notifications | B | pending | |
