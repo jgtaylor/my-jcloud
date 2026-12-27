@@ -204,7 +204,7 @@ pub async fn move_to_trash(
     abs: &std::path::Path,
 ) -> Result<(), AppError> {
     let trash_root = user_trashbin_root(config, &user.username);
-    std::fs::create_dir_all(&trash_root)?;
+    tokio::fs::create_dir_all(&trash_root).await?;
     purge_expired_throttled(pool, &user.id).await?;
 
     let size = storage::subtree_used_bytes(pool, &user.id, rel).await?;
@@ -220,7 +220,7 @@ pub async fn move_to_trash(
         .map_err(|_| AppError::Internal("clock is before the unix epoch".into()))?
         .as_nanos();
     let storage_path = trash_root.join(format!(".trash-{nanos}"));
-    std::fs::rename(abs, &storage_path)?;
+    tokio::fs::rename(abs, &storage_path).await?;
 
     let now = now_utc();
     let expires = expires_at(config.retention.trashbin_retention_days);
@@ -242,9 +242,9 @@ pub async fn move_to_trash(
         // The rename succeeded but the row did not: drop the orphaned entry
         // so its bytes do not linger unreferenced.
         if is_dir {
-            let _ = std::fs::remove_dir_all(&storage_path);
+            let _ = tokio::fs::remove_dir_all(&storage_path).await;
         } else {
-            let _ = std::fs::remove_file(&storage_path);
+            let _ = tokio::fs::remove_file(&storage_path).await;
         }
     }
     let _id = inserted?;
@@ -266,9 +266,9 @@ pub async fn purge_entry(pool: &sqlx::SqlitePool, user_id: &str, id: i64) -> Res
     let (size, storage_path) =
         row.ok_or_else(|| AppError::NotFound("trashbin entry not found".into()))?;
     let path = PathBuf::from(&storage_path);
-    match std::fs::metadata(&path) {
-        Ok(m) if m.is_dir() => std::fs::remove_dir_all(&path)?,
-        _ => std::fs::remove_file(&path)?,
+    match tokio::fs::metadata(&path).await {
+        Ok(m) if m.is_dir() => tokio::fs::remove_dir_all(&path).await?,
+        _ => tokio::fs::remove_file(&path).await?,
     }
     sqlx::query("DELETE FROM trashbin WHERE id = ?")
         .bind(id)
@@ -332,7 +332,7 @@ pub async fn restore(
         row.ok_or_else(|| AppError::NotFound("trashbin entry not found".into()))?;
 
     let files_root = storage::user_root(config, &user.username);
-    std::fs::create_dir_all(&files_root)?;
+    tokio::fs::create_dir_all(&files_root).await?;
     let dest = files_root.join(&original_path);
     if dest.exists() {
         return Err(AppError::Conflict(format!(
@@ -341,12 +341,12 @@ pub async fn restore(
         )));
     }
     if let Some(parent) = dest.parent() {
-        std::fs::create_dir_all(parent)?;
+        tokio::fs::create_dir_all(parent).await?;
     }
-    std::fs::rename(&storage_path, &dest)?;
+    tokio::fs::rename(&storage_path, &dest).await?;
     // Remove the now-empty trashbin entry directory.
     let entry_dir = PathBuf::from(&storage_path);
-    let _ = std::fs::remove_dir(&entry_dir);
+    let _ = tokio::fs::remove_dir(&entry_dir).await;
 
     if is_dir == 1 {
         // Re-index only the restored subtree, then update the parents above
@@ -450,7 +450,7 @@ pub async fn trashbin_root(
     let result: Result<HttpResponse, AppError> = async {
         let user = authorize(&req, pool.get_ref(), &config, &username).await?;
         let trash_root = user_trashbin_root(&config, &username);
-        std::fs::create_dir_all(&trash_root)?;
+        tokio::fs::create_dir_all(&trash_root).await?;
         purge_expired(pool.get_ref(), &user.id).await?;
         match req.method().as_str() {
             "PROPFIND" => {
@@ -489,7 +489,7 @@ pub async fn trashbin_collection(
     let result: Result<HttpResponse, AppError> = async {
         let user = authorize(&req, pool.get_ref(), &config, &username).await?;
         let trash_root = user_trashbin_root(&config, &username);
-        std::fs::create_dir_all(&trash_root)?;
+        tokio::fs::create_dir_all(&trash_root).await?;
         purge_expired(pool.get_ref(), &user.id).await?;
         match req.method().as_str() {
             "PROPFIND" => {
