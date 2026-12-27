@@ -59,6 +59,7 @@ const RECOGNIZED_EXTS: &[(&str, &str)] = &[
     ("ico", "image"),
     ("heic", "image"),
     ("heif", "image"),
+    ("dng", "image"),
     // Video
     ("mkv", "video"),
     ("webm", "video"),
@@ -105,6 +106,7 @@ const PARSERS: &[(&str, MetaParser)] = &[
     ("heif", exif::heif_meta),
     ("avif", exif::heif_meta),
     ("avifs", exif::heif_meta),
+    ("dng", exif::tiff_meta),
     ("mp3", id3::mp3_meta),
     ("flac", audio::flac_meta),
     ("ogg", audio::ogg_meta),
@@ -285,6 +287,8 @@ pub fn cover_art(path: &Path) -> Option<(String, Vec<u8>)> {
 /// Decode `data` into a raster image for the thumbnail/preview endpoints.
 ///
 /// Tries the `image` crate's formats first (jpeg/png/gif/webp/bmp/tiff/ico),
+/// then the DNG/TIFF-family IFD1 JPEG preview (RAW members — the `image`
+/// tree carries no RAW decoder, so without this every DNG preview 404'd),
 /// then falls back to `heic-rs` for HEIF/HEIC still pictures — the
 /// `image` 0.25 tree this repo links carries no HEVC decoder, so iPhone
 /// HEIC photos were undecodable (preview 400s). `None` when no decoder
@@ -299,6 +303,15 @@ pub fn decode_image(data: &[u8]) -> Option<image::DynamicImage> {
     // Preferred path: everything the `image` crate decodes.
     if let Ok(reader) = image::ImageReader::new(std::io::Cursor::new(data)).with_guessed_format()
         && let Ok(img) = reader.decode()
+    {
+        return Some(img);
+    }
+    // TIFF-family RAW fallback (DNG & friends): neither the `image` tree
+    // nor heic-rs reads a DNG's raw strip, but every DNG carries a small
+    // JPEG preview in IFD1 — extract and decode it (V5 on-device,
+    // 2026-12-27: the iOS album's RAW members 404'd without it).
+    if let Some(jpeg) = exif::tiff_ifd1_jpeg(data)
+        && let Ok(img) = image::load_from_memory(&jpeg)
     {
         return Some(img);
     }
@@ -454,5 +467,64 @@ mod tests {
         assert_eq!(entries[0].label, "Duration");
         assert_eq!(entries[0].value, "0:42");
         std::fs::remove_file(&path).ok();
+    }
+
+    // ---- V5 on-device (2026-12-27): DNG previews ----
+    //
+    // The iOS album's RAW members (`image/x-adobe-dng`) 404'd on every
+    // preview request: neither the `image` tree (no RAW decoder) nor
+    // heic-rs reads a DNG, so `decode_image` answered None and the album
+    // tile had no cover and the in-album viewer stayed blank.
+
+    #[test]
+    fn decode_image_falls_back_to_dng_ifd1_preview() {
+        // A minimal JPEG preview (4x3) embedded in a synthetic DNG's IFD1:
+        // the TIFF raw strip is undecodable here (as in a real DNG's
+        // lossless-JPEG strips), so decode_image must extract the IFD1
+        // JPEG (tags 0x0201/0x0202) instead of answering None.
+        let mut jpeg = Vec::new();
+        image::DynamicImage::new_rgb8(4, 3)
+            .write_to(
+                &mut std::io::Cursor::new(&mut jpeg),
+                image::ImageFormat::Jpeg,
+            )
+            .unwrap();
+
+        // Little-endian TIFF: header -> IFD0 (one ExifIFD pointer entry,
+        // next-IFD -> 26) -> IFD1 (0x0201 offset + 0x0202 length) -> JPEG.
+        let jpeg_off = 8 + (2 + 12 + 4) + (2 + 24 + 4);
+        let mut tiff = Vec::new();
+        tiff.extend_from_slice(b"II\x2a\x00");
+        tiff.extend_from_slice(&8u32.to_le_bytes()); // IFD0 offset
+        // IFD0: 1 entry — tag 0x8769 (ExifIFD), LONG, count 1, value 0.
+        tiff.extend_from_slice(&1u16.to_le_bytes());
+        tiff.extend_from_slice(&0x8769u16.to_le_bytes());
+        tiff.extend_from_slice(&4u16.to_le_bytes());
+        tiff.extend_from_slice(&1u32.to_le_bytes());
+        tiff.extend_from_slice(&0u32.to_le_bytes());
+        tiff.extend_from_slice(&26u32.to_le_bytes()); // next IFD (IFD1)
+        // IFD1: 2 entries — JPEGInterchangeFormat + its length.
+        tiff.extend_from_slice(&2u16.to_le_bytes());
+        tiff.extend_from_slice(&0x0201u16.to_le_bytes());
+        tiff.extend_from_slice(&4u16.to_le_bytes());
+        tiff.extend_from_slice(&1u32.to_le_bytes());
+        tiff.extend_from_slice(&(jpeg_off as u32).to_le_bytes());
+        tiff.extend_from_slice(&0x0202u16.to_le_bytes());
+        tiff.extend_from_slice(&4u16.to_le_bytes());
+        tiff.extend_from_slice(&1u32.to_le_bytes());
+        tiff.extend_from_slice(&(jpeg.len() as u32).to_le_bytes());
+        tiff.extend_from_slice(&0u32.to_le_bytes()); // no further IFD
+        tiff.extend_from_slice(&jpeg);
+
+        let img = decode_image(&tiff).expect("DNG IFD1 preview decodes");
+        assert_eq!(img.width(), 4);
+        assert_eq!(img.height(), 3);
+    }
+
+    #[test]
+    fn dng_classifies_as_image_without_a_mime() {
+        // The extension fallback must know DNG (mime-less RAW files still
+        // classify; `image/x-adobe-dng` already did via the mime prefix).
+        assert_eq!(media_kind("IMG_5686.dng", ""), Some("image"));
     }
 }

@@ -244,6 +244,92 @@ pub(crate) fn tiff_meta(data: &[u8]) -> Vec<MetaEntry> {
     out
 }
 
+/// The embedded IFD1 JPEG preview of a TIFF-family file (DNG, CR2, NEF,
+/// JPEG-compressed TIFF), or `None` when there is none.
+///
+/// DNG is TIFF: the header points at IFD0, whose entries end in a u32
+/// "next IFD" pointer to IFD1 — the thumbnail directory. IFD1 carries tag
+/// `0x0201` (JPEGInterchangeFormat, the byte offset of the embedded JPEG)
+/// and `0x0202` (its length). The `image` crate cannot decode a DNG's raw
+/// strip, so this preview is the only raster a RAW member has — without
+/// it every DNG preview 404s (V5 on-device, 2026-12-27).
+pub(crate) fn tiff_ifd1_jpeg(tiff: &[u8]) -> Option<Vec<u8>> {
+    if tiff.len() < 8 {
+        return None;
+    }
+    let le = match &tiff[0..2] {
+        b"II" => true,
+        b"MM" => false,
+        _ => return None,
+    };
+    let rd16 = |off: usize| -> u16 {
+        if off + 2 > tiff.len() {
+            0
+        } else if le {
+            le_u16(tiff, off)
+        } else {
+            be_u16(tiff, off)
+        }
+    };
+    let rd32 = |off: usize| -> u32 {
+        if off + 4 > tiff.len() {
+            0
+        } else if le {
+            le_u32(tiff, off)
+        } else {
+            be_u32(tiff, off)
+        }
+    };
+    if rd16(2) != 42 {
+        return None; // not plain TIFF (BigTIFF is out of scope)
+    }
+    let mut ifd_off = rd32(4) as usize;
+
+    // Follow the next-IFD chain until an IFD carrying the JPEG preview
+    // tags (0x0201/0x0202) turns up — in practice always IFD1, but the
+    // walk is the same for multi-IFD TIFFs. `next <= ifd_off` breaks
+    // cycles; the iteration cap bounds pathological chains.
+    for _ in 0..8 {
+        let count = rd16(ifd_off) as usize;
+        if count == 0 || ifd_off + 2 + count * 12 + 4 > tiff.len() {
+            return None;
+        }
+        let mut jpeg_off = None;
+        let mut jpeg_len = None;
+        for i in 0..count.min(512) {
+            let pos = ifd_off + 2 + i * 12;
+            let tag = rd16(pos);
+            let dtype = rd16(pos + 2);
+            // The value field is 4 bytes; LONG entries carry the value
+            // directly, SHORT entries left-justify it (TIFF spec).
+            let value = match dtype {
+                3 => rd16(pos + 8) as u32,
+                4 => rd32(pos + 8),
+                _ => continue,
+            };
+            match tag {
+                0x0201 => jpeg_off = Some(value as usize),
+                0x0202 => jpeg_len = Some(value as usize),
+                _ => {}
+            }
+        }
+        if let (Some(off), Some(len)) = (jpeg_off, jpeg_len)
+            && len >= 2
+            && off + len <= tiff.len()
+            && tiff[off] == 0xFF
+            && tiff[off + 1] == 0xD8
+        {
+            return Some(tiff[off..off + len].to_vec());
+        }
+        let next = rd32(ifd_off + 2 + count * 12) as usize;
+        if next == 0 || next <= ifd_off {
+            return None;
+        }
+        ifd_off = next;
+    }
+    None
+}
+
 /// Extract EXIF metadata from a JPEG file (APP1/Exif segment), falling back
 /// to dimensions only when no EXIF is present. Best-effort.
 pub(crate) fn jpeg_meta(data: &[u8]) -> Vec<MetaEntry> {
