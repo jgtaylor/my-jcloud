@@ -414,7 +414,7 @@ async fn run(
         DavTree::Staging => storage::user_uploads_root(config, username),
     };
     if !root.exists() {
-        std::fs::create_dir_all(&root)?;
+        tokio::fs::create_dir_all(&root).await?;
     }
     let abs = storage::resolve_within(&root, &rel)?;
 
@@ -501,7 +501,9 @@ pub(crate) async fn serve(
     abs: &Path,
     head_only: bool,
 ) -> Result<HttpResponse, AppError> {
-    let meta = std::fs::metadata(abs).map_err(|e| fs_error(e, abs))?;
+    let meta = tokio::fs::metadata(abs)
+        .await
+        .map_err(|e| fs_error(e, abs))?;
     if meta.is_dir() {
         // HEAD on a collection answers 200 with no body — the Nextcloud
         // desktop client's connection check HEADs the user root and reads
@@ -673,6 +675,12 @@ async fn current_etag(
 /// Copy a source entry's access/modify times onto a freshly created
 /// destination so a server-side COPY keeps the timestamps `ls -l` reports
 /// (real Nextcloud preserves them; `std::fs::copy` alone does not).
+///
+/// Deliberately synchronous: its only caller is `copy_tree`, which runs
+/// inside `spawn_blocking`, so the blocking syscalls are already off the
+/// async workers. The `let _ =` on `set_times` stays intentional — COPY
+/// timestamps are best-effort (a failed mtime restore must not fail an
+/// otherwise successful copy; Nextcloud behaves the same).
 fn preserve_times(src: &Path, dst: &Path) {
     let Ok(meta) = std::fs::metadata(src) else {
         return;
@@ -1070,11 +1078,14 @@ async fn put(
         .parent()
         .ok_or_else(|| AppError::NotFound("missing parent directory".to_string()))?;
     // Auto-create parents (required for chunked-upload staging dirs).
-    std::fs::create_dir_all(parent)?;
+    tokio::fs::create_dir_all(parent).await?;
 
     let existed = abs.exists();
     let old_size = if existed {
-        std::fs::metadata(abs).map(|m| m.len() as i64).unwrap_or(0)
+        tokio::fs::metadata(abs)
+            .await
+            .map(|m| m.len() as i64)
+            .unwrap_or(0)
     } else {
         0
     };
@@ -1111,7 +1122,10 @@ async fn put(
     // reflects it.
     let mtime = parse_oc_mtime(headers)?;
     if let Some(st) = mtime {
-        std::fs::File::open(abs)?.set_times(FileTimes::new().set_modified(st))?;
+        tokio::fs::File::open(abs)
+            .await?
+            .set_times(tokio::fs::FileTimes::new().set_modified(st))
+            .await?;
     }
 
     // Staging chunks live outside the files tree: never index them and never
@@ -1162,7 +1176,7 @@ async fn mkcol(
             parent.display()
         )));
     }
-    std::fs::create_dir(abs)?;
+    tokio::fs::create_dir(abs).await?;
     // Staging dirs (created by the client's MKCOL-with-Destination that
     // starts a chunked upload) are invisible to the files tree: never index.
     if tree == DavTree::Files {
@@ -1185,7 +1199,9 @@ async fn delete(
             "cannot delete the files root".to_string(),
         ));
     }
-    let meta = std::fs::metadata(abs).map_err(|e| fs_error(e, abs))?;
+    let meta = tokio::fs::metadata(abs)
+        .await
+        .map_err(|e| fs_error(e, abs))?;
 
     // Files-tree deletes go to the trashbin (D1, Nextcloud semantics): the
     // entry is relocated under <trashbin>/<id>, indexed out, and its bytes
@@ -1203,7 +1219,7 @@ async fn delete(
             .await
             .map_err(|e| AppError::Internal(format!("delete task join error: {e}")))??;
     } else {
-        std::fs::remove_file(abs)?;
+        tokio::fs::remove_file(abs).await?;
     }
     // Quota delta from one indexed subtree sum (staging deletes match no
     // rows, so files-tree quota is untouched — same guarantee as before,
@@ -1281,7 +1297,9 @@ async fn move_resource(
     // views, not copies). `parse_destination` strips the photos prefix, so
     // the destination arrives as `albums/<name>/<file>`.
     if dest_rel.starts_with("albums/") {
-        let meta = std::fs::metadata(abs).map_err(|e| fs_error(e, abs))?;
+        let meta = tokio::fs::metadata(abs)
+            .await
+            .map_err(|e| fs_error(e, abs))?;
         if meta.is_dir() {
             return Err(AppError::Conflict(
                 "albums hold files, not directories".to_string(),
@@ -1308,7 +1326,11 @@ async fn move_resource(
     let meta = if virtual_file_node {
         None
     } else {
-        Some(std::fs::metadata(abs).map_err(|e| fs_error(e, abs))?)
+        Some(
+            tokio::fs::metadata(abs)
+                .await
+                .map_err(|e| fs_error(e, abs))?,
+        )
     };
     let is_dir = meta.map(|m| m.is_dir()).unwrap_or(false);
 
@@ -1332,7 +1354,7 @@ async fn move_resource(
     let dest_parent = dest_abs
         .parent()
         .ok_or_else(|| AppError::NotFound("missing destination parent".to_string()))?;
-    std::fs::create_dir_all(dest_parent)?;
+    tokio::fs::create_dir_all(dest_parent).await?;
 
     if tree == DavTree::Staging && (virtual_file_node || is_dir) {
         // Concatenate the numbered chunk siblings in order into the
@@ -1345,12 +1367,20 @@ async fn move_resource(
         } else {
             abs.to_path_buf()
         };
-        let entries = std::fs::read_dir(&staging_dir).map_err(|e| fs_error(e, &staging_dir))?;
-        let mut parts: Vec<PathBuf> = entries
-            .filter_map(|e| e.ok())
-            .map(|e| e.path())
-            .filter(|p| p.file_name().and_then(|n| n.to_str()) != Some(".file"))
-            .collect();
+        let mut entries = tokio::fs::read_dir(&staging_dir)
+            .await
+            .map_err(|e| fs_error(e, &staging_dir))?;
+        let mut parts: Vec<PathBuf> = Vec::new();
+        while let Some(entry) = entries
+            .next_entry()
+            .await
+            .map_err(|e| fs_error(e, &staging_dir))?
+        {
+            let p = entry.path();
+            if p.file_name().and_then(|n| n.to_str()) != Some(".file") {
+                parts.push(p);
+            }
+        }
         parts.sort_by(|a, b| {
             let an = a
                 .file_name()
@@ -1387,14 +1417,18 @@ async fn move_resource(
             .map_err(|e| AppError::Internal(format!("cleanup task join error: {e}")))??;
 
         if let Some(st) = mtime {
-            std::fs::File::open(&dest_abs)?.set_times(FileTimes::new().set_modified(st))?;
+            tokio::fs::File::open(&dest_abs)
+                .await?
+                .set_times(tokio::fs::FileTimes::new().set_modified(st))
+                .await?;
         }
         // sync_entry indexes the assembled file and propagates its ETag
         // change upward through the ancestor directory rows.
         storage::sync_entry(pool, &user.id, &files_root, &dest_abs).await?;
         // The assembled file counts toward quota for the first time
         // (staging chunks were never counted).
-        let dest_size = std::fs::metadata(&dest_abs)
+        let dest_size = tokio::fs::metadata(&dest_abs)
+            .await
             .map(|m| m.len() as i64)
             .unwrap_or(0);
         storage::adjust_used_bytes(pool, &user.id, dest_size).await?;
@@ -1432,10 +1466,13 @@ async fn move_resource(
     }
     // File over file: allowed (overwrite).
 
-    std::fs::rename(abs, &dest_abs)?;
+    tokio::fs::rename(abs, &dest_abs).await?;
 
     if let Some(st) = mtime {
-        std::fs::File::open(&dest_abs)?.set_times(FileTimes::new().set_modified(st))?;
+        tokio::fs::File::open(&dest_abs)
+            .await?
+            .set_times(tokio::fs::FileTimes::new().set_modified(st))
+            .await?;
     }
 
     // Shares and album memberships on the moved item would cascade-delete
@@ -1511,7 +1548,9 @@ async fn copy_resource(
     // member-add). `parse_destination` strips the photos prefix, so the
     // destination arrives as `albums/<name>/<file>`.
     if dest_rel.starts_with("albums/") {
-        let meta = std::fs::metadata(abs).map_err(|e| fs_error(e, abs))?;
+        let meta = tokio::fs::metadata(abs)
+            .await
+            .map_err(|e| fs_error(e, abs))?;
         if meta.is_dir() {
             return Err(AppError::Conflict(
                 "albums hold files, not directories".to_string(),
@@ -1526,7 +1565,9 @@ async fn copy_resource(
             HttpResponse::NoContent().finish()
         });
     }
-    let meta = std::fs::metadata(abs).map_err(|e| fs_error(e, abs))?;
+    let meta = tokio::fs::metadata(abs)
+        .await
+        .map_err(|e| fs_error(e, abs))?;
     let is_dir = meta.is_dir();
 
     let files_root = storage::user_root(config, &user.username);
