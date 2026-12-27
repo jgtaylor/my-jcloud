@@ -88,10 +88,14 @@ async fn run() -> anyhow::Result<()> {
     let bind = format!("{}:{}", config.server.bind_address, config.server.port);
     tracing::info!(%bind, "starting my-jcloud");
 
+    // Shared across workers: one login-throttle budget map (batch-2 item).
+    let login_throttle = auth::rate_limit::LoginThrottle::default();
+
     HttpServer::new(move || {
         App::new()
             .app_data(web::Data::new(pool.clone()))
             .app_data(web::Data::new(config.clone()))
+            .app_data(web::Data::new(login_throttle.clone()))
             // Request/access logging (bridged into tracing by LogTracer in
             // main), so every WebDAV/OCS/UI request shows up in the log.
             .wrap(actix_web::middleware::Logger::default())

@@ -112,11 +112,13 @@ async fn spawn_server_with(data_dir: PathBuf, version: Option<&str>) -> TestServ
     // (`{file_id:08}{instance_id}`) — see `dav_oc_id`.
     cfg.server.instance_id = "ocb1smt20ext3".to_string();
     let pool = db::init_pool(&data_dir).await.expect("init pool");
+    let login_throttle = auth::rate_limit::LoginThrottle::default();
 
     let server = HttpServer::new(move || {
         App::new()
             .app_data(web::Data::new(pool.clone()))
             .app_data(web::Data::new(cfg.clone()))
+            .app_data(web::Data::new(login_throttle.clone()))
             .service(my_jcloud::api::status::healthz)
             .service(my_jcloud::api::status::status_php)
             .service(
@@ -276,6 +278,11 @@ async fn spawn_server_with(data_dir: PathBuf, version: Option<&str>) -> TestServ
             // POST-only logout (batch-2 CSRF item): GET /logout was a
             // state-changing GET any <img src> could trigger.
             .service(web::resource("/logout").route(web::post().to(my_jcloud::web::login::logout)))
+            .service(
+                web::resource("/login")
+                    .route(web::get().to(my_jcloud::web::login::show))
+                    .route(web::post().to(my_jcloud::web::login::submit)),
+            )
             .service(
                 web::resource("/ocs/v2.php/cloud/user")
                     .route(web::get().to(my_jcloud::api::ocs::ocs_user)),
@@ -6826,6 +6833,66 @@ async fn logout_requires_post() {
         header_value(&headers, "Location").as_deref() == Some("/login"),
         "redirects to /login: {headers}"
     );
+
+    server._handle.abort();
+}
+
+/// Batch-2 security item: the login form throttles password attempts.
+/// Generous defaults (20 failures / 5-minute window): 20 bad passwords
+/// still re-render the login page, the 21st answers with the lockout
+/// message instead. Success resets the counter, so the next good login
+/// works immediately after the lockout text appears only for the key.
+#[actix_web::test]
+async fn login_rate_limit_locks_out_after_threshold() {
+    let data_dir = temp_data_dir("login-throttle");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let (username, password, _user_id) = seed_user(&server, "throttleuser").await;
+    let addr = server.addr;
+
+    let post_login = move |pass: &str| {
+        let body = format!("username={username}&password={pass}").into_bytes();
+        async move {
+            http(
+                addr,
+                "POST",
+                "/login",
+                &[("Content-Type", "application/x-www-form-urlencoded")],
+                &body,
+            )
+            .await
+        }
+    };
+
+    // Bootstrap: seed_user leaves users.password_hash NULL, so the first
+    // successful submission claims the account (302 + session cookie).
+    let (status, _) = post_login(&password).await;
+    assert_eq!(status, 302, "bootstrap claim -> 302");
+
+    // 20 wrong-password attempts: all within the budget, so all re-render
+    // the login page with the invalid-credentials message.
+    for i in 0..20 {
+        let (status, body) = post_login("wrong-password").await;
+        let body = String::from_utf8_lossy(&body).into_owned();
+        assert_eq!(status, 200, "failure {i} within the window stays 200");
+        assert!(body.contains("Invalid username or password"));
+    }
+
+    // The 21st attempt is locked out: lockout message, not the generic one.
+    let (status, body) = post_login("wrong-password").await;
+    let body = String::from_utf8_lossy(&body).into_owned();
+    assert_eq!(status, 200);
+    assert!(
+        body.contains("Too many failed attempts"),
+        "over-threshold failure shows the lockout message: {}",
+        body.chars().take(400).collect::<String>()
+    );
+
+    // A good password while locked out still shows the lockout (the key is
+    // locked regardless of credential validity).
+    let (status, body) = post_login(&password).await;
+    let body = String::from_utf8_lossy(&body).into_owned();
+    assert_eq!(status, 200);
+    assert!(body.contains("Too many failed attempts"));
 
     server._handle.abort();
 }

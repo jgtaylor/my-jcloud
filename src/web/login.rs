@@ -14,7 +14,7 @@ use askama::Template;
 use serde::Deserialize;
 
 use crate::{
-    auth::{extractor::authenticate_ui, passwords, sessions, users},
+    auth::{extractor::authenticate_ui, passwords, rate_limit, sessions, users},
     config::AppConfig,
     error::AppError,
 };
@@ -140,6 +140,27 @@ fn issued_session_response(
     response.finish()
 }
 
+/// Best-effort client address for throttling: the leftmost
+/// `X-Forwarded-For` entry when the reverse proxy set one (the deployment
+/// sits behind a single proxy that populates it), else the socket peer.
+/// The sentinel only applies when neither is available, which actix does
+/// not do for a served request.
+fn client_ip(req: &HttpRequest) -> std::net::IpAddr {
+    use std::net::IpAddr;
+    if let Some(value) = req
+        .headers()
+        .get("x-forwarded-for")
+        .and_then(|v| v.to_str().ok())
+        && let Some(first) = value.split(',').next()
+        && let Ok(ip) = first.trim().parse::<IpAddr>()
+    {
+        return ip;
+    }
+    req.peer_addr()
+        .map(|addr| addr.ip())
+        .unwrap_or(IpAddr::V4(std::net::Ipv4Addr::LOCALHOST))
+}
+
 /// `POST /login`
 ///
 /// Verifies `username`/`password` against `users.password_hash` (Argon2id).
@@ -149,10 +170,15 @@ fn issued_session_response(
 ///   password yet (bootstrap); the password is stored and the account is
 ///   claimed as admin.
 /// - Unknown user: allowed only in bootstrap mode, creating an admin account.
+///
+/// Failed attempts count against a per-(client IP, username) budget
+/// ([`rate_limit`]); a locked key re-renders the login page with the
+/// lockout message before any credential check runs.
 pub async fn submit(
-    _req: HttpRequest,
+    req: HttpRequest,
     pool: web::Data<sqlx::SqlitePool>,
     config: web::Data<AppConfig>,
+    throttle: web::Data<rate_limit::LoginThrottle>,
     form: web::Form<LoginForm>,
 ) -> HttpResponse {
     let pool = pool.get_ref();
@@ -175,6 +201,20 @@ pub async fn submit(
             "Username and password are required.".to_string(),
             redirect,
             !bootstrap,
+            username,
+        );
+    }
+
+    // Batch-2 security item: lockout check runs before credential
+    // verification, so a locked key cannot be probed with good passwords
+    // either (see the module docs in `auth::rate_limit`).
+    let client_ip = client_ip(&req);
+    if let Some(retry_after) = throttle.retry_after(client_ip, &username) {
+        let minutes = retry_after.as_secs().div_ceil(60).max(1);
+        return render_login(
+            format!("Too many failed attempts. Try again in {minutes} minute(s)."),
+            redirect,
+            false,
             username,
         );
     }
@@ -243,8 +283,12 @@ pub async fn submit(
     .await;
 
     match result {
-        Ok(user) => issued_session_response(&user, &config, &target),
+        Ok(user) => {
+            throttle.record_success(client_ip, &username);
+            issued_session_response(&user, &config, &target)
+        }
         Err(AppError::Unauthorized(_)) => {
+            throttle.record_failure(client_ip, &username);
             // triage E8: a DB failure degrades the hint — fail open (show it)
             // but log, so the degrade is visible instead of silent.
             let bootstrap = match users::any_password_configured(pool).await {
