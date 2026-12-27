@@ -760,15 +760,26 @@ fn parse_oc_mtime(headers: &HeaderMap) -> Result<Option<SystemTime>, AppError> {
     };
     // Clients send epoch seconds as a float (`\(date.timeIntervalSince1970)`
     // in NextcloudKit), so parse f64 and truncate to whole seconds.
+    // Out-of-range values (incl. NaN/inf, which `as` would silently
+    // saturate) are rejected deterministically — C-6/S-2: a float beyond
+    // i64 range saturates to i64::MIN, and `-i64::MIN` panics in debug
+    // builds inside the handler.
     let secs: f64 = raw
         .trim()
         .parse()
         .map_err(|_| AppError::BadRequest(format!("invalid X-OC-Mtime value: {raw}")))?;
-    let secs = secs.trunc() as i64;
+    let t = secs.trunc();
+    if t.is_nan() || t < i64::MIN as f64 || t > i64::MAX as f64 {
+        return Err(AppError::BadRequest(format!(
+            "X-OC-Mtime out of range: {raw}"
+        )));
+    }
+    let secs = t as i64;
+    // `unsigned_abs` instead of `-secs`: negating i64::MIN overflows.
     let st = if secs >= 0 {
         SystemTime::UNIX_EPOCH.checked_add(std::time::Duration::from_secs(secs as u64))
     } else {
-        SystemTime::UNIX_EPOCH.checked_sub(std::time::Duration::from_secs((-secs) as u64))
+        SystemTime::UNIX_EPOCH.checked_sub(std::time::Duration::from_secs(secs.unsigned_abs()))
     };
     Ok(Some(st.ok_or_else(|| {
         AppError::BadRequest("X-OC-Mtime out of range".into())

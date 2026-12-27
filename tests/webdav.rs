@@ -808,6 +808,52 @@ async fn chunked_assembly_over_quota_rejected() {
     server._handle.abort();
 }
 
+/// X-OC-Mtime overflow edge (batch-2 item S-2/C-6): a client-supplied
+/// value outside i64 range must be rejected deterministically (400)
+/// instead of saturating into the `-i64::MIN` debug panic or a silently
+/// absurd mtime (NaN -> epoch 0, 1e30 -> i64::MAX).
+#[actix_web::test]
+async fn x_oc_mtime_out_of_range_rejected() {
+    let data_dir = temp_data_dir("ocmtime");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let (username, password, _user_id) = seed_user(&server, "ocmtime").await;
+    let auth = basic(&username, &password);
+
+    // Control: a normal epoch-seconds value is accepted.
+    let (status, _) = http(
+        server.addr,
+        "PUT",
+        "/remote.php/dav/files/ocmtime/control.bin",
+        &[
+            ("Authorization", auth.1.as_str()),
+            ("X-OC-Mtime", "1700000000"),
+        ],
+        b"control",
+    )
+    .await;
+    assert_eq!(status, 201, "normal X-OC-Mtime accepted, got {status}");
+
+    for (value, name) in [
+        ("-1e30", "neg-overflow.bin"), // saturates to i64::MIN; -i64::MIN panics
+        ("1e30", "pos-overflow.bin"),  // saturates to i64::MAX; absurd mtime
+        ("NaN", "nan.bin"),            // silently becomes epoch 0
+        ("inf", "inf.bin"),            // saturates to i64::MAX
+    ] {
+        let path = format!("/remote.php/dav/files/ocmtime/{name}");
+        let (status, _) = http(
+            server.addr,
+            "PUT",
+            &path,
+            &[("Authorization", auth.1.as_str()), ("X-OC-Mtime", value)],
+            b"x",
+        )
+        .await;
+        assert_eq!(status, 400, "X-OC-Mtime {value} -> 400, got {status}");
+    }
+
+    server._handle.abort();
+}
+
 /// Quota enforcement: mid-write PUT over the limit is rejected with 507,
 /// and a chunked upload whose declared OC-Total-Length exceeds the quota is
 /// rejected up front (also 507, per real Nextcloud's QuotaPlugin).
