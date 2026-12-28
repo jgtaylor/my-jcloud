@@ -153,7 +153,6 @@ async fn spawn_server(data_dir: PathBuf) -> TestServer {
             .service(web::resource("/files/upload").route(web::post().to(ui::files::upload)))
             .service(web::resource("/files/rename").route(web::post().to(ui::files::rename)))
             .service(web::resource("/files/move").route(web::post().to(ui::files::move_entry)))
-            .service(web::resource("/files/compress").route(web::post().to(ui::files::compress)))
             .service(web::resource("/files/delete").route(web::post().to(ui::files::delete)))
             .service(web::resource("/files/trash").route(web::get().to(ui::trashbin::trash)))
             .service(
@@ -167,6 +166,11 @@ async fn spawn_server(data_dir: PathBuf) -> TestServer {
                     .route(web::post().to(ui::files::dismiss_share)),
             )
             .service(web::resource("/files/tree").route(web::get().to(ui::files::tree_json)))
+            .service(web::resource("/files/compress").route(web::post().to(ui::files::compress)))
+            .service(
+                web::resource("/files/office-preview")
+                    .route(web::get().to(ui::files::office_preview)),
+            )
             .service(web::resource("/files/meta").route(web::get().to(ui::files::meta_json)))
             .service(
                 web::resource("/files/edit")
@@ -892,4 +896,228 @@ async fn compress_collision_409_and_bad_paths() {
     )
     .await;
     assert_eq!(status, 404, "missing path");
+}
+
+// ---- A3: GET /files/office-preview -----------------------------------------
+
+/// Build a minimal stored (uncompressed) ZIP in memory from `(name, bytes)`
+/// entries — enough structure for the OOXML/ODF extractors.
+fn zip_fixture(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    use std::io::{Cursor, Write};
+    let mut cursor = Cursor::new(Vec::new());
+    {
+        let mut writer = zip::ZipWriter::new(&mut cursor);
+        let options: zip::write::SimpleFileOptions = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        for (name, content) in entries {
+            writer.start_file(*name, options).expect("start_file");
+            writer.write_all(content).expect("write entry");
+        }
+        writer.finish().expect("finish zip");
+    }
+    cursor.into_inner()
+}
+
+const DOCX_XML: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Hello </w:t></w:r><w:r><w:t>World</w:t></w:r></w:p><w:p><w:r><w:t>Second paragraph</w:t></w:r></w:p></w:body></w:document>"#;
+
+/// A .docx previews: runs inside a paragraph concatenate, paragraphs split
+/// lines, and the Collabora flags report the unconfigured state (task A3).
+#[actix_web::test]
+async fn office_preview_docx_extracts_text() {
+    let data_dir = temp_data_dir("office-docx");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let jh = json_headers("previewer", "previewer@example.com");
+
+    let fixture = zip_fixture(&[("word/document.xml", DOCX_XML.as_bytes())]);
+    let (uh, ubody) = upload_request("previewer", "", "report.docx", &fixture);
+    let (status, _) = http(server.addr, "POST", "/files/upload", &uh, &ubody).await;
+    assert_eq!(status, 200, "upload docx");
+
+    let (status, body) = http(
+        server.addr,
+        "GET",
+        "/files/office-preview?file=report.docx",
+        &jh,
+        &[],
+    )
+    .await;
+    assert_eq!(status, 200, "office preview");
+    let json: serde_json::Value = serde_json::from_slice(&body).expect("json body");
+    assert_eq!(json["kind"], "office");
+    assert_eq!(json["rel"], "report.docx");
+    assert_eq!(json["truncated"], false);
+    let snippet = json["snippet"].as_str().expect("snippet");
+    assert!(
+        snippet.contains("Hello World"),
+        "runs concatenate: {snippet}"
+    );
+    assert!(
+        snippet.contains("Second paragraph"),
+        "paragraphs split lines: {snippet}"
+    );
+    // Unconfigured Collabora: greyed out consistently.
+    assert_eq!(json["collabora_configured"], false);
+    assert_eq!(json["collabora_online"], false);
+    assert!(json["collabora_open_url"].is_null());
+}
+
+/// A .pptx previews slide by slide (task A3).
+#[actix_web::test]
+async fn office_preview_pptx_extracts_slide_text() {
+    let data_dir = temp_data_dir("office-pptx");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let jh = json_headers("previewer", "previewer@example.com");
+
+    let slide = |text: &str| {
+        format!(
+            r#"<?xml version="1.0"?><p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>{text}</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>"#
+        )
+        .into_bytes()
+    };
+    let fixture = zip_fixture(&[
+        ("ppt/slides/slide1.xml", &slide("First slide")),
+        ("ppt/slides/slide2.xml", &slide("Second slide")),
+    ]);
+    let (uh, ubody) = upload_request("previewer", "", "deck.pptx", &fixture);
+    let (status, _) = http(server.addr, "POST", "/files/upload", &uh, &ubody).await;
+    assert_eq!(status, 200, "upload pptx");
+
+    let (status, body) = http(
+        server.addr,
+        "GET",
+        "/files/office-preview?file=deck.pptx",
+        &jh,
+        &[],
+    )
+    .await;
+    assert_eq!(status, 200, "office preview");
+    let json: serde_json::Value = serde_json::from_slice(&body).expect("json body");
+    let snippet = json["snippet"].as_str().expect("snippet");
+    assert!(snippet.contains("First slide"), "{snippet}");
+    assert!(snippet.contains("Second slide"), "{snippet}");
+}
+
+/// A .xlsx previews with shared strings resolved and numeric cells rendered
+/// (task A3).
+#[actix_web::test]
+async fn office_preview_xlsx_resolves_shared_strings() {
+    let data_dir = temp_data_dir("office-xlsx");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let jh = json_headers("previewer", "previewer@example.com");
+
+    let shared = r#"<?xml version="1.0"?><sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><si><t>alpha</t></si><si><t>beta</t></si></sst>"#;
+    let sheet = r#"<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c></row><row r="2"><c r="A2"><v>42</v></c></row></sheetData></worksheet>"#;
+    let fixture = zip_fixture(&[
+        ("xl/sharedStrings.xml", shared.as_bytes()),
+        ("xl/worksheets/sheet1.xml", sheet.as_bytes()),
+    ]);
+    let (uh, ubody) = upload_request("previewer", "", "book.xlsx", &fixture);
+    let (status, _) = http(server.addr, "POST", "/files/upload", &uh, &ubody).await;
+    assert_eq!(status, 200, "upload xlsx");
+
+    let (status, body) = http(
+        server.addr,
+        "GET",
+        "/files/office-preview?file=book.xlsx",
+        &jh,
+        &[],
+    )
+    .await;
+    assert_eq!(status, 200, "office preview");
+    let json: serde_json::Value = serde_json::from_slice(&body).expect("json body");
+    let snippet = json["snippet"].as_str().expect("snippet");
+    assert!(
+        snippet.lines().any(|l| l == "alpha\tbeta"),
+        "shared strings resolved into a tab-separated row: {snippet}"
+    );
+    assert!(
+        snippet.lines().any(|l| l.trim() == "42"),
+        "numeric cell rendered: {snippet}"
+    );
+}
+
+/// Guards: ODF `.odt` extracts `<text:p>`; the snippet cap reports
+/// `truncated`; unsupported extensions and missing files get their proper
+/// status codes (task A3).
+#[actix_web::test]
+async fn office_preview_guards_and_caps() {
+    let data_dir = temp_data_dir("office-guards");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let jh = json_headers("previewer", "previewer@example.com");
+
+    // ODF: content.xml <text:p>.
+    let odt = r#"<?xml version="1.0"?><office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"><office:body><office:text><text:p>ODF paragraph</text:p></office:text></office:body></office:document-content>"#;
+    let fixture = zip_fixture(&[("content.xml", odt.as_bytes())]);
+    let (uh, ubody) = upload_request("previewer", "", "note.odt", &fixture);
+    let (status, _) = http(server.addr, "POST", "/files/upload", &uh, &ubody).await;
+    assert_eq!(status, 200, "upload odt");
+    let (status, body) = http(
+        server.addr,
+        "GET",
+        "/files/office-preview?file=note.odt",
+        &jh,
+        &[],
+    )
+    .await;
+    assert_eq!(status, 200, "odt preview");
+    let json: serde_json::Value = serde_json::from_slice(&body).expect("json");
+    assert!(
+        json["snippet"]
+            .as_str()
+            .expect("snippet")
+            .contains("ODF paragraph"),
+        "ODF text extracted"
+    );
+
+    // Line cap: 600 paragraphs -> truncated, at most 400 lines.
+    let mut big = String::from(
+        "<?xml version=\"1.0\"?><w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body>",
+    );
+    for i in 0..600 {
+        big.push_str(&format!("<w:p><w:r><w:t>Line {i}</w:t></w:r></w:p>"));
+    }
+    big.push_str("</w:body></w:document>");
+    let fixture = zip_fixture(&[("word/document.xml", big.as_bytes())]);
+    let (uh, ubody) = upload_request("previewer", "", "big.docx", &fixture);
+    let (status, _) = http(server.addr, "POST", "/files/upload", &uh, &ubody).await;
+    assert_eq!(status, 200, "upload big docx");
+    let (status, body) = http(
+        server.addr,
+        "GET",
+        "/files/office-preview?file=big.docx",
+        &jh,
+        &[],
+    )
+    .await;
+    assert_eq!(status, 200, "big preview");
+    let json: serde_json::Value = serde_json::from_slice(&body).expect("json");
+    assert_eq!(json["truncated"], true, "line cap reports truncation");
+    let snippet = json["snippet"].as_str().expect("snippet");
+    assert!(snippet.lines().count() <= 400, "at most 400 lines");
+
+    // Unsupported extension: 400.
+    let (uh, ubody) = upload_request("previewer", "", "notes.txt", b"just text");
+    let (status, _) = http(server.addr, "POST", "/files/upload", &uh, &ubody).await;
+    assert_eq!(status, 200, "upload txt");
+    let (status, _) = http(
+        server.addr,
+        "GET",
+        "/files/office-preview?file=notes.txt",
+        &jh,
+        &[],
+    )
+    .await;
+    assert_eq!(status, 400, "unsupported extension");
+
+    // Missing file: 404.
+    let (status, _) = http(
+        server.addr,
+        "GET",
+        "/files/office-preview?file=Ghost.docx",
+        &jh,
+        &[],
+    )
+    .await;
+    assert_eq!(status, 404, "missing file");
 }
