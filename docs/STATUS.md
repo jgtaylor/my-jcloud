@@ -1,24 +1,25 @@
 # STATUS — my-jcloud snapshot
 
-> Living snapshot (≤ 100 lines). Last verified: 2026-12-28 · commit `621ca83`
+> Living snapshot (≤ 100 lines). Last verified: 2026-12-28 · commit `1bf62e4`
 > (image-format Batch 2 delivered + IRL-verified, gate 281/0/1; production
-> still 0.1.0-26 `2822677`). History:
+> 0.1.0-27 `1bf62e4`). History:
 > `history/PROJECT_STATUS.md`, `history/plans/`, `history/reviews/`.
 
 ## Release & production
 
-- **Production (cloud1.lan): 0.1.0-26** — deployed 2026-12-28 (packaging
-  `2822677`); service active, NRestarts 0, zero panic/error log lines;
-  migration 0011 applied (all eight new tables present); `status.php` 200;
-  login page 200 `text/html` (branded shell); 8080 + 2222 listeners up;
-  pre-upgrade DB backup at `/var/backups/my-jcloud-pre-0.1.0-26/jcloud.db`
-  (integrity ok). Prod `proxy_mode = false`: browser/admin UI uses session
-  login; the direct-header 302-to-`/login` and Basic-only WebDAV are the
-  expected posture. 0.1.0-25 wire verification (2026-12-27): PROPFIND 207
-  38/38 canonical `oc:id`; chunked upload 201 + `OC-FileID` byte-match;
-  login lockout 20/5min.
+- **Production (cloud1.lan): 0.1.0-27** — deployed 2026-12-28 (packaging
+  `1bf62e4`); service active, NRestarts 0, zero journal warnings-or-above
+  since the upgrade; `status.php` 200; login page 200 `text/html`; 8080 +
+  2222 listeners up; conffile preserved (`--force-confold`; the live diff
+  was site-specific only); pre-upgrade DB backup at
+  `/var/lib/my-jcloud/db/jcloud.db.pre-0.1.0-27-20261228T223155`
+  (integrity ok, kept). Prod `proxy_mode = false`: browser/admin UI uses
+  session login; the direct-header 302-to-`/login` and Basic-only WebDAV
+  are the expected posture. 0.1.0-25 wire verification (2026-12-27):
+  PROPFIND 207 38/38 canonical `oc:id`; chunked upload 201 + `OC-FileID`
+  byte-match; login lockout 20/5min.
 - Desktop client (mirall 35.0.7daily) syncing against production
-  (0.1.0-26); iOS compatibility preserved (WebDAV + Photos/albums + OCS v2).
+  (0.1.0-27); iOS compatibility preserved (WebDAV + Photos/albums + OCS v2).
 
 ## Hardening batch 2 (2026-12-27) — DONE
 
