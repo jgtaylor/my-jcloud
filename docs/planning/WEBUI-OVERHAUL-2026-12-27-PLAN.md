@@ -747,8 +747,8 @@ take the defensible default and record it here. Reference copy of
 | Task | Owner | Status | Commit |
 |---|---|---|---|
 | Phase 0: deps + migration 0011 + config structs + PageContext branding | main | DONE | 874e460 |
-| A1: move/copy/delete/rename/restore actions + UI | A | pending | |
-| A2: compress-download | A | pending | |
+| A1: move/copy/delete/rename/restore actions + UI | A | DONE | 8098c92 |
+| A2: compress-download | Hermes (A budget exhausted; handler drafted by A) | in progress | |
 | A3: Office preview via Collabora | A | pending | |
 | A4: image editing | A | pending | |
 | A5: WOPI host + discovery | A | pending | |
@@ -760,8 +760,8 @@ take the defensible default and record it here. Reference copy of
 | B1: telemetry events + queries + retention | B | DONE | ae5265a |
 | B2: classifier + backfill | B | DONE | cb23e3f |
 | B3: security-event middleware | B | DONE | fc6a0fa |
-| B4: admin refactor + traffic/attack/login | B | pending | |
-| B5: groups CRUD + members | B | pending | |
-| B6: integrations + notifications | B | pending | |
-| B7: docs slice (admin area) | B | pending | |
+| B4: admin refactor + traffic/attack/login | B | DONE | 7279f4a |
+| B5: groups CRUD + members | B | DONE | ad9bfe4 |
+| B6: integrations + notifications | B | DONE | 980c096 |
+| B7: docs slice (admin area) | B | folded into Phase 2.3 (docs sync belongs on main, post-merge hashes) | |
 | Phase 2: merge + wiring + docs + verification | main | pending | |
