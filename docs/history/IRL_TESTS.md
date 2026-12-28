@@ -525,3 +525,60 @@ left of the main pane."
   unexplained; confirm against the live page before moving it. Ten
   templates override `{% block breadcrumb %}`; a files-page-only fix must
   not disturb the other overrides.
+
+### F-3 — Admin "Traffic & Attack Logs": request-log filters never update the display; "Next" pagination issues no request at all (user, 2026-12-28)
+
+- Build under test: **0.1.0-26** (packaging `2822677`, deployed to
+  cloud1 2026-12-28).
+- Verbatim report: "The Admin section, 'Traffic & Attack Logs' needs a
+  lot of help: The 'Request Log' section has all the right
+  sorting/selection, but it doesn't update the display in any way. The
+  display will only update when I click in 'IP / Path search', then press
+  'Return' on the keyboard - it should either update with each selection
+  change, or have an 'Apply' button. Additionally, the 'Next' pagination
+  there doesn't work - it's not even showing up in the server logs as a
+  request (only thing in there has 'page=1'."
+- Root cause (confirmed against the htmx 2.0.4 source and the
+  templates): the table partial's root element
+  (`templates/partials/_admin_logs_table.html:3`) carries **no
+  `id="logs-table"`**. On page load the container
+  `templates/admin_logs.html:330-334`
+  (`<div id="logs-table" hx-get="/admin/logs/table?…"
+  hx-trigger="load" hx-swap="outerHTML">`) fetches the partial and the
+  id-less fragment root **replaces** the id-bearing container, so after
+  the first load `#logs-table` no longer exists in the DOM. Every later
+  swap targets `#logs-table` — the filter form
+  (`admin_logs.html:264`, `hx-trigger="change"`) and the Previous/Next
+  anchors (`_admin_logs_table.html:61-63,73-75`) — htmx fails to resolve
+  the target and aborts **before issuing the fetch** (`htmx.js:4186-4191`:
+  unresolvable `hx-target` → `htmx:targetError` → return without
+  `issueAjaxRequest`). No HTTP request reaches the server and the display
+  never changes. The anchors' native navigation is suppressed too
+  (`shouldCancel` returns true for anchors with an href, `htmx.js:2395-2413`),
+  which is why "Next" leaves no trace in the server log — the only
+  `/admin/logs/table` request ever logged is the initial `page=1` load.
+- Why Return in the search box "works": the form's explicit
+  `hx-trigger="change"` **replaces** the default `submit` trigger
+  (`getTriggerSpecs`, `htmx.js:2286-2306`), so htmx never intercepts the
+  submit. Return performs a native form submission; the form has no
+  `action`, so the browser GETs the current URL (`/admin/logs` with the
+  filter query string) → full page reload → the server renders the
+  filtered page and the table loads fresh. The display updates only
+  because the whole page reloads, not because of any HTMX swap.
+- The correct pattern already exists in the repo: the Collabora discovery
+  result keeps the target id on the response root —
+  `src/web/admin/integrations.rs:359` emits
+  `<div id="discovery-result" …>` into the stable empty container
+  (`admin_integrations.html:92`). The logs-table partial deviates from
+  it; this is a one-attribute class of bug, not a redesign.
+- Fix direction (recorded, NOT implemented — record-only per user
+  instruction): add `id="logs-table"` to the fragment root
+  (`_admin_logs_table.html:3`), matching the integrations pattern. The
+  existing `hx-trigger="change"` form then delivers the user's preferred
+  behaviour — the table updates with each selection change — and
+  Previous/Next start working. An explicit "Apply" button (the user's
+  stated alternative) becomes redundant; note the hidden `page` input
+  resets to 1 on filter changes, which is sane behaviour. The smoke test
+  would not catch this class: it asserts HTTP 200 + shell render only,
+  never the interactive swap.
+- Status: recorded, fix pending user go-ahead.
