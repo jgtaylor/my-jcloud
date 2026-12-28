@@ -582,3 +582,55 @@ left of the main pane."
   would not catch this class: it asserts HTTP 200 + shell render only,
   never the interactive swap.
 - Status: recorded, fix pending user go-ahead.
+
+### F-4 — Admin Groups: creating group "Family" answers raw JSON; the lowercase rule is an unnecessary gate (user, 2026-12-28)
+
+- Build under test: **0.1.0-26** (packaging `2822677`, deployed to
+  cloud1 2026-12-28).
+- Verbatim report: "The groups create generated only this JSON:
+  `{"error":"bad request","message":"bad request: group name must be
+  1-64 characters of lowercase letters, digits, hyphens, or
+ underscores"}`; A) the group was 'Family' - lower case shouldn't be a
+  gate, B) it shouldn't return plain JSON, but a page explaining the
+  error, or a pop up, preferably"
+- Root cause A (the gate): `valid_group_name`
+  (`src/web/admin/groups.rs:368-374`) accepts only
+  `is_ascii_lowercase() || is_ascii_digit() || '-' || '_'`; "Family"
+  fails on the capital F. The handler doc-comment
+  (`groups.rs:93-95`) states the lowercase rule as intended, so this is
+  a product decision to revisit, not a coding slip.
+- Root cause B (the raw JSON): every admin mutation error path returns
+  `AppError::…error_response()`, and `AppError::error_response`
+  (`src/error.rs:99-130`) **always** serializes
+  `{"error":…,"message":…}` JSON — no HTML negotiation. The groups forms
+  are native POSTs (`templates/admin_groups.html:48,85,108,121`), so the
+  JSON body replaces the whole page. The success path already demonstrates
+  the right pattern: `render_groups` re-renders the full page with a
+  flash banner (`groups.rs:298-320` → `#groups-message`,
+  `admin_groups.html:38-41`, currently success-styled).
+- Defect class (fix the class, not the site): 58 `error_response()` call
+  sites across `src/web/admin/` (groups 17, users 17, integrations 10,
+  notifications 9, logs 4, mod 1); the native-form mutation paths that
+  definitely hit users with JSON are `groups.rs` create/delete/members
+  (incl. the duplicate-name 409 at `groups.rs:135-137`) and `users.rs`
+  create/password/token (`users.rs:48-49,340,399`). `valid_group_name`
+  is the only admin name validator; user creation has no equivalent gate.
+- Fix direction (recorded, NOT implemented):
+  - A: relax the validator to accept `[A-Za-z0-9_-]`, and decide the
+    normalization policy — either store as typed (then "Family" and
+    "family" are two distinct groups, confusing for ACL/shares) or
+    case-fold to lowercase for storage + uniqueness and say so in the
+    success flash ("Group 'family' created."). Nextcloud treats group
+    names case-insensitively in practice; the second option is the
+    recommended one, but it is the user's call.
+  - B: route form-POST error paths through a re-render with an
+    error-styled flash (extend the existing `#groups-message` mechanism
+    with an error variant / flag on the template struct) instead of
+    `error_response()` JSON — consistent with the page's existing
+    success UX and the least invasive option. A literal pop-up/modal
+    would additionally require HTMX-ifying the native forms; the user
+    ranked "a page explaining the error" acceptable, so the banner is
+    the recommended route. Apply the same treatment across the class
+    (users.rs and the other group mutation handlers), not just create.
+- Status: recorded, fix pending user go-ahead (including the A policy
+  decision).
