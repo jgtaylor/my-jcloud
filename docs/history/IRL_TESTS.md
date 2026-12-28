@@ -688,3 +688,30 @@ verbatim: "ok - let's normalize it then. you sold me." What shipped:
   clean.
 - Status: implemented in `76c82d6`; not yet packaged/deployed (next
   build bump carries it).
+
+**F-4 remainder closed — residual `error_response()` class (2026-12-28, code `14f79d8`).** Go-ahead verbatim: "may as well fix the rest of them too". What shipped:
+
+- All 41 residual form-mutation `error_response()` sites (users 17,
+  integrations 10, notifications 9, logs 3, mod 1) re-render their page
+  with the error variant of the page's message banner, and the 4
+  `groups.rs` GET/load sites degrade to empty data + banner. New
+  `AppError::user_message()` accessor (`src/error.rs`) supplies the
+  banner text (detail without the status prefix).
+- Deliberate exception: `logs_export` keeps its JSON error body — a
+  file download has no page to re-render; the reason is documented in
+  code next to the call site.
+- Templates: `admin.html` / `admin_integrations.html` /
+  `admin_notifications.html` banners become two-branch
+  (`message_error` selects `role="alert"` error variant; the dashboard
+  keeps its dismiss button); `admin_logs.html` gains a `#logs-message`
+  banner; the logs-table partial renders an in-fragment error banner so
+  a degraded HTMX swap is never silent.
+- Tests: the three failure-status assertions in
+  `tests/admin_analytics.rs` (integrations range, notification severity,
+  missing-notification delete) move from 400/404 to 200 + banner body
+  checks. Behavior change: admin form errors return 200 with a banner
+  instead of JSON 400/404/409; success paths unchanged.
+- Gate: fmt clean, `cargo test --workspace` 265/0/1 (matches the
+  `76c82d6` baseline), clippy `-D warnings` clean.
+- Status: implemented in `14f79d8`; not yet packaged/deployed (next
+  build bump carries it). F-1/F-2/F-3 remain open.

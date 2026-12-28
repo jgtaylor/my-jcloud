@@ -80,7 +80,7 @@
 - Packaged + deployed: 0.1.0-26 (`2822677`) on cloud1 2026-12-28 with a
   verified pre-upgrade DB backup.
 - IRL click-through (0.1.0-26): F-1–F-4 recorded in `history/IRL_TESTS.md`;
-  F-4 fixed `76c82d6` (gate 265/0/1); F-1/F-2/F-3 open.
+  F-4 `76c82d6` + remainder `14f79d8` (gate 265/0/1); F-1/F-2/F-3 open.
 
 ## Backlog (after the web-UI overhaul)
 
