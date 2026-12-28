@@ -1,7 +1,7 @@
 # STATUS — my-jcloud snapshot
 
-> Living snapshot (≤ 100 lines). Last verified: 2026-12-28 · commit `8c39ef8`
-> (image-format Batch 1 delivered + IRL-verified, gate 276/0/1; production
+> Living snapshot (≤ 100 lines). Last verified: 2026-12-28 · commit `621ca83`
+> (image-format Batch 2 delivered + IRL-verified, gate 281/0/1; production
 > still 0.1.0-26 `2822677`). History:
 > `history/PROJECT_STATUS.md`, `history/plans/`, `history/reviews/`.
 
@@ -76,9 +76,10 @@
   verified pre-upgrade DB backup.
 - IRL click-through (0.1.0-26): F-1 `5a99925`, F-2 `e4897d4`, F-3 `8ef6798`,
   F-4 `76c82d6`+`14f79d8` delivered (gate 269/0/1); F-5 open; see IRL_TESTS.
-- Image-format Batch 1 `8c39ef8` (IF-1 ICNS, IF-4 KRA, IF-6 PPM/PBM/PGM,
-  IF-7 XBM, IF-8 SVGZ; IF-3 XCF = `e4897d4`): gate 276/0/1, all five
-  IRL-verified (upload 200 + thumb 200 JPEG per format); Batch 2/3 open.
+- Image-format Batch 1 `8c39ef8` + Batch 2 `621ca83` (IF-1/4/6/7/8, IF-2
+  PSD, IF-5 DNG verified — no new decoder; IF-3 XCF `e4897d4`; plus the
+  EXIF-orientation thumbnail fix): gate 281/0/1, IRL-verified; Batch 3
+  (IF-9/10/11 judgment calls) open.
 
 ## Backlog (after the web-UI overhaul)
 

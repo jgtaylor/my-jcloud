@@ -1027,3 +1027,44 @@ five. Real-tree fixtures committed under `tests/fixtures/`.
   (IF-2 PSD, IF-5 DNG) and Batch 3 (IF-9 AI MSRV decision, IF-11 PXM
   research, IF-10 EPS/Ghostscript) remain as planned; 0.1.0-27 packaging
   still awaits user go-ahead.
+
+## 2026-12-28 — Image-format Batch 2 IRL (PSD, EXIF orientation, DNG)
+
+- Code: `621ca83` — `feat(media): image Batch 2 — PSD composites, EXIF
+  orientation, DNG strip test`. Gate: `cargo test --workspace` **281
+  passed / 0 failed / 1 ignored**; `cargo clippy --workspace
+  --all-targets -- -D warnings` 0; `cargo fmt --check` clean.
+- IF-2 (PSD/PSB): `crates/jcloud-media/src/psd.rs` via `ag-psd` 0.3
+  (MIT; sole dep flate2 already in the tree). Header guard (8BPS magic,
+  ≥ 26 B, 400 MP cap before allocation), visible-layers composite with
+  `use_raw_data`, guard-not-error (None → 404). `psd`/`psb` added to
+  RECOGNIZED_EXTS.
+- EXIF orientation: new `exif_orientation` public reader (raw TIFF-family
+  IFD0 SHORT read + JPEG APP1) applied in the thumbnail path before the
+  resize math; thumb cache keys gain a `-v2` generation marker (sweeper
+  is mtime-based, old generations age out). The edit endpoint keeps its
+  explicit rotate/flip controls and decodes unoriented bytes by design.
+  Scope: ~22% of a sampled tree-JPEG set and both V5 album DNGs were
+  affected (orientation 6/3) — phone photos were thumbnails sideways.
+- IF-5 (DNG): verified existing support — `tiff_embedded_jpeg`
+  (`5c1eecb`) already decodes the tree's Apple strips; rawloader 0.37
+  (panics `ljpeg: sof.precision 10`; LGPL-2.1) and zenraw 0.3 (rust
+  1.93 > MSRV 1.89) superseded. New synthetic big-endian IFD0 +
+  single-strip test decodes end-to-end through `decode_image`.
+- IRL verification (local debug binary, harness scratch `irl-batch2`,
+  port 8124, proxy_mode header auth): uploads via `POST /files/upload`
+  → 200 each; `GET /files/thumb?file=…&w=256` → 200 with JPEG magic
+  `ff d8 ff`:
+  - PSD `batch2_psd.psd` (repo fixture `net-boots - vector.psd`,
+    300×300, 91,362 B) → 256×256 thumb, 10,633 B, cache key
+    `af0013e11207ef32-…-256-v2`.
+  - Orientation-6 JPEG (4032×3024 stored, tree file `…2760.jpg`,
+    3,536,525 B) → **256×341 portrait** — pre-fix this was landscape
+    256×192; this is the fix's proof. 32,903 B thumb.
+  - DNG `IMG_5686.DNG` (26,213,951 B, iPhone 15 Pro Max) → 256×341
+    portrait, 17,024 B — the DNG strip decodes and orientation 6 is
+    applied.
+  - All three cache keys carry the `-v2` generation marker.
+- Batch 2 complete. Batch 3 (IF-9 AI MSRV decision, IF-11 PXM research,
+  IF-10 EPS/Ghostscript) remains; 0.1.0-27 packaging carries F-1…F-4 +
+  Batch 1 + Batch 2.
