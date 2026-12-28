@@ -2,9 +2,10 @@
 
 > **Status:** REFERENCE · edit in place, keep in sync with code.
 > **Authoritative for:** the `jcloud-media` workspace crate — public API and format ownership.
-> **Last verified:** 2026-12-27 · commit `f6ad3ef` (main; batch-2 docs
-> slice — §3 public surface 5→7 items after the V5 additions, module line
-> counts and test counts de-rotted).
+> **Last verified:** 2026-12-28 · commit `621ca83` (main; image-format
+> Batch 1+2 sync — §2 layout/module table re-synced with the XCF/ICNS/
+> KRA/XBM/PSD decoder modules, §3 public surface 7→8 items
+> (`exif_orientation`), dependency list and test counts de-rotted).
 
 `crates/jcloud-media/` is a workspace member of the my-jcloud repo. It owns
 **all file-format knowledge** for the web viewer's media features: metadata
@@ -13,9 +14,11 @@ media-kind classification. It is the sole source of the Details-box metadata
 shown on `/files/edit` previews and the source of embedded cover art behind
 audio thumbnails.
 
-- **Pure Rust, no ffmpeg, no codec stack.** The only external
-  dependency is `image` 0.25, used strictly for header-only dimension reads
-  (the server's thumbnail endpoint does the actual decode/resize/encode).
+- **Pure Rust, no ffmpeg, no codec stack.** The external dependencies are
+  all workspace members and pure Rust: `image` 0.25 (raster I/O and header
+  reads — the server's thumbnail endpoint does the actual resize/encode),
+  `heic-rs` (HEIC/HEIF), `xcf` 0.4 (GIMP XCF), `ag-psd` 0.3 (Adobe PSD/PSB),
+  `icns` (Apple icon families) and `zip` (Krita containers).
 - **Best-effort contract:** unparseable files simply yield no entries; the
   viewer always renders what it got. Nothing in the request path can panic on
   hostile or truncated metadata.
@@ -31,7 +34,7 @@ actix/sqlx dependencies, which made it an obvious extraction candidate:
 1. **Separation of concerns.** The server crate (`src/`) keeps HTTP, auth,
    storage, and UI wiring; format knowledge lives behind a small API.
    `files.rs` no longer contains a curated extension table or tag-label maps.
-2. **Testability.** The parsers are pure functions over `&[u8]`; the 39 unit
+2. **Testability.** The parsers are pure functions over `&[u8]`; the 53 unit
    tests run in-process with hand-built fixtures and no server, database, or
    network. `cargo test -p jcloud-media` is a sub-second feedback loop
    (12 at the §2.6n split; grew with the 2026-12-22 audit fixes, §2.6y).
@@ -46,42 +49,60 @@ crate, 50 in the app). The audit fixes (§2.6y) grew it to 22 crate tests
 (95 workspace total); the video frame grabber's duration parser
 (`parse_duration_secs`, 2026-12-25) grew it to 25 (138 workspace total); the
 V5 on-device fixes (`decode_image` DNG-IFD1/IFD0 + bounded HEIC fallback,
-`duration_secs` RC-7) grew it to 39 (207 workspace total).
+`duration_secs` RC-7) grew it to 39 (207 workspace total); the image-format
+workstream (XCF `e4897d4`, Batch 1 `8c39ef8`: ICNS/KRA/XBM decoders + the
+PNM feature, Batch 2 `621ca83`: PSD composites + the orientation reader)
+grew it to 53 (281 workspace total).
 
 ## 2. Layout & module responsibilities
 
 ```text
 crates/jcloud-media/
-├── Cargo.toml          # edition 2024, rust-version 1.89; image + heic-rs (workspace deps)
+├── Cargo.toml          # edition 2024, rust-version 1.89; image + heic-rs +
+│                       #   xcf + ag-psd + icns + zip (all workspace deps)
 └── src/
-    ├── lib.rs          # public API + extension dispatch (~576 lines)
+    ├── lib.rs          # public API + extension dispatch (~786 lines)
     ├── util.rs         # shared binary/number helpers (~129)
-    ├── exif.rs         # EXIF/TIFF + image containers + DNG embedded-JPEG (~637)
+    ├── exif.rs         # EXIF/TIFF + image containers + DNG embedded-JPEG
+    │                   #   + orientation reader (~816)
     ├── id3.rs          # ID3v2/v1 + MP3 (~756)
     ├── audio.rs        # FLAC / Ogg / RIFF-WAVE comments (~535)
     ├── mp4.rs          # ISO BMFF boxes + iTunes tags (~485)
-    └── ebml.rs         # Matroska/WebM elements (~504)
+    ├── ebml.rs         # Matroska/WebM elements (~504)
+    ├── xcf.rs          # GIMP XCF visible-layer flatten (~146)
+    ├── icns.rs         # Apple .icns largest-entry decode (~52)
+    ├── kra.rs          # Krita .kra merged-image extract (~52)
+    ├── xbm.rs          # XBM declaration parse (~104)
+    └── psd.rs          # Adobe PSD/PSB composite via ag-psd (~62)
 ```
 
 | Module  | Formats | Key functions | Unit tests |
 |---------|---------|---------------|------------|
 | `util`  | — | `entry`, `be_u16/u32/u64`, `le_u16/u32/u64`, `ascii`, `fmt_duration`, `parse_duration_secs` | `parse_duration_secs_inverts_fmt_duration`, `parse_duration_secs_shapes_and_garbage` |
-| `exif`  | JPEG APP1, PNG eXIf, WebP RIFF-EXIF, raw TIFF, HEIF/AVIF fallback, DNG embedded JPEG | `tiff_walk`, `ifd_value`, `exif_label`, `jpeg_meta`, `png_meta`, `webp_meta`, `tiff_meta`, `heif_meta`, `dimensions` | `tiff_short_entries_do_not_panic`, `exif_jpeg_make_model` |
+| `exif`  | JPEG APP1, PNG eXIf, WebP RIFF-EXIF, raw TIFF, HEIF/AVIF fallback, DNG embedded JPEG, orientation tag | `tiff_walk`, `ifd_value`, `exif_label`, `jpeg_meta`, `png_meta`, `webp_meta`, `tiff_meta`, `heif_meta`, `dimensions`, `tiff_embedded_jpeg`, `exif_orientation` | `tiff_short_entries_do_not_panic`, `exif_jpeg_make_model`, `exif_jpeg_truncated_app1_does_not_panic`, `tiff_orientation_byte_dtype_does_not_panic`, `tiff_little_endian_rational`, `exif_orientation_reads_tiff_and_jpeg_app1`, `dng_shaped_tiff_strip_decodes` |
 | `id3`   | MP3 (ID3v2.2/3/4, ID3v1) | `id3v2_parse`, `mp3_meta`, `id3v1_parse`, `decode_id3_text`, `desync` | `id3v2_text_frames`, `id3v2_utf16_frames`, `id3v1_fallback`, `id3v2_cover_art`, `id3v2_cover_art_utf16_description` |
 | `audio` | FLAC, Ogg (Vorbis/Opus), RIFF/WAVE | `flac_meta`, `flac_picture`, `ogg_meta`, `riff_meta`, `vorbis_comment` | `flac_streaminfo_and_comments`, `wav_info_chunks` |
 | `mp4`   | MP4/M4A/MOV (ISO BMFF) | `mp4_meta`, `mp4_cover`, `children`, `first_child`, `udta_tags`, `scan_mdia`, `trak_info`, `mvhd_timescale_duration` | `mp4_duration_and_tags`, `mp4_utf16_ilst_value`, `mp4_cover_structural`, `mp4_cover_ignores_covr_text_inside_free_box` |
 | `ebml`  | Matroska/WebM | `ebml_meta`, `read_vint`, `read_vint_size`, `track_entry`, `ebml_children` (+ `mkv` element-ID constants) | `ebml_vint_encoding`, `ebml_metadata` |
+| `xcf`   | GIMP XCF (RGB canvases, v ≤ 11, RLE tiles) | `decode` (bottom-up alpha-over of visible layers) | `decode_image_flattens_two_layer_xcf`, `decode_image_decodes_v11_xcf`, `xcf_classifies_as_image_without_a_mime`, `decode_image_ignores_non_xcf_bytes` |
+| `icns`  | Apple .icns (legacy RGB24+mask, PNG-encoded) | `decode` (largest entry by area) | `decode_image_decodes_icns_largest_entry` |
+| `kra`   | Krita .kra (zip container) | `decode` (`mergedimage.png` → `preview.png`) | `decode_image_decodes_kra_merged_image` |
+| `xbm`   | XBM monochrome bitmap | `decode` | `decode_image_decodes_xbm`, `batch1_extensions_classify_as_image`, `decode_image_ignores_non_batch1_bytes` |
+| `psd`   | Adobe PSD/PSB | `decode` (visible-layers composite via ag-psd) | `decode_image_reads_psd_composite`, `psd_classification_and_header_guards` |
 
 Internal visibility is `pub(crate)` at most: only the format entry points
 called from `lib.rs`'s dispatch are crate-visible; everything else is private
-to its module. The one exception is `parse_duration_secs`, `pub` in `util`
-and re-exported from `lib.rs`, because it is the inverse of `fmt_duration`
-and must stay beside it. Tests are white-box (they call module internals
-directly), so they live inside the crate, colocated per module.
+to its module. Two exceptions are re-exported from `lib.rs` because the
+server crate consumes them: `parse_duration_secs` (the inverse of
+`fmt_duration`, kept beside it) and `exif_orientation` (the thumbnail
+path's orientation correction). Tests are white-box (they call module
+internals directly): the parser tests are colocated per module; the decoder
+smoke tests live in `lib.rs`'s test module next to the dispatch they
+exercise.
 
 ## 3. Public API
 
-Exactly seven items — this surface is the contract with the server:
+Exactly eight items — this surface is the contract with the server:
 
 ```rust
 /// One metadata item: display label + value, order preserved as returned.
@@ -109,11 +130,19 @@ pub fn parse_duration_secs(value: &str) -> Option<f64>;
 pub fn duration_secs(path: &Path) -> Option<f64>;
 
 /// Decode image bytes into a raster for the thumbnail/preview endpoints:
-/// `image`-crate formats first, then the DNG/TIFF IFD0/IFD1 embedded-JPEG
-/// fallback (RAW members), then `heic-rs` (HEIC/HEIF, allocation-bounded).
-/// None when no decoder recognises the bytes — callers map that to 404,
-/// never a 500.
+/// `image`-crate formats first (incl. the PNM feature), then the
+/// DNG/TIFF IFD0/IFD1 embedded-JPEG fallback (RAW members), then the
+/// XCF / ICNS / KRA / XBM / PSD composite decoders, then `heic-rs`
+/// (HEIC/HEIF, allocation-bounded). None when no decoder recognises the
+/// bytes — callers map that to 404, never a 500.
 pub fn decode_image(data: &[u8]) -> Option<image::DynamicImage>;
+
+/// EXIF/TIFF orientation tag (1–8) of an image's bytes: raw TIFF-family
+/// containers (incl. DNG) via IFD0, JPEG via APP1. None when absent or
+/// unparseable. The thumbnail handler applies the correction before the
+/// resize; the edit endpoint deliberately keeps the stored (unoriented)
+/// pixels so its explicit rotate/flip controls stay meaningful.
+pub fn exif_orientation(data: &[u8]) -> Option<u8>;
 ```
 
 How `src/web/files/` consumes them (the only consumer):
@@ -134,8 +163,13 @@ How `src/web/files/` consumes them (the only consumer):
   whole-file read; the seek falls back to 1 s on `None`).
 - `decode_image(&bytes)` → the pixel source for every image thumbnail and
   preview (`/files/thumb`, `/index.php/core/preview`), including the DNG
-  embedded-JPEG fallback and the allocation-bounded HEIC path (V5 on-device:
-  phone RAW members and HEIC photos 404'd without it).
+  embedded-JPEG fallback, the XCF/ICNS/KRA/XBM/PSD decoders and the
+  allocation-bounded HEIC path (V5 on-device: phone RAW members and HEIC
+  photos 404'd without it).
+- `exif_orientation(&bytes)` → applied in the `/files/thumb` image path
+  before the resize (thumb cache keys carry a `-v2` generation marker);
+  phone photos stored with an orientation tag were thumbnails sideways.
+  The edit endpoint does not apply it (explicit rotate/flip controls).
 
 **Stability note:** the `&Path` signatures are intentional. Future evolution
 (seek-based parsing, a structured result with typed duration/dimension/codec
@@ -226,7 +260,7 @@ cargo clippy --workspace --all-targets -- -D warnings   # zero-warning bar
 
 Adding a new format: create a module under `src/`, move its parsing there,
 add one dispatch arm to `gather` (and `cover_art` if it can carry pictures),
-and add a fixture test. Keeping the public surface at seven items is a feature
+and add a fixture test. Keeping the public surface at eight items is a feature
 — resist adding format-specific getters to `lib.rs`.
 
 MSRV 1.89 / edition 2024, matching the app. The crate has no runtime assets
