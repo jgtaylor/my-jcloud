@@ -2,7 +2,7 @@
 //! session secret, spawns the background sweeps, and binds the HTTP and SSH
 //! servers.
 use actix_web::{App, HttpServer, web};
-use my_jcloud::{api, auth, config, db, web as ui, webdav};
+use my_jcloud::{api, auth, config, db, web as ui, webdav, wopi};
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
 #[actix_web::main]
@@ -90,12 +90,17 @@ async fn run() -> anyhow::Result<()> {
 
     // Shared across workers: one login-throttle budget map (batch-2 item).
     let login_throttle = auth::rate_limit::LoginThrottle::default();
+    // Shared across workers: one WOPI signing secret + discovery cache
+    // owner (task A5). Cloned per worker so every worker verifies tokens
+    // minted by any other worker.
+    let wopi_state = wopi::WopiState::new();
 
     HttpServer::new(move || {
         App::new()
             .app_data(web::Data::new(pool.clone()))
             .app_data(web::Data::new(config.clone()))
             .app_data(web::Data::new(login_throttle.clone()))
+            .app_data(web::Data::new(wopi_state.clone()))
             // Request/access logging (bridged into tracing by LogTracer in
             // main), so every WebDAV/OCS/UI request shows up in the log.
             .wrap(actix_web::middleware::Logger::default())
@@ -346,6 +351,26 @@ async fn run() -> anyhow::Result<()> {
             )
             .service(
                 web::resource("/files/image-edit").route(web::post().to(ui::files::image_edit)),
+            )
+            // Collabora Online / WOPI (task A5). Callback endpoints
+            // authenticate with signed access tokens only; the launch page
+            // and status probe use session auth.
+            .service(
+                web::resource("/files/wopi/open").route(web::get().to(wopi::handlers::wopi_open)),
+            )
+            .service(
+                web::resource("/files/wopi/status")
+                    .route(web::get().to(wopi::handlers::wopi_status)),
+            )
+            .service(
+                web::resource("/wopi/files/{file_id}")
+                    .route(web::get().to(wopi::handlers::check_file_info))
+                    .route(web::post().to(wopi::handlers::lock_op)),
+            )
+            .service(
+                web::resource("/wopi/files/{file_id}/contents")
+                    .route(web::get().to(wopi::handlers::get_file))
+                    .route(web::post().to(wopi::handlers::put_file)),
             )
             .service(web::resource("/files/delete").route(web::post().to(ui::files::delete)))
             .service(web::resource("/files/share").route(web::post().to(ui::files::create_share)))

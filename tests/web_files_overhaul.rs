@@ -148,15 +148,21 @@ async fn spawn_server(data_dir: PathBuf) -> TestServer {
     // be explicitly enabled now that it defaults to off (SEC-ARCH #4).
     cfg.auth.proxy_mode = true;
     cfg.server.external_url = "http://jcloud.test".to_string();
+    // Deterministic WOPI signing secret so integration tests can mint
+    // tokens the running server verifies (task A5).
+    let wopi_key_field = &mut cfg.integrations.collabora_wopi_secret;
+    *wopi_key_field = wopi_signing_key();
     auth::sessions::ensure_secret(&mut cfg).expect("session secret");
     let pool = db::init_pool(&data_dir).await.expect("init pool");
     let login_throttle = auth::rate_limit::LoginThrottle::default();
+    let wopi_state = my_jcloud::wopi::WopiState::new();
 
     let server = HttpServer::new(move || {
         App::new()
             .app_data(web::Data::new(pool.clone()))
             .app_data(web::Data::new(cfg.clone()))
             .app_data(web::Data::new(login_throttle.clone()))
+            .app_data(web::Data::new(wopi_state.clone()))
             .service(my_jcloud::api::status::healthz)
             .service(
                 web::resource("/").route(web::get().to(|| async { web::Redirect::to("/files") })),
@@ -277,6 +283,24 @@ async fn spawn_server(data_dir: PathBuf) -> TestServer {
             .service(web::resource("/admin/offboard").route(web::post().to(ui::admin::offboard)))
             .service(web::resource("/admin/onboard").route(web::post().to(ui::admin::onboard)))
             .service(web::resource("/admin/reindex").route(web::post().to(ui::admin::reindex)))
+            .service(
+                web::resource("/files/wopi/open")
+                    .route(web::get().to(my_jcloud::wopi::handlers::wopi_open)),
+            )
+            .service(
+                web::resource("/files/wopi/status")
+                    .route(web::get().to(my_jcloud::wopi::handlers::wopi_status)),
+            )
+            .service(
+                web::resource("/wopi/files/{file_id}")
+                    .route(web::get().to(my_jcloud::wopi::handlers::check_file_info))
+                    .route(web::post().to(my_jcloud::wopi::handlers::lock_op)),
+            )
+            .service(
+                web::resource("/wopi/files/{file_id}/contents")
+                    .route(web::get().to(my_jcloud::wopi::handlers::get_file))
+                    .route(web::post().to(my_jcloud::wopi::handlers::put_file)),
+            )
     })
     .bind("127.0.0.1:0")
     .expect("bind");
@@ -1324,4 +1348,444 @@ async fn image_edit_quota_507() {
     )
     .await;
     assert_eq!(status, 404, "no sibling written");
+}
+
+// ---------------------------------------------------------------------------
+// Task A5 — Collabora Online / WOPI.
+// ---------------------------------------------------------------------------
+
+/// Must match `cfg.integrations.collabora_wopi_secret` in `spawn_server`.
+fn wopi_signing_key() -> String {
+    "wopi-integration-test-secret".to_string()
+}
+
+fn now_unix() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("time")
+        .as_secs()
+}
+
+/// Extract a response header value (case-insensitive) from a raw response.
+fn header_of(raw: &str, name: &str) -> Option<String> {
+    let lower = name.to_lowercase();
+    raw.lines()
+        .find(|line| line.to_lowercase().starts_with(&format!("{lower}:")))
+        .and_then(|line| line.split_once(':').map(|(_, v)| v.trim().to_string()))
+}
+
+/// Status code of a raw HTTP response (first status line).
+fn raw_status(raw: &str) -> u16 {
+    raw.split("\r\n")
+        .next()
+        .expect("status line")
+        .split_whitespace()
+        .nth(1)
+        .expect("status code")
+        .parse()
+        .expect("numeric status")
+}
+
+/// Typed empty header list: the `http` helpers are generic over header
+/// tuple types, so a bare `&[]` cannot be inferred.
+fn no_headers() -> Vec<(&'static str, &'static str)> {
+    Vec::new()
+}
+
+/// WOPI callback URL carrying the access token as a query parameter.
+fn wopi_url(base: &str, token: &str) -> String {
+    let mut url = String::with_capacity(base.len() + 32);
+    url.push_str(base);
+    url.push_str("?access_token");
+    url.push('=');
+    url.push_str(token);
+    url
+}
+
+fn mint_wopi_token(uid: &str, fid: i64, rw: bool, ttl_secs: u64) -> String {
+    let payload = my_jcloud::wopi::tokens::WopiTokenPayload {
+        uid: uid.to_string(),
+        fid,
+        rw,
+        exp: now_unix() + ttl_secs,
+    };
+    my_jcloud::wopi::tokens::sign(&wopi_signing_key(), &payload)
+}
+
+async fn file_id_for(data_dir: &std::path::Path, rel: &str) -> i64 {
+    let pool = db::init_pool(data_dir).await.expect("pool");
+    sqlx::query_scalar::<_, i64>("SELECT file_id FROM files_metadata WHERE rel_path = ?")
+        .bind(rel)
+        .fetch_one(&pool)
+        .await
+        .expect("file row")
+}
+
+async fn user_id_for(data_dir: &std::path::Path, username: &str) -> String {
+    let pool = db::init_pool(data_dir).await.expect("pool");
+    sqlx::query_scalar::<_, String>("SELECT id FROM users WHERE username = ?")
+        .bind(username)
+        .fetch_one(&pool)
+        .await
+        .expect("user row")
+}
+
+/// Uploads `rel` for `user` and returns `(file_id, owner_user_id)`.
+async fn seed_wopi_file(server: &TestServer, user: &str, rel: &str, bytes: &[u8]) -> (i64, String) {
+    let (uh, ubody) = upload_request(user, "", rel, bytes);
+    let (status, _) = http(server.addr, "POST", "/files/upload", &uh, &ubody).await;
+    assert_eq!(status, 200, "upload {rel}");
+    let fid = file_id_for(&server.data_dir, rel).await;
+    let uid = user_id_for(&server.data_dir, user).await;
+    (fid, uid)
+}
+
+/// `/files/wopi/status` answers the session user with the unconfigured
+/// snapshot when no Collabora URL is set (task A5).
+#[actix_web::test]
+async fn wopi_status_reports_unconfigured() {
+    let data_dir = temp_data_dir("wopi-status");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let jh = json_headers("wopiuser", "wopi@example.com");
+
+    let (status, body) = http(server.addr, "GET", "/files/wopi/status", &jh, &[]).await;
+    assert_eq!(status, 200, "wopi status");
+    let json: serde_json::Value = serde_json::from_slice(&body).expect("json");
+    assert_eq!(json["configured"], false);
+    assert_eq!(json["online"], false);
+}
+
+/// `/files/wopi/open` requires a session and an existing file (task A5).
+#[actix_web::test]
+async fn wopi_open_requires_session_and_file() {
+    let data_dir = temp_data_dir("wopi-open-auth");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+
+    // No session: redirected/401, never a launch page.
+    let (status, _) = http(
+        server.addr,
+        "GET",
+        "/files/wopi/open?file=report.docx",
+        &no_headers(),
+        &[],
+    )
+    .await;
+    assert!(
+        status == 302 || status == 401,
+        "unauthenticated open -> {status}"
+    );
+
+    // Session, but the file does not exist: 404.
+    let jh = json_headers("wopiuser", "wopi@example.com");
+    let (status, _) = http(
+        server.addr,
+        "GET",
+        "/files/wopi/open?file=missing.docx",
+        &jh,
+        &[],
+    )
+    .await;
+    assert_eq!(status, 404, "missing file");
+}
+
+/// `/files/wopi/open` answers 503 while Collabora is unconfigured
+/// (task A5).
+#[actix_web::test]
+async fn wopi_open_unconfigured_503() {
+    let data_dir = temp_data_dir("wopi-open-503");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let jh = json_headers("wopiuser", "wopi@example.com");
+    seed_wopi_file(&server, "wopiuser", "report.docx", b"docx bytes").await;
+
+    let (status, body) = http(
+        server.addr,
+        "GET",
+        "/files/wopi/open?file=report.docx",
+        &jh,
+        &[],
+    )
+    .await;
+    assert_eq!(status, 503, "unconfigured collabora");
+    let json: serde_json::Value = serde_json::from_slice(&body).expect("json");
+    assert_eq!(json["configured"], false);
+    assert_eq!(json["online"], false);
+}
+
+/// CheckFileInfo + GetFile round-trip a signed token (task A5).
+#[actix_web::test]
+async fn wopi_check_file_info_and_getfile() {
+    let data_dir = temp_data_dir("wopi-cfi");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let original = b"original docx bytes".to_vec();
+    let (fid, uid) = seed_wopi_file(&server, "wopiuser", "report.docx", &original).await;
+    let token = mint_wopi_token(&uid, fid, true, 3600);
+
+    let (status, body) = http(
+        server.addr,
+        "GET",
+        &wopi_url(&format!("/wopi/files/{fid}"), &token),
+        &no_headers(),
+        &[],
+    )
+    .await;
+    assert_eq!(
+        status,
+        200,
+        "check file info: {}",
+        String::from_utf8_lossy(&body)
+    );
+    let json: serde_json::Value = serde_json::from_slice(&body).expect("json");
+    assert_eq!(json["BaseFileName"], "report.docx");
+    assert_eq!(json["Size"], original.len() as i64);
+    assert_eq!(json["UserCanWrite"], true);
+    assert_eq!(json["SupportsLocks"], true);
+
+    let (status, body) = http(
+        server.addr,
+        "GET",
+        &wopi_url(&format!("/wopi/files/{fid}/contents"), &token),
+        &no_headers(),
+        &[],
+    )
+    .await;
+    assert_eq!(status, 200, "get file");
+    assert_eq!(body, original);
+}
+
+/// PutFile replaces the bytes, updates the etag, and bumps used_bytes
+/// (task A5).
+#[actix_web::test]
+async fn wopi_putfile_replaces_bytes() {
+    let data_dir = temp_data_dir("wopi-put");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let (fid, uid) = seed_wopi_file(&server, "wopiuser", "report.docx", b"v1").await;
+    let token = mint_wopi_token(&uid, fid, true, 3600);
+
+    let jh = json_headers("wopiuser", "wopi@example.com");
+    let (status, before) = http(server.addr, "GET", "/files/meta?file=report.docx", &jh, &[]).await;
+    assert_eq!(status, 200);
+    let before: serde_json::Value = serde_json::from_slice(&before).expect("json");
+    let etag_before = before["etag"].as_str().expect("etag").to_string();
+
+    let raw = http_raw(
+        server.addr,
+        "POST",
+        &wopi_url(&format!("/wopi/files/{fid}/contents"), &token),
+        &[("Authorization", format!("Bearer {token}"))],
+        b"longer-v2-bytes",
+    )
+    .await;
+    assert_eq!(raw_status(&raw), 200, "put file");
+    let etag_after = header_of(&raw, "X-WOPI-ItemVersion").unwrap_or_default();
+    assert!(!etag_after.is_empty(), "X-WOPI-ItemVersion present");
+
+    // Bytes replaced on disk.
+    let (status, body) = http(
+        server.addr,
+        "GET",
+        &wopi_url(&format!("/wopi/files/{fid}/contents"), &token),
+        &no_headers(),
+        &[],
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(body, b"longer-v2-bytes");
+
+    // DB etag advanced.
+    let (status, body) = http(server.addr, "GET", "/files/meta?file=report.docx", &jh, &[]).await;
+    assert_eq!(status, 200);
+    let after: serde_json::Value = serde_json::from_slice(&body).expect("json");
+    assert_ne!(after["etag"].as_str().expect("etag"), etag_before);
+}
+
+/// A token without write access cannot PutFile (task A5).
+#[actix_web::test]
+async fn wopi_readonly_token_putfile_403() {
+    let data_dir = temp_data_dir("wopi-ro");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let (fid, uid) = seed_wopi_file(&server, "wopiuser", "report.docx", b"v1").await;
+    let token = mint_wopi_token(&uid, fid, false, 3600);
+
+    let (status, _) = http(
+        server.addr,
+        "POST",
+        &wopi_url(&format!("/wopi/files/{fid}/contents"), &token),
+        &no_headers(),
+        b"v2",
+    )
+    .await;
+    assert_eq!(status, 403, "read-only token");
+}
+
+/// Lock lifecycle: LOCK -> conflicting PUT 409 -> matching PUT 200 ->
+/// UNLOCK -> PUT 200 (task A5).
+#[actix_web::test]
+async fn wopi_lock_lifecycle() {
+    let data_dir = temp_data_dir("wopi-lock");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let (fid, uid) = seed_wopi_file(&server, "wopiuser", "report.docx", b"v1").await;
+    let token = mint_wopi_token(&uid, fid, true, 3600);
+    let auth = [("Authorization", format!("Bearer {token}"))];
+
+    let mut headers: Vec<(String, String)> = auth
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.clone()))
+        .collect();
+    headers.push(("X-WOPI-Override".to_string(), "LOCK".to_string()));
+
+    let raw = http_raw(
+        server.addr,
+        "POST",
+        &format!("/wopi/files/{fid}"),
+        &headers,
+        &[],
+    )
+    .await;
+    assert_eq!(raw_status(&raw), 200, "acquire lock");
+    let lock_id = header_of(&raw, "X-WOPI-Lock").expect("X-WOPI-Lock returned");
+    assert!(!lock_id.is_empty(), "X-WOPI-Lock returned");
+
+    // PUT without the lock -> 409.
+    let (status, _) = http(
+        server.addr,
+        "POST",
+        &format!("/wopi/files/{fid}/contents"),
+        &auth
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.clone()))
+            .collect::<Vec<_>>(),
+        b"v2",
+    )
+    .await;
+    assert_eq!(status, 409, "locked, no lock header");
+
+    // PUT with a WRONG lock -> 409.
+    let mut wrong = auth
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.clone()))
+        .collect::<Vec<_>>();
+    wrong.push(("X-WOPI-Lock".to_string(), "wrong-lock".to_string()));
+    let (status, _) = http(
+        server.addr,
+        "POST",
+        &format!("/wopi/files/{fid}/contents"),
+        &wrong,
+        b"v2",
+    )
+    .await;
+    assert_eq!(status, 409, "locked, wrong lock");
+
+    // PUT with the right lock -> 200.
+    let mut right = wrong.clone();
+    right[1].1 = lock_id.clone();
+    let (status, _) = http(
+        server.addr,
+        "POST",
+        &format!("/wopi/files/{fid}/contents"),
+        &right,
+        b"v2",
+    )
+    .await;
+    assert_eq!(status, 200, "locked, right lock");
+
+    // UNLOCK -> 200; then PUT without a lock succeeds again.
+    let mut unlock = auth
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.clone()))
+        .collect::<Vec<_>>();
+    unlock.push(("X-WOPI-Override".to_string(), "UNLOCK".to_string()));
+    unlock.push(("X-WOPI-Lock".to_string(), lock_id.clone()));
+    let (status, _) = http(
+        server.addr,
+        "POST",
+        &format!("/wopi/files/{fid}"),
+        &unlock,
+        &[],
+    )
+    .await;
+    assert_eq!(status, 200, "unlock");
+
+    let (status, _) = http(
+        server.addr,
+        "POST",
+        &format!("/wopi/files/{fid}/contents"),
+        &auth
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.clone()))
+            .collect::<Vec<_>>(),
+        b"v3",
+    )
+    .await;
+    assert_eq!(status, 200, "unlocked put");
+}
+
+/// Expired, tampered, and wrong-file tokens are rejected (task A5).
+#[actix_web::test]
+async fn wopi_bad_tokens_rejected() {
+    use base64::Engine as _;
+
+    let data_dir = temp_data_dir("wopi-tokens");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let (fid, uid) = seed_wopi_file(&server, "wopiuser", "report.docx", b"v1").await;
+
+    // Expired.
+    let expired = mint_wopi_token(&uid, fid, true, 0);
+    let (status, _) = http(
+        server.addr,
+        "GET",
+        &wopi_url(&format!("/wopi/files/{fid}"), &expired),
+        &no_headers(),
+        &[],
+    )
+    .await;
+    assert_eq!(status, 401, "expired token");
+
+    // Tampered payload (forged write claim, old signature).
+    let good = mint_wopi_token(&uid, fid, true, 3600);
+    let (body_b64, sig) = good.split_once('.').expect("dot");
+    let forged_payload = my_jcloud::wopi::tokens::WopiTokenPayload {
+        uid: uid.to_string(),
+        fid,
+        rw: false,
+        exp: now_unix() + 3600,
+    };
+    let forged = format!(
+        "{}.{sig}",
+        base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .encode(serde_json::to_vec(&forged_payload).expect("json"))
+    );
+    let (status, _) = http(
+        server.addr,
+        "GET",
+        &wopi_url(&format!("/wopi/files/{fid}"), &forged),
+        &no_headers(),
+        &[],
+    )
+    .await;
+    assert_eq!(status, 401, "tampered token");
+    let _ = body_b64;
+
+    // Token for a different file_id.
+    let other_fid = fid + 1000;
+    let other = mint_wopi_token(&uid, other_fid, true, 3600);
+    let (status, _) = http(
+        server.addr,
+        "GET",
+        &wopi_url(&format!("/wopi/files/{fid}"), &other),
+        &no_headers(),
+        &[],
+    )
+    .await;
+    assert_eq!(status, 403, "wrong file_id token");
+
+    // No token at all.
+    let (status, _) = http(
+        server.addr,
+        "GET",
+        &format!("/wopi/files/{fid}"),
+        &no_headers(),
+        &[],
+    )
+    .await;
+    assert_eq!(status, 401, "no token");
 }
