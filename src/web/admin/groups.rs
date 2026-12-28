@@ -52,6 +52,9 @@ struct AdminGroupsTemplate {
     groups: Vec<GroupView>,
     users: Vec<UserOption>,
     message: String,
+    /// Selects the error-styled flash over the success flash (F-4 fix-B: form
+    /// POST failures re-render the page with an error banner, never a JSON body).
+    message_error: bool,
 }
 
 /// `GET /admin/groups` — list groups, members, and add-member forms.
@@ -78,6 +81,7 @@ pub async fn groups_page(
         groups,
         users,
         message: String::new(),
+        message_error: false,
     })
 }
 
@@ -91,8 +95,10 @@ pub struct CreateGroupForm {
 
 /// `POST /admin/groups/create` — create a group.
 ///
-/// Names must be lowercase alphanumerics, hyphens, or underscores
-/// (1–64 chars); a duplicate name answers 409 Conflict.
+/// Names must be alphanumerics, hyphens, or underscores (1–64 chars); case is
+/// accepted but folded to lowercase before storing, so "Family" and "family"
+/// are the same group and the UNIQUE constraint rejects the second spelling.
+/// Failures re-render the groups page with an error flash (F-4 fix-B).
 pub async fn create_group(
     req: HttpRequest,
     pool: web::Data<sqlx::SqlitePool>,
@@ -105,12 +111,20 @@ pub async fn create_group(
     };
     let name = form.name.trim().to_string();
     if !valid_group_name(&name) {
-        return AppError::BadRequest(
-            "group name must be 1-64 characters of lowercase letters, digits, hyphens, or underscores"
+        return render_groups(
+            &admin,
+            pool.get_ref(),
+            &config,
+            "group name must be 1-64 characters of letters, digits, hyphens, or underscores"
                 .to_string(),
+            true,
         )
-        .error_response();
+        .await;
     }
+    // Case-fold for storage and uniqueness: "Family" and "family" collapse to
+    // the same row, and the UNIQUE constraint on groups.name then deduplicates
+    // on the folded name (Nextcloud-style case-insensitive group names).
+    let name = name.to_lowercase();
     let description = form.description.trim().to_string();
     let id = Uuid::now_v7().to_string();
     let now = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
@@ -129,13 +143,30 @@ pub async fn create_group(
                 pool.get_ref(),
                 &config,
                 format!("Group '{name}' created."),
+                false,
             )
             .await
         }
         Err(err) if is_unique_violation(&err) => {
-            AppError::Conflict(format!("a group named '{name}' already exists")).error_response()
+            render_groups(
+                &admin,
+                pool.get_ref(),
+                &config,
+                format!("a group named '{name}' already exists"),
+                true,
+            )
+            .await
         }
-        Err(err) => AppError::Database(err).error_response(),
+        Err(_) => {
+            render_groups(
+                &admin,
+                pool.get_ref(),
+                &config,
+                "could not create the group — please try again".to_string(),
+                true,
+            )
+            .await
+        }
     }
 }
 
@@ -160,15 +191,29 @@ pub async fn delete_group(
     };
     let group_id = form.group_id.trim().to_string();
     if group_id.is_empty() {
-        return AppError::BadRequest("group id required".to_string()).error_response();
+        return render_groups(
+            &admin,
+            pool.get_ref(),
+            &config,
+            "group id required".to_string(),
+            true,
+        )
+        .await;
     }
     let result =
         sqlx::query("DELETE FROM internal_shares WHERE target_type = 'group' AND target_id = ?")
             .bind(&group_id)
             .execute(pool.get_ref())
             .await;
-    if let Err(err) = result {
-        return AppError::Database(err).error_response();
+    if result.is_err() {
+        return render_groups(
+            &admin,
+            pool.get_ref(),
+            &config,
+            "could not delete the group — please try again".to_string(),
+            true,
+        )
+        .await;
     }
     let result = sqlx::query("DELETE FROM groups WHERE id = ?")
         .bind(&group_id)
@@ -176,7 +221,14 @@ pub async fn delete_group(
         .await;
     match result {
         Ok(res) if res.rows_affected() == 0 => {
-            AppError::NotFound("group not found".to_string()).error_response()
+            render_groups(
+                &admin,
+                pool.get_ref(),
+                &config,
+                "group not found".to_string(),
+                true,
+            )
+            .await
         }
         Ok(_) => {
             render_groups(
@@ -184,10 +236,20 @@ pub async fn delete_group(
                 pool.get_ref(),
                 &config,
                 "Group deleted; its shares and memberships were removed.".to_string(),
+                false,
             )
             .await
         }
-        Err(err) => AppError::Database(err).error_response(),
+        Err(_) => {
+            render_groups(
+                &admin,
+                pool.get_ref(),
+                &config,
+                "could not delete the group — please try again".to_string(),
+                true,
+            )
+            .await
+        }
     }
 }
 
@@ -219,7 +281,14 @@ pub async fn add_member(
         "member"
     };
     if group_id.is_empty() || user_id.is_empty() {
-        return AppError::BadRequest("group and user are required".to_string()).error_response();
+        return render_groups(
+            &admin,
+            pool.get_ref(),
+            &config,
+            "group and user are required".to_string(),
+            true,
+        )
+        .await;
     }
     let now = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
     let result = sqlx::query(
@@ -238,14 +307,30 @@ pub async fn add_member(
                 pool.get_ref(),
                 &config,
                 "Member added to the group.".to_string(),
+                false,
             )
             .await
         }
         Err(err) if is_unique_violation(&err) => {
-            AppError::Conflict("that user is already a member of the group".to_string())
-                .error_response()
+            render_groups(
+                &admin,
+                pool.get_ref(),
+                &config,
+                "that user is already a member of the group".to_string(),
+                true,
+            )
+            .await
         }
-        Err(err) => AppError::Database(err).error_response(),
+        Err(_) => {
+            render_groups(
+                &admin,
+                pool.get_ref(),
+                &config,
+                "could not add the member — please try again".to_string(),
+                true,
+            )
+            .await
+        }
     }
 }
 
@@ -270,7 +355,14 @@ pub async fn remove_member(
     let group_id = form.group_id.trim().to_string();
     let user_id = form.user_id.trim().to_string();
     if group_id.is_empty() || user_id.is_empty() {
-        return AppError::BadRequest("group and user are required".to_string()).error_response();
+        return render_groups(
+            &admin,
+            pool.get_ref(),
+            &config,
+            "group and user are required".to_string(),
+            true,
+        )
+        .await;
     }
     let result = sqlx::query("DELETE FROM group_members WHERE group_id = ? AND user_id = ?")
         .bind(&group_id)
@@ -279,7 +371,14 @@ pub async fn remove_member(
         .await;
     match result {
         Ok(res) if res.rows_affected() == 0 => {
-            AppError::NotFound("membership not found".to_string()).error_response()
+            render_groups(
+                &admin,
+                pool.get_ref(),
+                &config,
+                "membership not found".to_string(),
+                true,
+            )
+            .await
         }
         Ok(_) => {
             render_groups(
@@ -287,19 +386,32 @@ pub async fn remove_member(
                 pool.get_ref(),
                 &config,
                 "Member removed from the group.".to_string(),
+                false,
             )
             .await
         }
-        Err(err) => AppError::Database(err).error_response(),
+        Err(_) => {
+            render_groups(
+                &admin,
+                pool.get_ref(),
+                &config,
+                "could not remove the member — please try again".to_string(),
+                true,
+            )
+            .await
+        }
     }
 }
 
 /// Renders the groups page with a status message (shared by all mutations).
+/// `message_error` picks the error-styled flash for form-POST failures over
+/// the success flash (F-4 fix-B).
 async fn render_groups(
     admin: &auth_users::UserRow,
     pool: &sqlx::SqlitePool,
     config: &AppConfig,
     message: String,
+    message_error: bool,
 ) -> HttpResponse {
     let groups = match load_group_views(pool).await {
         Ok(groups) => groups,
@@ -315,6 +427,7 @@ async fn render_groups(
         groups,
         users,
         message,
+        message_error,
     })
 }
 
@@ -364,13 +477,16 @@ async fn load_user_options(pool: &sqlx::SqlitePool) -> Result<Vec<UserOption>, A
         .collect())
 }
 
-/// True when `name` is a valid group slug (1–64 lowercase slug chars).
+/// True when `name` is a valid group name (1–64 letters, digits, hyphens, or
+/// underscores). Case is accepted here; `create_group` case-folds to lowercase
+/// before storing, and the `UNIQUE` constraint on `groups.name` then makes the
+/// folded name the dedup key (F-4 fix-A).
 fn valid_group_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 64
         && name
             .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
 /// True when a sqlx error is a UNIQUE-constraint violation.

@@ -1096,9 +1096,9 @@ async fn admin_logs_login_analysis() {
 // B5: user groups (plan task B5)
 // ---------------------------------------------------------------------------
 
-/// B5: full group lifecycle — create (plus 409 duplicate / 400 invalid name),
-/// add and remove members, and delete must cascade memberships and prune
-/// internal shares that targeted the group.
+/// B5: full group lifecycle — create (plus duplicate and invalid-name error
+/// flashes), add and remove members, and delete must cascade memberships and
+/// prune internal shares that targeted the group.
 #[actix_web::test]
 async fn admin_groups_create_add_remove_member_and_delete_cascades_shares() {
     let dir = temp_data_dir("groups-lifecycle");
@@ -1162,15 +1162,36 @@ async fn admin_groups_create_add_remove_member_and_delete_cascades_shares() {
         "success message must render (askama escapes apostrophes)"
     );
 
-    // Duplicate name -> 409 Conflict.
+    // Duplicate name -> re-rendered page with an error flash (F-4 fix-B: no
+    // JSON body; askama escapes the apostrophes).
     let req = logs_post!("/admin/groups/create", &admin_headers, "name=eng");
     let res = actix_web::test::call_service(&app, req).await;
-    assert_eq!(res.status(), 409, "duplicate group name must conflict");
+    assert_eq!(
+        res.status(),
+        200,
+        "duplicate must re-render the groups page"
+    );
+    let body = String::from_utf8(actix_web::test::read_body(res).await.to_vec()).expect("utf8");
+    assert!(
+        body.contains("a group named &#39;eng&#39; already exists"),
+        "duplicate must show the error flash"
+    );
+    assert!(
+        body.contains("id=\"groups-message\" role=\"alert\""),
+        "duplicate flash must carry the error styling"
+    );
 
-    // Invalid name -> 400.
+    // Invalid name -> re-rendered page with the validation error flash.
     let req = logs_post!("/admin/groups/create", &admin_headers, "name=Bad%20Name%21");
     let res = actix_web::test::call_service(&app, req).await;
-    assert_eq!(res.status(), 400, "invalid group name must be rejected");
+    assert_eq!(res.status(), 200, "invalid name must re-render the page");
+    let body = String::from_utf8(actix_web::test::read_body(res).await.to_vec()).expect("utf8");
+    assert!(
+        body.contains(
+            "group name must be 1-64 characters of letters, digits, hyphens, or underscores"
+        ),
+        "invalid name must show the validation flash"
+    );
 
     let group_id: String = sqlx::query("SELECT id FROM groups WHERE name = 'eng'")
         .fetch_one(&pool)
@@ -1198,14 +1219,23 @@ async fn admin_groups_create_add_remove_member_and_delete_cascades_shares() {
         "add-member success message must render"
     );
 
-    // Duplicate membership -> 409.
+    // Duplicate membership -> re-rendered page with the error flash.
     let req = logs_post!(
         "/admin/groups/members",
         &admin_headers,
         format!("group_id={group_id}&user_id={user_id}")
     );
     let res = actix_web::test::call_service(&app, req).await;
-    assert_eq!(res.status(), 409, "duplicate membership must conflict");
+    assert_eq!(
+        res.status(),
+        200,
+        "duplicate membership must re-render the page"
+    );
+    let body = String::from_utf8(actix_web::test::read_body(res).await.to_vec()).expect("utf8");
+    assert!(
+        body.contains("that user is already a member of the group"),
+        "duplicate membership must show the error flash"
+    );
 
     // Seed a file owned by grpuser plus an internal share targeting the group.
     sqlx::query(
@@ -1284,6 +1314,85 @@ async fn admin_groups_create_add_remove_member_and_delete_cascades_shares() {
         shares, 0,
         "internal shares targeting the group must be pruned"
     );
+}
+
+/// F-4 fix-A: group names accept mixed case but are case-folded to lowercase
+/// before storage, so the folded name is the uniqueness key — "Family" and
+/// "FAMILY" collide with an existing "family" instead of creating a second
+/// row (SQLite compares TEXT with BINARY collation, so the fold is what
+/// enforces case-insensitive uniqueness).
+#[actix_web::test]
+async fn admin_groups_names_are_case_folded_and_unique_case_insensitively() {
+    let dir = temp_data_dir("groups-case-fold");
+    let pool = db::init_pool(dir.path()).await.expect("init pool");
+    let mut config = my_jcloud::config::AppConfig::default();
+    config.auth.proxy_mode = true;
+    config.server.data_dir = dir.path().to_path_buf();
+    my_jcloud::auth::users::create_user(
+        &pool,
+        &config,
+        "logsadmin",
+        "logsadmin@example.com",
+        "admin",
+    )
+    .await
+    .expect("create admin");
+
+    let app = actix_web::test::init_service(
+        actix_web::App::new()
+            .app_data(actix_web::web::Data::new(pool.clone()))
+            .app_data(actix_web::web::Data::new(config.clone()))
+            .route(
+                "/admin/groups",
+                actix_web::web::get().to(my_jcloud::web::admin::groups::groups_page),
+            )
+            .route(
+                "/admin/groups/create",
+                actix_web::web::post().to(my_jcloud::web::admin::groups::create_group),
+            ),
+    )
+    .await;
+    let admin_headers = logs_admin_headers();
+
+    // A mixed-case name is accepted and stored case-folded; the success flash
+    // reports the stored lowercase name.
+    let req = logs_post!("/admin/groups/create", &admin_headers, "name=Family");
+    let res = actix_web::test::call_service(&app, req).await;
+    assert_eq!(res.status(), 200, "mixed-case name must be accepted");
+    let body = String::from_utf8(actix_web::test::read_body(res).await.to_vec()).expect("utf8");
+    assert!(
+        body.contains("Group &#39;family&#39; created."),
+        "success flash must report the folded name (askama escapes apostrophes)"
+    );
+
+    let stored: String = sqlx::query("SELECT name FROM groups")
+        .fetch_one(&pool)
+        .await
+        .expect("fetch stored name")
+        .get::<String, usize>(0);
+    assert_eq!(stored, "family", "name must be stored lowercase");
+
+    // The same name in a different case collides with the stored row via the
+    // UNIQUE constraint on the folded name, and the error flash names it.
+    let req = logs_post!("/admin/groups/create", &admin_headers, "name=FAMILY");
+    let res = actix_web::test::call_service(&app, req).await;
+    assert_eq!(
+        res.status(),
+        200,
+        "case-variant duplicate must re-render the page"
+    );
+    let body = String::from_utf8(actix_web::test::read_body(res).await.to_vec()).expect("utf8");
+    assert!(
+        body.contains("a group named &#39;family&#39; already exists"),
+        "case-variant duplicate must show the error flash with the folded name"
+    );
+
+    let count: i64 = sqlx::query("SELECT COUNT(*) FROM groups")
+        .fetch_one(&pool)
+        .await
+        .expect("count groups")
+        .get::<i64, usize>(0);
+    assert_eq!(count, 1, "case variants must not create a second row");
 }
 
 /// B5: group routes are admin-gated — plain users get 403, anonymous callers
