@@ -8,8 +8,12 @@
 //!   thumbnail/preview endpoints — `image`-crate formats first (incl.
 //!   PNM), then GIMP XCF (visible layers flattened via the `xcf` crate),
 //!   Apple icon families via the `icns` crate, Krita documents (the merged
-//!   image out of the `.kra` zip), XBM (hand-rolled ASCII parser), and
+//!   image out of the `.kra` zip), Adobe Photoshop documents (visible layers
+//!   composited via the `ag-psd` crate), XBM (hand-rolled ASCII parser), and
 //!   HEIF/HEIC via `heic-rs` (the `image` tree carries no HEVC decoder).
+//!   [`exif_orientation`] reports the stored EXIF Orientation tag
+//!   (TIFF-family files and JPEG APP1); the thumbnail endpoint applies
+//!   it so phone photos are no longer served sideways.
 //! - **Audio**: ID3v2 + ID3v1 (MP3), FLAC STREAMINFO/VORBIS_COMMENT/PICTURE,
 //!   Ogg Vorbis + OpusTags comments, RIFF/WAVE INFO + BEXT chunks.
 //! - **Video/containers**: ISO BMFF (MP4/M4A/MOV) box walk (brands,
@@ -30,10 +34,12 @@ mod icns;
 mod id3;
 mod kra;
 mod mp4;
+mod psd;
 mod util;
 mod xbm;
 mod xcf;
 
+pub use exif::exif_orientation;
 pub use util::parse_duration_secs;
 
 use std::path::Path;
@@ -75,6 +81,8 @@ const RECOGNIZED_EXTS: &[(&str, &str)] = &[
     ("pgm", "image"),
     ("xbm", "image"),
     ("svgz", "image"),
+    ("psd", "image"),
+    ("psb", "image"),
     // Video
     ("mkv", "video"),
     ("webm", "video"),
@@ -361,6 +369,13 @@ pub fn decode_image(data: &[u8]) -> Option<image::DynamicImage> {
     if let Some(img) = xbm::decode(data) {
         return Some(img);
     }
+    // Adobe Photoshop documents (IF-2): the `image` tree carries no PSD/PSB
+    // decoder, so Photoshop working files 404'd here. Composite the visible
+    // layers with ag-psd; the magic/version/dimension pre-checks inside keep
+    // foreign bytes and oversized headers off the parse path.
+    if let Some(img) = psd::decode(data) {
+        return Some(img);
+    }
     // HEIF/HEIC fallback. Requesting Rgba8 directly avoids a second
     // conversion; `max_pixels` refuses oversized images inside the decoder
     // instead of allocating first (a 1 Gpx HEIC would be a 4 GB RGBA
@@ -383,6 +398,38 @@ pub fn decode_image(data: &[u8]) -> Option<image::DynamicImage> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn decode_image_reads_psd_composite() {
+        // IF-2: a real 300x300 RGB Photoshop document must composite to
+        // pixels, not 404.
+        let bytes = std::fs::read(fixture("net_boots_vector.psd")).unwrap();
+        let img = decode_image(&bytes).expect("PSD composite decodes");
+        assert_eq!(img.width(), 300);
+        assert_eq!(img.height(), 300);
+    }
+
+    #[test]
+    fn psd_classification_and_header_guards() {
+        assert_eq!(media_kind("art.psd", ""), Some("image"));
+        assert_eq!(media_kind("art.psb", ""), Some("image"));
+        // Truncated header: None without ever reaching the parser.
+        let mut truncated = b"8BPS\x00\x01garbage".to_vec();
+        truncated.resize(12, 0);
+        assert!(decode_image(&truncated).is_none());
+        // Oversized header (30000x20000 = 600 MP): declined on the header
+        // alone, before any allocation.
+        let mut huge = Vec::new();
+        huge.extend_from_slice(b"8BPS");
+        huge.extend_from_slice(&1u16.to_be_bytes()); // version: PSD
+        huge.extend_from_slice(&[0u8; 6]); // reserved
+        huge.extend_from_slice(&3u16.to_be_bytes()); // channels
+        huge.extend_from_slice(&30000u32.to_be_bytes()); // height
+        huge.extend_from_slice(&20000u32.to_be_bytes()); // width
+        huge.extend_from_slice(&8u16.to_be_bytes()); // depth
+        huge.extend_from_slice(&3u16.to_be_bytes()); // RGB
+        assert!(decode_image(&huge).is_none());
+    }
 
     #[test]
     fn media_kind_extension_fallback_matches_gather() {

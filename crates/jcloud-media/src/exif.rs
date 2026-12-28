@@ -244,6 +244,80 @@ pub(crate) fn tiff_meta(data: &[u8]) -> Vec<MetaEntry> {
     out
 }
 
+/// EXIF orientation (tag `0x0112`) of a raw TIFF-family file: the
+/// IFD0 value as stored. IFD0 only — orientation never lives in a
+/// sub-IFD, and every read here is bounds-guarded the same way
+/// `tiff_embedded_jpeg`'s is.
+fn tiff_orientation(tiff: &[u8]) -> Option<u8> {
+    if tiff.len() < 8 {
+        return None;
+    }
+    let le = match &tiff[0..2] {
+        b"II" => true,
+        b"MM" => false,
+        _ => return None,
+    };
+    let rd16 = |off: usize| -> u16 {
+        if off + 2 > tiff.len() {
+            0
+        } else if le {
+            le_u16(tiff, off)
+        } else {
+            be_u16(tiff, off)
+        }
+    };
+    let rd32 = |off: usize| -> u32 {
+        if off + 4 > tiff.len() {
+            0
+        } else if le {
+            le_u32(tiff, off)
+        } else {
+            be_u32(tiff, off)
+        }
+    };
+    if rd16(2) != 42 {
+        return None; // not plain TIFF (BigTIFF is out of scope)
+    }
+    let ifd_off = rd32(4) as usize;
+    if ifd_off + 2 > tiff.len() {
+        return None;
+    }
+    let count = rd16(ifd_off) as usize;
+    let mut pos = ifd_off + 2;
+    for _ in 0..count.min(512) {
+        if pos + 12 > tiff.len() {
+            break;
+        }
+        let tag = rd16(pos);
+        let dtype = rd16(pos + 2);
+        let component_count = rd32(pos + 4) as usize;
+        if tag == 0x0112 && dtype == 3 && component_count == 1 {
+            // Orientation is a single SHORT: two bytes always fit the
+            // entry's four-byte value field, so the value is inline.
+            let value = rd16(pos + 8);
+            return (1..=8).contains(&value).then_some(value as u8);
+        }
+        pos += 12;
+    }
+    None
+}
+
+/// EXIF orientation (tag `0x0112`) as stored, for callers that must
+/// present an image upright. Reads raw TIFF-family files (TIFF/DNG/
+/// CR2 — `II`/`MM` magic at offset 0) and JPEGs (APP1 Exif block);
+/// returns `None` when the tag is absent, implausible, or the
+/// container is neither (PNG eXIf and WebP eXIf are not read here —
+/// the thumbnail path treats those as upright).
+pub fn exif_orientation(data: &[u8]) -> Option<u8> {
+    if data.len() >= 4 && (data[0..2] == *b"II" || data[0..2] == *b"MM") {
+        return tiff_orientation(data);
+    }
+    if let Some(tiff) = find_exif_app1(data) {
+        return tiff_orientation(&tiff);
+    }
+    None
+}
+
 /// The embedded JPEG of a TIFF-family file (DNG, CR2, NEF,
 /// JPEG-compressed TIFF), or `None` when there is none.
 ///
@@ -633,5 +707,110 @@ mod tests {
         tiff.extend_from_slice(&100u32.to_le_bytes());
         let map = map_of(tiff_meta(&tiff));
         assert_eq!(map["Focal length"], "12 mm");
+    }
+
+    /// Synthetic IFD0 carrying one entry (tag `tag`) as a single
+    /// inline SHORT with value 6; `le` flips the endianness for the
+    /// big-endian shape both phone DNGs in the tree carry.
+    fn tiff_with_orientation(le: bool, tag: u16) -> Vec<u8> {
+        let w16 = |v: u16| {
+            if le {
+                v.to_le_bytes().to_vec()
+            } else {
+                v.to_be_bytes().to_vec()
+            }
+        };
+        let w32 = |v: u32| {
+            if le {
+                v.to_le_bytes().to_vec()
+            } else {
+                v.to_be_bytes().to_vec()
+            }
+        };
+        let mut t = Vec::new();
+        t.extend_from_slice(if le { b"II" } else { b"MM" });
+        t.extend_from_slice(&w16(42));
+        t.extend_from_slice(&w32(8)); // IFD0 immediately follows the header
+        t.extend_from_slice(&w16(1)); // one entry
+        t.extend_from_slice(&w16(tag));
+        t.extend_from_slice(&w16(3)); // SHORT
+        t.extend_from_slice(&w32(1)); // count 1
+        t.extend_from_slice(&w16(6)); // value 6 (portrait, rotated 90 CW)
+        t.extend_from_slice(&[0, 0]); // value padding
+        t.extend_from_slice(&w32(0)); // next IFD: none
+        t
+    }
+
+    #[test]
+    fn exif_orientation_reads_tiff_and_jpeg_app1() {
+        // Little- and big-endian raw TIFF (the DNG shape).
+        assert_eq!(
+            exif_orientation(&tiff_with_orientation(true, 0x0112)),
+            Some(6)
+        );
+        assert_eq!(
+            exif_orientation(&tiff_with_orientation(false, 0x0112)),
+            Some(6)
+        );
+        // Same layout without the tag (ImageWidth instead): None.
+        assert_eq!(exif_orientation(&tiff_with_orientation(true, 0x0100)), None);
+        // JPEG with an APP1 Exif block carrying the same IFD0.
+        let tiff = tiff_with_orientation(true, 0x0112);
+        let mut jpeg = vec![0xFF, 0xD8]; // SOI
+        jpeg.extend_from_slice(&[0xFF, 0xE1]); // APP1
+        jpeg.extend_from_slice(&((8 + tiff.len()) as u16).to_be_bytes()); // length includes itself
+        jpeg.extend_from_slice(b"Exif\0\0");
+        jpeg.extend_from_slice(&tiff);
+        jpeg.extend_from_slice(&[0xFF, 0xDA]); // SOS ends the marker walk
+        assert_eq!(exif_orientation(&jpeg), Some(6));
+        // Not an image at all: None, not a panic.
+        assert_eq!(exif_orientation(b"not an image, not even close"), None);
+    }
+
+    /// IF-5: the phone-DNG shape — big-endian IFD0 carrying Compression
+    /// 7 (NewJPEG) plus single-strip offsets/lengths pointing at a
+    /// baseline JPEG — is found by `tiff_embedded_jpeg` and decodes
+    /// end-to-end through `decode_image`.
+    #[test]
+    fn dng_shaped_tiff_strip_decodes() {
+        // A tiny baseline JPEG built in-crate; no fixture file needed.
+        let mut jpeg = Vec::new();
+        image::DynamicImage::new_rgb8(4, 3)
+            .write_to(
+                &mut std::io::Cursor::new(&mut jpeg),
+                image::ImageFormat::Jpeg,
+            )
+            .expect("jpeg encode");
+
+        let mut t = Vec::new();
+        t.extend_from_slice(b"MM\x00\x2a"); // big-endian, like phone DNGs
+        t.extend_from_slice(&8u32.to_be_bytes()); // IFD0 at offset 8
+        t.extend_from_slice(&3u16.to_be_bytes()); // three entries
+        // 0x0103 Compression = 7 (NewJPEG); a single SHORT is stored
+        // left-justified in the 4-byte value field (TIFF 6.0 §3).
+        t.extend_from_slice(&0x0103u16.to_be_bytes());
+        t.extend_from_slice(&3u16.to_be_bytes()); // SHORT
+        t.extend_from_slice(&1u32.to_be_bytes());
+        t.extend_from_slice(&7u16.to_be_bytes()); // value 7
+        t.extend_from_slice(&[0, 0]); // padding
+        // 0x0111 StripOffsets -> the JPEG appended after this IFD
+        let strip_off: u32 = 8 + 2 + 12 * 3 + 4; // header + count + entries + next-IFD
+        t.extend_from_slice(&0x0111u16.to_be_bytes());
+        t.extend_from_slice(&4u16.to_be_bytes()); // LONG
+        t.extend_from_slice(&1u32.to_be_bytes());
+        t.extend_from_slice(&strip_off.to_be_bytes());
+        // 0x0117 StripByteCounts = the JPEG's length
+        t.extend_from_slice(&0x0117u16.to_be_bytes());
+        t.extend_from_slice(&4u16.to_be_bytes()); // LONG
+        t.extend_from_slice(&1u32.to_be_bytes());
+        t.extend_from_slice(&(jpeg.len() as u32).to_be_bytes());
+        t.extend_from_slice(&0u32.to_be_bytes()); // next IFD: none
+        t.extend_from_slice(&jpeg);
+
+        let strip = tiff_embedded_jpeg(&t).expect("DNG-shaped strip found");
+        assert_eq!(strip, jpeg);
+        // End-to-end: the same bytes decode through the public API.
+        let img = crate::decode_image(&t).expect("DNG-shaped TIFF decodes");
+        assert_eq!((img.width(), img.height()), (4, 3));
     }
 }

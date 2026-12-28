@@ -55,6 +55,14 @@ icns = { version = "0.5", default-features = false, features = ["pngio"] }
 # PNG). deflate only — no bzip2/zstd/aes.
 zip = { version = "2", default-features = false, features = ["deflate"] }
 
+# Adobe Photoshop document decoding for jcloud-media's decode_image (IF-2,
+# 2026-12-28): the `image` tree carries no PSD/PSB decoder, so the 64 .psd
+# files in the tree 404'd on the preview endpoint. `ag-psd` is pure Rust
+# (MIT, sole dependency flate2 which is already in the tree) and reads both
+# document versions; the composite compositing and its limits live in
+# crates/jcloud-media/src/psd.rs.
+ag-psd = "0.3"
+
 [package]
 name = "my-jcloud"
 version = "0.1.0"

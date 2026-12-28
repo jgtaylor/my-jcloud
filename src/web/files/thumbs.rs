@@ -11,7 +11,7 @@
 use std::path::Path;
 
 use actix_web::{HttpRequest, HttpResponse, ResponseError, web};
-use jcloud_media::{cover_art, decode_image, duration_secs, media_kind};
+use jcloud_media::{cover_art, decode_image, duration_secs, exif_orientation, media_kind};
 
 use crate::{config::AppConfig, error::AppError, web::web_context, webdav::storage};
 
@@ -46,7 +46,32 @@ fn thumb_key(rel: &str, mtime: i64, size: i64, w: u32) -> String {
         hash ^= *b as u64;
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
     }
-    format!("{hash:016x}-{mtime}-{size}-{w}")
+    // The trailing generation invalidates every cached thumbnail when
+    // it changes: v2 (2026-12-28) applies EXIF orientation, so every
+    // orientation-tagged thumbnail already on disk was sideways. The
+    // sweeper is mtime-based and never parses keys, so old generations
+    // age out on their own.
+    format!("{hash:016x}-{mtime}-{size}-{w}-v2")
+}
+
+/// Apply an EXIF orientation tag (2..=8) to a decoded image, following
+/// the Exif 2.32 correction table. `image`'s rotate90/rotate270 turn
+/// clockwise; the transposed forms (5/7) are the flip-then-rotate
+/// compositions the table prescribes.
+fn apply_exif_orientation(img: image::DynamicImage, orientation: u8) -> image::DynamicImage {
+    use image::imageops;
+    let rgba = img.into_rgba8();
+    let wrap = |buf: image::RgbaImage| image::DynamicImage::ImageRgba8(buf);
+    match orientation {
+        2 => wrap(imageops::flip_horizontal(&rgba)),
+        3 => wrap(imageops::rotate180(&rgba)),
+        4 => wrap(imageops::flip_vertical(&rgba)),
+        5 => wrap(imageops::rotate90(&imageops::flip_vertical(&rgba))),
+        6 => wrap(imageops::rotate90(&rgba)),
+        7 => wrap(imageops::flip_vertical(&imageops::rotate90(&rgba))),
+        8 => wrap(imageops::rotate270(&rgba)),
+        _ => wrap(rgba),
+    }
 }
 
 /// Per-user cache partition: the cache key is built from the file path, but
@@ -424,6 +449,17 @@ async fn serve_thumb(
             let Some(img) = decode_image(&source) else {
                 return Err(AppError::NotFound("no preview available".to_string()));
             };
+            // EXIF orientation: phone photos and DNGs carry a rotation
+            // tag that neither the `image` crate nor decode_image
+            // applies, so orientation-6 shots thumbnail sideways (~22%
+            // of the tree's sampled JPEGs; both V5 album DNGs). Correct
+            // it before the resize below, which only downscales by
+            // width. The edit endpoint keeps its explicit rotate/flip
+            // controls and decodes unoriented bytes by design.
+            let img = match exif_orientation(&source) {
+                Some(o @ 2..=8) => apply_exif_orientation(img, o),
+                _ => img,
+            };
             let img = if img.width() > width {
                 let height =
                     ((img.height() as f64) * (width as f64) / (img.width() as f64)).max(1.0) as u32;
@@ -605,6 +641,49 @@ pub fn sweep_thumb_cache(data_dir: &std::path::Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The orientation correction follows the Exif 2.32 table: a 3x2
+    /// image with corner markers maps each tag to the expected pixels.
+    #[test]
+    fn exif_orientation_maps_the_correction_table() {
+        let mut buf = image::RgbaImage::new(3, 2);
+        buf.put_pixel(0, 0, image::Rgba([255, 0, 0, 255])); // red: top-left
+        buf.put_pixel(2, 0, image::Rgba([0, 255, 0, 255])); // green: top-right
+        let img = image::DynamicImage::ImageRgba8(buf);
+
+        // 6 (portrait phone shot): 90° CW — red top-left -> top-right.
+        let out = apply_exif_orientation(img.clone(), 6).into_rgba8();
+        assert_eq!((out.width(), out.height()), (2, 3));
+        assert_eq!(out.get_pixel(1, 0).0, [255, 0, 0, 255]);
+
+        // 8: 270° CW — red top-left -> bottom-left.
+        let out = apply_exif_orientation(img.clone(), 8).into_rgba8();
+        assert_eq!(out.get_pixel(0, 2).0, [255, 0, 0, 255]);
+
+        // 3: 180° — red top-left -> bottom-right.
+        let out = apply_exif_orientation(img.clone(), 3).into_rgba8();
+        assert_eq!(out.get_pixel(2, 1).0, [255, 0, 0, 255]);
+
+        // 2: flip horizontal — red -> top-right.
+        let out = apply_exif_orientation(img.clone(), 2).into_rgba8();
+        assert_eq!(out.get_pixel(2, 0).0, [255, 0, 0, 255]);
+
+        // 4: flip vertical — red -> bottom-left.
+        let out = apply_exif_orientation(img.clone(), 4).into_rgba8();
+        assert_eq!(out.get_pixel(0, 1).0, [255, 0, 0, 255]);
+
+        // 5 (transposed): red stays top-left; green top-right -> (0, 2).
+        let out = apply_exif_orientation(img.clone(), 5).into_rgba8();
+        assert_eq!((out.width(), out.height()), (2, 3));
+        assert_eq!(out.get_pixel(0, 0).0, [255, 0, 0, 255]);
+        assert_eq!(out.get_pixel(0, 2).0, [0, 255, 0, 255]);
+
+        // 7 (transverse): red -> (1, 2); green -> (1, 0).
+        let out = apply_exif_orientation(img, 7).into_rgba8();
+        assert_eq!((out.width(), out.height()), (2, 3));
+        assert_eq!(out.get_pixel(1, 2).0, [255, 0, 0, 255]);
+        assert_eq!(out.get_pixel(1, 0).0, [0, 255, 0, 255]);
+    }
 
     /// P-12: the flight map stays bounded — far more keys than the cap
     /// evict the oldest unlocked entries instead of growing without

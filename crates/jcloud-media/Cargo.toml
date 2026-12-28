@@ -9,5 +9,6 @@ description = "Media metadata extraction for my-jcloud: hand-rolled EXIF/ID3/MP4
 image = { workspace = true }
 heic-rs = { workspace = true }
 xcf = { workspace = true }
+ag-psd = { workspace = true }
 icns = { workspace = true }
 zip = { workspace = true }
