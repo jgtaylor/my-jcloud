@@ -339,6 +339,7 @@ async fn run() -> anyhow::Result<()> {
             .service(web::resource("/files/upload").route(web::post().to(ui::files::upload)))
             .service(web::resource("/files/rename").route(web::post().to(ui::files::rename)))
             .service(web::resource("/files/move").route(web::post().to(ui::files::move_entry)))
+            .service(web::resource("/files/compress").route(web::post().to(ui::files::compress)))
             .service(web::resource("/files/delete").route(web::post().to(ui::files::delete)))
             .service(web::resource("/files/share").route(web::post().to(ui::files::create_share)))
             .service(

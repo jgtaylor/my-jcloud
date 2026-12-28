@@ -8,6 +8,7 @@
 //! [`editor`] (the inline text editor).
 mod actions;
 mod api;
+mod compress;
 mod editor;
 mod media;
 mod shares;
@@ -16,6 +17,7 @@ mod upload;
 
 pub use actions::{delete, mkdir, move_entry, rename};
 pub use api::{meta_json, tree_json};
+pub use compress::compress;
 pub use editor::{EDIT_FORM_MAX_BODY, edit_form, edit_save};
 pub(crate) use editor::{TEXTUAL_MIMES, is_textual};
 pub use media::details_fragment;

@@ -153,6 +153,7 @@ async fn spawn_server(data_dir: PathBuf) -> TestServer {
             .service(web::resource("/files/upload").route(web::post().to(ui::files::upload)))
             .service(web::resource("/files/rename").route(web::post().to(ui::files::rename)))
             .service(web::resource("/files/move").route(web::post().to(ui::files::move_entry)))
+            .service(web::resource("/files/compress").route(web::post().to(ui::files::compress)))
             .service(web::resource("/files/delete").route(web::post().to(ui::files::delete)))
             .service(web::resource("/files/trash").route(web::get().to(ui::trashbin::trash)))
             .service(
@@ -660,4 +661,235 @@ async fn move_traversal_400() {
     // The jail is intact.
     let files = data_dir.path().join("users/mover/files");
     assert!(files.join("Reports").is_dir());
+}
+
+// ---- A2: POST /files/compress ----------------------------------------------
+
+/// Decompress a gzip payload (used to validate `.gz`/`.tar.gz` bodies).
+fn gunzip(bytes: &[u8]) -> Vec<u8> {
+    use std::io::Read;
+    let mut decoder = flate2::read::GzDecoder::new(bytes);
+    let mut out = Vec::new();
+    decoder.read_to_end(&mut out).expect("gunzip");
+    out
+}
+
+/// Pseudo-random, effectively incompressible bytes of `len` bytes.
+fn noisy_bytes(len: usize) -> Vec<u8> {
+    (0..len as u32)
+        .map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8)
+        .collect()
+}
+
+/// A single file compresses to a sibling `.gz` whose payload round-trips to
+/// the original content (task A2, plan: file -> `.gz`).
+#[actix_web::test]
+async fn compress_file_produces_valid_gz() {
+    let data_dir = temp_data_dir("compress-file");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let jh = json_headers("compressor", "compressor@example.com");
+
+    let (uh, ubody) = upload_request("compressor", "", "a.txt", b"hello compress world");
+    let (status, _) = http(server.addr, "POST", "/files/upload", &uh, &ubody).await;
+    assert_eq!(status, 200, "upload");
+
+    let (status, body) = http(
+        server.addr,
+        "POST",
+        "/files/compress",
+        &jh,
+        br#"{"path":"a.txt"}"#,
+    )
+    .await;
+    assert_eq!(status, 200, "compress file");
+    let json: serde_json::Value = serde_json::from_slice(&body).expect("json body");
+    assert_eq!(json["ok"], true);
+    assert_eq!(json["archive_rel"], "a.txt.gz");
+    let size = json["size"].as_i64().expect("size");
+    assert!(size > 0, "archive size reported");
+
+    // The archive exists on disk and gunzips back to the original content.
+    let archive = data_dir.path().join("users/compressor/files/a.txt.gz");
+    let raw = std::fs::read(&archive).expect("read archive");
+    assert_eq!(raw.len() as i64, size, "reported size matches disk");
+    assert_eq!(gunzip(&raw), b"hello compress world".to_vec());
+    // The source is untouched.
+    assert!(
+        data_dir
+            .path()
+            .join("users/compressor/files/a.txt")
+            .is_file()
+    );
+}
+
+/// A directory compresses to a sibling `.tar.gz` containing every entry with
+/// its original content (task A2, plan: directory -> `.tar.gz`).
+#[actix_web::test]
+async fn compress_dir_produces_valid_tar_gz() {
+    let data_dir = temp_data_dir("compress-dir");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let jh = json_headers("compressor", "compressor@example.com");
+    let h = headers("compressor", "compressor@example.com");
+
+    let (status, _) = http(
+        server.addr,
+        "POST",
+        "/files/mkdir",
+        &h,
+        &form_body(&[("dir", ""), ("name", "Proj")]),
+    )
+    .await;
+    assert_eq!(status, 200, "mkdir");
+
+    for (name, content) in [("a.txt", &b"alpha"[..]), ("sub/b.txt", &b"beta"[..])] {
+        let (uh, ubody) = upload_request("compressor", "Proj", name, content);
+        let (status, _) = http(server.addr, "POST", "/files/upload", &uh, &ubody).await;
+        assert_eq!(status, 200, "upload {name}");
+    }
+
+    let (status, body) = http(
+        server.addr,
+        "POST",
+        "/files/compress",
+        &jh,
+        br#"{"path":"Proj"}"#,
+    )
+    .await;
+    assert_eq!(status, 200, "compress dir");
+    let json: serde_json::Value = serde_json::from_slice(&body).expect("json body");
+    assert_eq!(json["archive_rel"], "Proj.tar.gz");
+
+    let archive = data_dir.path().join("users/compressor/files/Proj.tar.gz");
+    let tarball = gunzip(&std::fs::read(&archive).expect("read archive"));
+
+    // Extract and verify every entry.
+    use std::io::Read;
+    let mut archive = tar::Archive::new(std::io::Cursor::new(tarball));
+    let mut entries: std::collections::HashMap<String, Vec<u8>> = Default::default();
+    for entry in archive.entries().expect("tar entries") {
+        let mut entry = entry.expect("tar entry");
+        let path = entry.path().expect("entry path").display().to_string();
+        let mut buf = Vec::new();
+        entry.read_to_end(&mut buf).expect("read entry");
+        entries.insert(path, buf);
+    }
+    assert!(entries.contains_key("Proj"), "directory entry present");
+    assert_eq!(
+        entries.get("Proj/a.txt").map(|v| v.as_slice()),
+        Some(&b"alpha"[..])
+    );
+    assert_eq!(
+        entries.get("Proj/sub/b.txt").map(|v| v.as_slice()),
+        Some(&b"beta"[..])
+    );
+}
+
+/// Compressing into a full quota answers 507, leaves the source intact and
+/// does not leak the reserved delta (task A2, plan: quota 507).
+#[actix_web::test]
+async fn compress_respects_quota_507() {
+    let data_dir = temp_data_dir("compress-quota");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let jh = json_headers("compressor", "compressor@example.com");
+
+    // First request auto-creates the user, then shrink the quota.
+    let (status, _) = http(server.addr, "GET", "/files", &jh, &[]).await;
+    assert_eq!(status, 200, "trigger user creation");
+    let pool = db::init_pool(&server.data_dir).await.expect("pool");
+    sqlx::query("UPDATE users SET quota_bytes = 1100 WHERE username = 'compressor'")
+        .execute(&pool)
+        .await
+        .expect("shrink quota");
+
+    // A 1000-byte incompressible file fits (used 1000 <= 1100)...
+    let content = noisy_bytes(1000);
+    let (uh, ubody) = upload_request("compressor", "", "big.bin", &content);
+    let (status, _) = http(server.addr, "POST", "/files/upload", &uh, &ubody).await;
+    assert_eq!(status, 200, "upload big.bin");
+
+    // ...but its gzip (>= 1000 bytes) cannot fit the remaining 100 bytes.
+    let (status, _) = http(
+        server.addr,
+        "POST",
+        "/files/compress",
+        &jh,
+        br#"{"path":"big.bin"}"#,
+    )
+    .await;
+    assert_eq!(status, 507, "quota exceeded");
+
+    // No archive, no leaked temp file, and the used-bytes delta rolled back.
+    let files = data_dir.path().join("users/compressor/files");
+    assert!(!files.join("big.bin.gz").exists(), "no archive published");
+    assert!(files.join("big.bin").is_file(), "source intact");
+    let temps: Vec<_> = std::fs::read_dir(&files)
+        .expect("read dir")
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+        .collect();
+    assert!(temps.is_empty(), "no temp leak: {temps:?}");
+    let used: i64 =
+        sqlx::query_scalar("SELECT used_bytes FROM users WHERE username = 'compressor'")
+            .fetch_one(&pool)
+            .await
+            .expect("used bytes");
+    assert_eq!(used, 1000, "quota delta rolled back");
+}
+
+/// A second compress of the same entry collides 409; `..` is rejected 400;
+/// a missing path is 404 (task A2 error contract).
+#[actix_web::test]
+async fn compress_collision_409_and_bad_paths() {
+    let data_dir = temp_data_dir("compress-collision");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let jh = json_headers("compressor", "compressor@example.com");
+    let h = headers("compressor", "compressor@example.com");
+
+    let (uh, ubody) = upload_request("compressor", "", "c.txt", b"collide me");
+    let (status, _) = http(server.addr, "POST", "/files/upload", &uh, &ubody).await;
+    assert_eq!(status, 200, "upload");
+
+    // First compress via the urlencoded form body: 200, HTML re-render.
+    let (status, _) = http(
+        server.addr,
+        "POST",
+        "/files/compress",
+        &h,
+        &form_body(&[("path", "c.txt")]),
+    )
+    .await;
+    assert_eq!(status, 200, "form compress");
+
+    // Second compress (JSON body) collides with the existing c.txt.gz.
+    let (status, _) = http(
+        server.addr,
+        "POST",
+        "/files/compress",
+        &jh,
+        br#"{"path":"c.txt"}"#,
+    )
+    .await;
+    assert_eq!(status, 409, "collision");
+
+    // `..` segments: 400, not a jail escape.
+    let (status, _) = http(
+        server.addr,
+        "POST",
+        "/files/compress",
+        &jh,
+        br#"{"path":"../evil"}"#,
+    )
+    .await;
+    assert_eq!(status, 400, "traversal");
+
+    // Missing entry: 404.
+    let (status, _) = http(
+        server.addr,
+        "POST",
+        "/files/compress",
+        &jh,
+        br#"{"path":"Ghost"}"#,
+    )
+    .await;
+    assert_eq!(status, 404, "missing path");
 }
