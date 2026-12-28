@@ -301,15 +301,11 @@ degrades a core feature; the rest fix documented-but-unwired behavior.
 - **D14. `Overwrite` header on MOVE/COPY** — our always-overwrite MOVE can
   silently clobber where NC returns 412 (`Overwrite: F` + existing dest).
   Low-probability sync edge, **UNVERIFIED** impact.
-- **D15. Housekeeping** — remove unused deps (`dav-server`,
-  `actix-files`, `quick-xml`, `rust-embed` — zero `use` in `src/`),
-  align AGENTS.md tech stack with reality; create the missing
-  `docs/reference/API_SPEC.md` (referenced by AGENTS.md workflow; the audit
-  findings above are its seed content).
-- **DONE** (`f10f4d9` + `a93ee6f`): `dav-server`, `actix-files`,
-  `rust-embed` removed from `Cargo.toml` (`quick-xml` re-added deliberately
-  by CS1 `05cbd7f` for REPORT parsing); `docs/reference/API_SPEC.md`
-  created; AGENTS.md tech stack aligned in `97de32a` (docs-audit pass).
+- **D15. Housekeeping** — **DONE** (`f10f4d9` + `a93ee6f`):
+  `dav-server`, `actix-files`, `rust-embed` removed from `Cargo.toml`
+  (`quick-xml` re-added deliberately by CS1 `05cbd7f` for REPORT parsing);
+  `docs/reference/API_SPEC.md` created; AGENTS.md tech stack aligned in
+  `97de32a` (docs-audit pass).
 
 ### Product features (server-side, no client dependency)
 - **D16. File versioning** — retention patterns (e.g. 30 daily), 50 %-of-
@@ -459,7 +455,7 @@ the desktop client never probes.
   NC's cookie-bound session path is invisible to clients (which only open
   the returned `login` string). Minor security note: query tokens land in
   browser history/referer; acceptable for a self-hosted MVP.
-- **Notes / contacts / calendar** — excluded per brief.
+- **contacts / calendar** — excluded per brief.
 - **Directory-zip GET, `oc:downloadURL`/`dDC`, share attributes,
   `nc:is-encrypted` E2EE properties, PROPFIND REPORT/search** — not
   exercised by sync. (REPORT/search superseded for iOS only by D27/CS1 —
