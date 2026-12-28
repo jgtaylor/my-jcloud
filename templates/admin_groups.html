@@ -1,0 +1,146 @@
+{% extends "base.html" %}
+
+{% block title %}User Groups — my-jcloud{% endblock %}
+
+{% block breadcrumb %}
+<nav aria-label="Breadcrumb">
+    <ol class="flex flex-wrap items-center gap-gutter-xs">
+        <li class="inline-flex items-center gap-gutter-xs">
+            <a href="/files?dir=" class="inline-flex items-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low hover:text-light-on-surface dark:hover:text-dark-on-surface transition-colors duration-[100ms] ease-state-change">
+                <span class="material-symbols-outlined text-[18px] text-light-primary dark:text-dark-primary" aria-hidden="true">hard_drive</span>
+                <span class="font-body text-body-sm whitespace-nowrap">All Files</span>
+            </a>
+            <span class="material-symbols-outlined text-[16px] text-light-on-surface-variant dark:text-dark-on-surface-variant" aria-hidden="true">chevron_right</span>
+        </li>
+        <li class="inline-flex items-center gap-gutter-xs">
+            <a href="/admin" class="inline-flex items-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low hover:text-light-on-surface dark:hover:text-dark-on-surface transition-colors duration-[100ms] ease-state-change">
+                <span class="material-symbols-outlined text-[18px] text-light-primary dark:text-dark-primary" aria-hidden="true">admin_panel_settings</span>
+                <span class="font-body text-body-sm whitespace-nowrap">Admin</span>
+            </a>
+            <span class="material-symbols-outlined text-[16px] text-light-on-surface-variant dark:text-dark-on-surface-variant" aria-hidden="true">chevron_right</span>
+        </li>
+        <li aria-current="page" class="inline-flex items-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded bg-light-surface-container-low dark:bg-dark-surface-container-low">
+            <span class="font-label text-label-lg text-light-on-surface dark:text-dark-on-surface whitespace-nowrap">User Groups</span>
+        </li>
+    </ol>
+</nav>
+{% endblock %}
+
+{% block content %}
+{% include "partials/_admin_nav.html" %}
+
+<!-- Page heading -->
+<div class="flex flex-col gap-gutter-xs">
+    <h1 class="font-headline text-headline-lg text-light-on-surface dark:text-dark-on-surface text-balance">User Groups</h1>
+    <p class="font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant text-pretty">Groups back internal sharing: share a file with a group instead of every user individually. Deleting a group removes its memberships and any internal shares that targeted it.</p>
+</div>
+
+{% if !message.is_empty() %}
+<div id="groups-message" role="status" class="rounded border border-light-primary dark:border-dark-primary bg-light-secondary-container dark:bg-dark-secondary-container px-gutter-lg py-gutter-md flex items-center gap-gutter-sm">
+    <span class="material-symbols-outlined text-[18px] text-light-on-secondary-container dark:text-dark-on-secondary-container" aria-hidden="true">check_circle</span>
+    <span class="font-body text-body-md text-light-on-secondary-container dark:text-dark-on-secondary-container">{{ message }}</span>
+</div>
+{% endif %}
+
+<!-- Create group -->
+<section aria-label="Create a group" class="rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest p-gutter-lg flex flex-col gap-gutter-md">
+    <h2 class="font-headline text-headline-sm text-light-on-surface dark:text-dark-on-surface">Create a group</h2>
+    <form method="post" action="/admin/groups/create" class="flex flex-col gap-gutter-md">
+        <label class="flex flex-col gap-gutter-xs">
+            <span class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Name</span>
+            <input type="text" name="name" required minlength="1" maxlength="64" pattern="[a-z0-9_-]+" placeholder="family" class="rounded border border-light-outline dark:border-dark-outline bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest px-gutter-md py-gutter-sm font-body text-body-md text-light-on-surface dark:text-dark-on-surface">
+            <span class="font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Lowercase letters, digits, hyphens and underscores; 1–64 characters.</span>
+        </label>
+        <label class="flex flex-col gap-gutter-xs">
+            <span class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Description (optional)</span>
+            <input type="text" name="description" maxlength="256" class="rounded border border-light-outline dark:border-dark-outline bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest px-gutter-md py-gutter-sm font-body text-body-md text-light-on-surface dark:text-dark-on-surface">
+        </label>
+        <div>
+            <button type="submit" class="inline-flex items-center gap-gutter-xs rounded bg-light-primary dark:bg-dark-primary px-gutter-lg py-gutter-sm font-label text-label-lg text-light-on-primary dark:text-dark-on-primary hover:opacity-90 transition-opacity duration-[100ms] ease-state-change">
+                <span class="material-symbols-outlined text-[18px]" aria-hidden="true">group_add</span>
+                Create group
+            </button>
+        </div>
+    </form>
+</section>
+
+<!-- Group list -->
+<section aria-label="Groups" class="flex flex-col gap-gutter-lg">
+    <h2 class="font-headline text-headline-sm text-light-on-surface dark:text-dark-on-surface">Groups</h2>
+    {% if groups.is_empty() %}
+    <div class="rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest p-gutter-lg">
+        <p class="font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant">No groups yet. Create one above to start sharing with groups.</p>
+    </div>
+    {% endif %}
+    {% for group in groups %}
+    <div class="rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest p-gutter-lg flex flex-col gap-gutter-md" data-group="{{ group.name }}">
+        <div class="flex items-start justify-between gap-gutter-md">
+            <div class="flex flex-col gap-gutter-xs">
+                <h3 class="font-headline text-headline-sm text-light-on-surface dark:text-dark-on-surface">{{ group.name }}</h3>
+                {% if !group.description.is_empty() %}
+                <p class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">{{ group.description }}</p>
+                {% endif %}
+                <p class="font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Created {{ group.created_at }} · {{ group.members.len() }} {% if group.members.len() == 1 %}member{% else %}members{% endif %}</p>
+            </div>
+            <form method="post" action="/admin/groups/delete" onsubmit="return confirm('Delete group {{ group.name }}? Its memberships and internal shares targeting it will be removed.');">
+                <input type="hidden" name="group_id" value="{{ group.id }}">
+                <button type="submit" class="inline-flex items-center gap-gutter-xs rounded border border-light-outline dark:border-dark-outline px-gutter-md py-gutter-xs font-label text-label-md text-light-error dark:text-dark-error hover:bg-light-error-container dark:hover:bg-dark-error-container transition-colors duration-[100ms] ease-state-change" aria-label="Delete {{ group.name }}">
+                    <span class="material-symbols-outlined text-[18px]" aria-hidden="true">delete</span>
+                    Delete
+                </button>
+            </form>
+        </div>
+
+        <!-- Members -->
+        <div class="flex flex-col gap-gutter-sm">
+            <span class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Members</span>
+            {% if group.members.is_empty() %}
+            <p class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">No members yet.</p>
+            {% endif %}
+            {% for member in group.members %}
+            <div class="flex items-center justify-between gap-gutter-md rounded border border-light-outline-variant dark:border-dark-outline-variant px-gutter-md py-gutter-sm">
+                <span class="flex items-center gap-gutter-sm">
+                    <span class="material-symbols-outlined text-[18px] text-light-on-surface-variant dark:text-dark-on-surface-variant" aria-hidden="true">person</span>
+                    <span class="font-body text-body-md text-light-on-surface dark:text-dark-on-surface">{{ member.username }}</span>
+                    <span class="font-label text-label-sm rounded bg-light-surface-container dark:bg-dark-surface-container px-gutter-sm py-gutter-xs text-light-on-surface-variant dark:text-dark-on-surface-variant">{{ member.role }}</span>
+                    <span class="font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant" title="Added {{ member.added_at }}">added {{ member.added_at }}</span>
+                </span>
+                <form method="post" action="/admin/groups/members/remove">
+                    <input type="hidden" name="group_id" value="{{ group.id }}">
+                    <input type="hidden" name="user_id" value="{{ member.user_id }}">
+                    <button type="submit" class="inline-flex items-center gap-gutter-xs rounded px-gutter-sm py-gutter-xs font-label text-label-md text-light-error dark:text-dark-error hover:bg-light-error-container dark:hover:bg-dark-error-container transition-colors duration-[100ms] ease-state-change" aria-label="Remove {{ member.username }}">
+                        <span class="material-symbols-outlined text-[18px]" aria-hidden="true">person_remove</span>
+                        Remove
+                    </button>
+                </form>
+            </div>
+            {% endfor %}
+        </div>
+
+        <!-- Add member -->
+        <form method="post" action="/admin/groups/members" class="flex flex-wrap items-end gap-gutter-md">
+            <input type="hidden" name="group_id" value="{{ group.id }}">
+            <label class="flex flex-col gap-gutter-xs">
+                <span class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Add member</span>
+                <select name="user_id" class="rounded border border-light-outline dark:border-dark-outline bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest px-gutter-md py-gutter-sm font-body text-body-md text-light-on-surface dark:text-dark-on-surface">
+                    {% for user in users %}
+                    <option value="{{ user.id }}">{{ user.username }}</option>
+                    {% endfor %}
+                </select>
+            </label>
+            <label class="flex flex-col gap-gutter-xs">
+                <span class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Role</span>
+                <select name="role" class="rounded border border-light-outline dark:border-dark-outline bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest px-gutter-md py-gutter-sm font-body text-body-md text-light-on-surface dark:text-dark-on-surface">
+                    <option value="member">member</option>
+                    <option value="manager">manager</option>
+                </select>
+            </label>
+            <button type="submit" class="inline-flex items-center gap-gutter-xs rounded bg-light-primary dark:bg-dark-primary px-gutter-lg py-gutter-sm font-label text-label-lg text-light-on-primary dark:text-dark-on-primary hover:opacity-90 transition-opacity duration-[100ms] ease-state-change">
+                <span class="material-symbols-outlined text-[18px]" aria-hidden="true">add</span>
+                Add
+            </button>
+        </form>
+    </div>
+    {% endfor %}
+</section>
+{% endblock %}

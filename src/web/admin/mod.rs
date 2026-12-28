@@ -24,11 +24,13 @@ use crate::{
     web::{PageContext, quota_percent, render, size_display, ui_auth_error},
 };
 
+pub mod groups;
 pub mod logs;
 pub mod users;
 
 // Keep the `crate::web::admin::<handler>` paths used by `src/main.rs`
 // working unchanged while the handlers live in a sub-module.
+pub use groups::*;
 pub use users::*;
 
 #[derive(Template)]

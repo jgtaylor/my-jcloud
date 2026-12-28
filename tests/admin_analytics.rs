@@ -8,6 +8,7 @@
 use std::time::Duration;
 
 use my_jcloud::{db, telemetry};
+use sqlx::Row;
 use tempfile::{Builder, TempDir};
 
 fn temp_data_dir(name: &str) -> TempDir {
@@ -652,6 +653,20 @@ macro_rules! logs_get {
     }};
 }
 
+/// POST request for `uri` with the given headers and a urlencoded form body.
+macro_rules! logs_post {
+    ($uri:expr, $headers:expr, $body:expr) => {{
+        let mut req = actix_web::test::TestRequest::post().uri($uri);
+        let headers: &[(&str, &str)] = $headers;
+        for (name, value) in headers {
+            req = req.insert_header((*name, *value));
+        }
+        req.insert_header(("content-type", "application/x-www-form-urlencoded"))
+            .set_payload($body)
+            .to_request()
+    }};
+}
+
 /// Insert one classified access row straight into `http_access_log` (the
 /// telemetry writer is not involved: these tests target the read path).
 #[allow(clippy::too_many_arguments)]
@@ -1075,4 +1090,268 @@ async fn admin_logs_login_analysis() {
     );
     assert!(body.contains("mallory"), "top failed username must render");
     assert!(body.contains("10.0.0.9"), "top failing IP must render");
+}
+
+// ---------------------------------------------------------------------------
+// B5: user groups (plan task B5)
+// ---------------------------------------------------------------------------
+
+/// B5: full group lifecycle — create (plus 409 duplicate / 400 invalid name),
+/// add and remove members, and delete must cascade memberships and prune
+/// internal shares that targeted the group.
+#[actix_web::test]
+async fn admin_groups_create_add_remove_member_and_delete_cascades_shares() {
+    let dir = temp_data_dir("groups-lifecycle");
+    let pool = db::init_pool(dir.path()).await.expect("init pool");
+    let mut config = my_jcloud::config::AppConfig::default();
+    config.auth.proxy_mode = true;
+    config.server.data_dir = dir.path().to_path_buf();
+    my_jcloud::auth::users::create_user(
+        &pool,
+        &config,
+        "groupsadmin",
+        "groupsadmin@example.com",
+        "admin",
+    )
+    .await
+    .expect("create admin");
+    my_jcloud::auth::users::create_user(&pool, &config, "grpuser", "grpuser@example.com", "user")
+        .await
+        .expect("create plain user");
+
+    let app = actix_web::test::init_service(
+        actix_web::App::new()
+            .app_data(actix_web::web::Data::new(pool.clone()))
+            .app_data(actix_web::web::Data::new(config.clone()))
+            .route(
+                "/admin/groups",
+                actix_web::web::get().to(my_jcloud::web::admin::groups::groups_page),
+            )
+            .route(
+                "/admin/groups/create",
+                actix_web::web::post().to(my_jcloud::web::admin::groups::create_group),
+            )
+            .route(
+                "/admin/groups/delete",
+                actix_web::web::post().to(my_jcloud::web::admin::groups::delete_group),
+            )
+            .route(
+                "/admin/groups/members",
+                actix_web::web::post().to(my_jcloud::web::admin::groups::add_member),
+            )
+            .route(
+                "/admin/groups/members/remove",
+                actix_web::web::post().to(my_jcloud::web::admin::groups::remove_member),
+            ),
+    )
+    .await;
+    let admin_headers = logs_admin_headers();
+
+    // Create a valid group; the page re-renders with the new group listed.
+    let req = logs_post!(
+        "/admin/groups/create",
+        &admin_headers,
+        "name=eng&description=Engineering+team"
+    );
+    let res = actix_web::test::call_service(&app, req).await;
+    assert_eq!(res.status(), 200, "create must re-render the groups page");
+    let body = String::from_utf8(actix_web::test::read_body(res).await.to_vec()).expect("utf8");
+    assert!(body.contains("eng"), "new group must render");
+    assert!(
+        body.contains("Group &#39;eng&#39; created."),
+        "success message must render (askama escapes apostrophes)"
+    );
+
+    // Duplicate name -> 409 Conflict.
+    let req = logs_post!("/admin/groups/create", &admin_headers, "name=eng");
+    let res = actix_web::test::call_service(&app, req).await;
+    assert_eq!(res.status(), 409, "duplicate group name must conflict");
+
+    // Invalid name -> 400.
+    let req = logs_post!("/admin/groups/create", &admin_headers, "name=Bad%20Name%21");
+    let res = actix_web::test::call_service(&app, req).await;
+    assert_eq!(res.status(), 400, "invalid group name must be rejected");
+
+    let group_id: String = sqlx::query("SELECT id FROM groups WHERE name = 'eng'")
+        .fetch_one(&pool)
+        .await
+        .expect("fetch group id")
+        .get::<String, usize>(0);
+    let user_id: String = sqlx::query("SELECT id FROM users WHERE username = 'grpuser'")
+        .fetch_one(&pool)
+        .await
+        .expect("fetch user id")
+        .get::<String, usize>(0);
+
+    // Add the member; the page re-renders with the member listed.
+    let req = logs_post!(
+        "/admin/groups/members",
+        &admin_headers,
+        format!("group_id={group_id}&user_id={user_id}&role=member")
+    );
+    let res = actix_web::test::call_service(&app, req).await;
+    assert_eq!(res.status(), 200, "add member must re-render the page");
+    let body = String::from_utf8(actix_web::test::read_body(res).await.to_vec()).expect("utf8");
+    assert!(body.contains("grpuser"), "member must render");
+    assert!(
+        body.contains("Member added to the group."),
+        "add-member success message must render"
+    );
+
+    // Duplicate membership -> 409.
+    let req = logs_post!(
+        "/admin/groups/members",
+        &admin_headers,
+        format!("group_id={group_id}&user_id={user_id}")
+    );
+    let res = actix_web::test::call_service(&app, req).await;
+    assert_eq!(res.status(), 409, "duplicate membership must conflict");
+
+    // Seed a file owned by grpuser plus an internal share targeting the group.
+    sqlx::query(
+        "INSERT INTO files_metadata (user_id, rel_path, parent_path, etag, mime_type, \
+         size_bytes, is_dir, updated_at) VALUES (?, 'shared.txt', '/', 'e1', 'text/plain', \
+         10, 0, '2026-12-27T00:00:00Z')",
+    )
+    .bind(&user_id)
+    .execute(&pool)
+    .await
+    .expect("seed file");
+    let file_id: i64 =
+        sqlx::query("SELECT file_id FROM files_metadata WHERE rel_path = 'shared.txt'")
+            .fetch_one(&pool)
+            .await
+            .expect("fetch file id")
+            .get::<i64, usize>(0);
+    sqlx::query(
+        "INSERT INTO internal_shares (id, owner_user_id, file_id, target_type, target_id, \
+         permission, created_at) VALUES ('share-1', ?, ?, 'group', ?, 'read', \
+         '2026-12-27T00:00:00Z')",
+    )
+    .bind(&user_id)
+    .bind(file_id)
+    .bind(&group_id)
+    .execute(&pool)
+    .await
+    .expect("seed internal share");
+
+    // Remove the member; the page re-renders without it.
+    let req = logs_post!(
+        "/admin/groups/members/remove",
+        &admin_headers,
+        format!("group_id={group_id}&user_id={user_id}")
+    );
+    let res = actix_web::test::call_service(&app, req).await;
+    assert_eq!(res.status(), 200, "remove member must re-render the page");
+    let body = String::from_utf8(actix_web::test::read_body(res).await.to_vec()).expect("utf8");
+    assert!(
+        body.contains("No members yet."),
+        "removed member must leave the member list empty (dropdown options aside)"
+    );
+
+    // Delete the group: memberships and group-targeted shares must be pruned.
+    let req = logs_post!(
+        "/admin/groups/delete",
+        &admin_headers,
+        format!("group_id={group_id}")
+    );
+    let res = actix_web::test::call_service(&app, req).await;
+    assert_eq!(res.status(), 200, "delete must re-render the page");
+    let body = String::from_utf8(actix_web::test::read_body(res).await.to_vec()).expect("utf8");
+    assert!(
+        body.contains("Group deleted"),
+        "delete confirmation must render"
+    );
+
+    let groups: i64 = sqlx::query("SELECT COUNT(*) FROM groups")
+        .fetch_one(&pool)
+        .await
+        .expect("count groups")
+        .get::<i64, usize>(0);
+    assert_eq!(groups, 0, "group row must be gone");
+    let members: i64 = sqlx::query("SELECT COUNT(*) FROM group_members")
+        .fetch_one(&pool)
+        .await
+        .expect("count members")
+        .get::<i64, usize>(0);
+    assert_eq!(members, 0, "memberships must cascade with the group");
+    let shares: i64 = sqlx::query("SELECT COUNT(*) FROM internal_shares")
+        .fetch_one(&pool)
+        .await
+        .expect("count shares")
+        .get::<i64, usize>(0);
+    assert_eq!(
+        shares, 0,
+        "internal shares targeting the group must be pruned"
+    );
+}
+
+/// B5: group routes are admin-gated — plain users get 403, anonymous callers
+/// are redirected to the login page, and the admin identity renders the page.
+#[actix_web::test]
+async fn admin_groups_403_for_non_admin() {
+    let dir = temp_data_dir("groups-403");
+    let pool = db::init_pool(dir.path()).await.expect("init pool");
+    let mut config = my_jcloud::config::AppConfig::default();
+    config.auth.proxy_mode = true;
+    config.server.data_dir = dir.path().to_path_buf();
+    my_jcloud::auth::users::create_user(
+        &pool,
+        &config,
+        "grpuser403",
+        "grpuser403@example.com",
+        "user",
+    )
+    .await
+    .expect("create plain user");
+
+    let app = actix_web::test::init_service(
+        actix_web::App::new()
+            .app_data(actix_web::web::Data::new(pool.clone()))
+            .app_data(actix_web::web::Data::new(config.clone()))
+            .route(
+                "/admin/groups",
+                actix_web::web::get().to(my_jcloud::web::admin::groups::groups_page),
+            )
+            .route(
+                "/admin/groups/create",
+                actix_web::web::post().to(my_jcloud::web::admin::groups::create_group),
+            ),
+    )
+    .await;
+
+    // Plain user on GET and POST -> 403.
+    let req = logs_get!(
+        "/admin/groups",
+        &[
+            ("remote-user", "grpuser403"),
+            ("remote-groups", "jcloud-users")
+        ]
+    );
+    let res = actix_web::test::call_service(&app, req).await;
+    assert_eq!(res.status(), 403, "plain user must get 403 on GET");
+    let req = logs_post!(
+        "/admin/groups/create",
+        &[
+            ("remote-user", "grpuser403"),
+            ("remote-groups", "jcloud-users")
+        ],
+        "name=sneaky"
+    );
+    let res = actix_web::test::call_service(&app, req).await;
+    assert_eq!(res.status(), 403, "plain user must get 403 on POST");
+
+    // No identity at all -> the UI gate redirects to /login (302).
+    let req = logs_get!("/admin/groups", &[]);
+    let res = actix_web::test::call_service(&app, req).await;
+    assert_eq!(
+        res.status(),
+        302,
+        "unauthenticated callers must be redirected"
+    );
+
+    // The admin identity itself must render the page.
+    let req = logs_get!("/admin/groups", &logs_admin_headers());
+    let res = actix_web::test::call_service(&app, req).await;
+    assert_eq!(res.status(), 200, "admin must see the groups page");
 }
