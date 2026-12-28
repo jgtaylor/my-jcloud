@@ -53,11 +53,16 @@ ever appear.
 - **IF-2. PSD/PSB (64 files)** — `ag-psd` 0.3 (pure Rust, from-scratch
   port of the ag-psd TypeScript library; lazy decode; flattened
   composite via `get_composite_image_data`). Small.
-- **IF-3. XCF (3 files) — resolves F-2's feasibility question** —
-  `xcf` 0.4 (shivshank/xcf-rs, pure Rust; RGB/RGBA layer + pixel data)
-  or `craft-xcf` (storytold/craft-libs; spec v0–26 incl. GIMP 3.2,
-  RLE/zlib tiles, 16/32-bit int+float) for the fuller format. F-2 stays
-  open until implementation lands. Small.
+- **IF-3. XCF (3 files) — DONE `e4897d4`** — landed with `xcf` 0.4
+  (pure Rust, Unlicense; byteorder + derive-error only): header
+  pre-checks (magic, RGB colour type, 400 MP bound) answer `None` → 404
+  for non-XCF/grayscale/oversized/GIMP-3.x (v014+) files, and visible
+  layers flatten bottom-up with alpha-over at recorded offsets and
+  opacities. Limits (documented in `crates/jcloud-media/src/xcf.rs`):
+  RLE tiles only — GIMP writes `comp=1`, so this covers what GIMP
+  produces, but zlib-tile files fail to parse; non-Normal blend modes
+  composite as Normal; masks/groups not applied; RGB canvases only.
+  `craft-xcf` retained as the zlib spec reference if that gap matters.
 - **IF-4. KRA (3 files)** — `.kra` is a zip containing
   `mergedimage.png`; unzip + the existing PNG decode (`zip` is already
   in the dependency tree). Trivial.
