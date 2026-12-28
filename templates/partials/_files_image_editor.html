@@ -1,0 +1,131 @@
+<!--
+A9 inline image editor (WEBUI-OVERHAUL plan A9).
+
+Nested overlay inside the lightbox (included from _files_lightbox.html,
+so it stacks above the lightbox content while open). Opened by
+"Edit Image" in the lightbox top bar or "Open Image Editor" in the
+in-preview context menu — openImageEditor() resets the edit state.
+
+Controls (all client-side previews; the server applies the real
+pipeline in POST /files/image-edit, order: rotate → flip → crop →
+brightness → contrast → grayscale):
+  rotate      90° CCW / 90° CW / 180°, accumulated in ed.rotate
+              (0/90/180/270) and previewed via CSS transform
+  flip        horizontal / vertical toggles, CSS scaleX/scaleY
+  crop        drag a rectangle on the preview; live dimensions are
+              reported in SOURCE pixels (the drag rect is converted
+              through naturalWidth/rect.width at cropEnd); Reset clears
+  sliders     brightness / contrast (-100..100), previewed via CSS
+              filter; grayscale toggle
+  save copy   checkbox, default UNCHECKED — overwrite is the default;
+              the server rejects HEIC overwrites, so its error message
+              is surfaced verbatim (the fix is to tick Save as copy)
+
+Apply & Save posts JSON {file, rotate, flip_h, flip_v, crop?, brightness,
+contrast, grayscale, save_mode} and then refreshes: reloadPath on the
+parent directory (fresh mtimes), re-point the lightbox at the saved
+file — the ?v=<mtime> cache-buster changes, so the browser refetches
+instead of showing the cached pre-edit bytes — and close the editor.
+On "Save as copy" the lightbox switches to the new dest_rel.
+-->
+<template x-if="lightbox.editor.open">
+    <div id="files-image-editor" class="fixed inset-0 z-50 bg-black/90 flex flex-col"
+         role="dialog" aria-modal="true" aria-label="Image editor">
+        <!-- top bar -->
+        <div class="flex items-center gap-gutter-md px-gutter-lg py-gutter-sm border-b border-white/10 shrink-0">
+            <span class="material-symbols-outlined text-white/70 text-[20px]" aria-hidden="true">tune</span>
+            <span class="font-title text-title-md text-white">Image Editor</span>
+            <span class="font-mono text-mono-sm text-white/50 truncate" x-text="lightbox.rel"></span>
+            <div class="flex-1"></div>
+            <button type="button" @click="closeImageEditor()"
+                    class="inline-flex items-center gap-gutter-xs rounded-md px-gutter-md py-gutter-xs font-label text-label-md text-white/90 hover:bg-white/10 transition-colors duration-[100ms] ease-state-change">
+                <span class="material-symbols-outlined text-[18px]" aria-hidden="true">close</span>
+                Close
+            </button>
+        </div>
+
+        <!-- canvas: the preview image with the crop drag surface -->
+        <div class="flex-1 min-h-0 flex items-center justify-center p-gutter-lg overflow-auto">
+            <!-- The img is sized by its intrinsic aspect under the max
+                 constraints, so its element box equals the displayed
+                 image — the crop coordinate math (client px -> source px
+                 via naturalWidth/rect.width) needs no letterboxing
+                 correction. -->
+            <div class="relative inline-block select-none"
+                 @mousedown="cropBegin($event)"
+                 @mousemove="cropMove($event)"
+                 @mouseup="cropEnd()"
+                 @mouseleave="cropEnd()"
+                 @contextmenu.prevent="openLightboxMenu($event)">
+                <img x-ref="editorImage"
+                     :src="editorPreviewSrc()"
+                     :alt="lightbox.node ? lightbox.node.name : ''"
+                     :style="edStyle()"
+                     class="max-h-[55vh] max-w-[70vw] block"
+                     draggable="false" />
+                <!-- live drag rectangle -->
+                <div x-show="lightbox.cropDrag && lightbox.cropDrag.live"
+                     class="absolute border-2 border-dashed border-white pointer-events-none"
+                     :style="cropRectStyle()"></div>
+                <!-- applied crop indicator -->
+                <div x-show="lightbox.crop"
+                     class="absolute border-2 border-light-primary pointer-events-none"
+                     :style="cropAppliedStyle()"></div>
+            </div>
+        </div>
+
+        <!-- control deck -->
+        <div class="shrink-0 border-t border-white/10 bg-black/40 p-gutter-lg flex flex-col gap-gutter-md">
+            <div class="flex flex-wrap items-center gap-gutter-md">
+                <button type="button" @click="edRotate(270)"
+                        class="inline-flex items-center gap-gutter-xs rounded-md px-gutter-md py-gutter-xs font-label text-label-md text-white/90 hover:bg-white/10 transition-colors duration-[100ms] ease-state-change">↺ 90° CCW</button>
+                <button type="button" @click="edRotate(90)"
+                        class="inline-flex items-center gap-gutter-xs rounded-md px-gutter-md py-gutter-xs font-label text-label-md text-white/90 hover:bg-white/10 transition-colors duration-[100ms] ease-state-change">↻ 90° CW</button>
+                <button type="button" @click="edRotate(180)"
+                        class="inline-flex items-center gap-gutter-xs rounded-md px-gutter-md py-gutter-xs font-label text-label-md text-white/90 hover:bg-white/10 transition-colors duration-[100ms] ease-state-change">180°</button>
+                <button type="button" @click="lightbox.ed.flipH = !lightbox.ed.flipH"
+                        :class="lightbox.ed.flipH ? 'bg-white/20' : ''"
+                        class="inline-flex items-center gap-gutter-xs rounded-md px-gutter-md py-gutter-xs font-label text-label-md text-white/90 hover:bg-white/10 transition-colors duration-[100ms] ease-state-change">Flip H</button>
+                <button type="button" @click="lightbox.ed.flipV = !lightbox.ed.flipV"
+                        :class="lightbox.ed.flipV ? 'bg-white/20' : ''"
+                        class="inline-flex items-center gap-gutter-xs rounded-md px-gutter-md py-gutter-xs font-label text-label-md text-white/90 hover:bg-white/10 transition-colors duration-[100ms] ease-state-change">Flip V</button>
+                <span class="font-mono text-mono-sm text-white/60" x-text="edTransformLabel()"></span>
+            </div>
+            <div class="flex flex-wrap items-center gap-gutter-lg">
+                <label class="flex items-center gap-gutter-sm font-body text-body-sm text-white/80">
+                    Brightness
+                    <input type="range" min="-100" max="100" step="1" x-model.number="lightbox.ed.brightness"
+                           class="accent-light-primary" />
+                </label>
+                <label class="flex items-center gap-gutter-sm font-body text-body-sm text-white/80">
+                    Contrast
+                    <input type="range" min="-100" max="100" step="1" x-model.number="lightbox.ed.contrast"
+                           class="accent-light-primary" />
+                </label>
+                <label class="flex items-center gap-gutter-xs font-body text-body-sm text-white/80">
+                    <input type="checkbox" x-model="lightbox.ed.grayscale" class="accent-light-primary" />
+                    Grayscale
+                </label>
+            </div>
+            <div class="flex flex-wrap items-center gap-gutter-md">
+                <span class="font-mono text-mono-sm text-white/70" x-text="cropLabel()"></span>
+                <button type="button" @click="cropReset()"
+                        class="inline-flex items-center gap-gutter-xs rounded-md px-gutter-md py-gutter-xs font-label text-label-md text-white/90 hover:bg-white/10 transition-colors duration-[100ms] ease-state-change">Reset crop</button>
+            </div>
+            <div class="flex flex-wrap items-center justify-between gap-gutter-md">
+                <label class="flex items-center gap-gutter-xs font-body text-body-sm text-white/80">
+                    <input type="checkbox" x-model="lightbox.ed.saveCopy" class="accent-light-primary" />
+                    Save as copy (unchecked overwrites the original)
+                </label>
+                <div class="flex items-center gap-gutter-md">
+                    <span x-show="lightbox.editor.error" class="font-body text-body-sm text-light-error" x-text="lightbox.editor.error"></span>
+                    <button type="button" @click="applyImageEdit()" :disabled="lightbox.editor.busy"
+                            class="inline-flex items-center gap-gutter-xs rounded-md px-gutter-lg py-gutter-sm font-label text-label-md bg-light-primary text-white hover:opacity-90 disabled:opacity-50 transition-opacity duration-[100ms] ease-state-change">
+                        <span class="material-symbols-outlined text-[18px]" aria-hidden="true">save</span>
+                        Apply &amp; Save
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+</template>

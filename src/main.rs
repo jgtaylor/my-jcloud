@@ -2,7 +2,7 @@
 //! session secret, spawns the background sweeps, and binds the HTTP and SSH
 //! servers.
 use actix_web::{App, HttpServer, web};
-use my_jcloud::{api, auth, config, db, web as ui, webdav};
+use my_jcloud::{api, auth, config, db, web as ui, webdav, wopi};
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
 #[actix_web::main]
@@ -90,12 +90,17 @@ async fn run() -> anyhow::Result<()> {
 
     // Shared across workers: one login-throttle budget map (batch-2 item).
     let login_throttle = auth::rate_limit::LoginThrottle::default();
+    // Shared across workers: one WOPI signing secret + discovery cache
+    // owner (task A5). Cloned per worker so every worker verifies tokens
+    // minted by any other worker.
+    let wopi_state = wopi::WopiState::new();
 
     HttpServer::new(move || {
         App::new()
             .app_data(web::Data::new(pool.clone()))
             .app_data(web::Data::new(config.clone()))
             .app_data(web::Data::new(login_throttle.clone()))
+            .app_data(web::Data::new(wopi_state.clone()))
             // Request/access logging (bridged into tracing by LogTracer in
             // main), so every WebDAV/OCS/UI request shows up in the log.
             .wrap(actix_web::middleware::Logger::default())
@@ -338,6 +343,35 @@ async fn run() -> anyhow::Result<()> {
             .service(web::resource("/files/mkdir").route(web::post().to(ui::files::mkdir)))
             .service(web::resource("/files/upload").route(web::post().to(ui::files::upload)))
             .service(web::resource("/files/rename").route(web::post().to(ui::files::rename)))
+            .service(web::resource("/files/move").route(web::post().to(ui::files::move_entry)))
+            .service(web::resource("/files/compress").route(web::post().to(ui::files::compress)))
+            .service(
+                web::resource("/files/office-preview")
+                    .route(web::get().to(ui::files::office_preview)),
+            )
+            .service(
+                web::resource("/files/image-edit").route(web::post().to(ui::files::image_edit)),
+            )
+            // Collabora Online / WOPI (task A5). Callback endpoints
+            // authenticate with signed access tokens only; the launch page
+            // and status probe use session auth.
+            .service(
+                web::resource("/files/wopi/open").route(web::get().to(wopi::handlers::wopi_open)),
+            )
+            .service(
+                web::resource("/files/wopi/status")
+                    .route(web::get().to(wopi::handlers::wopi_status)),
+            )
+            .service(
+                web::resource("/wopi/files/{file_id}")
+                    .route(web::get().to(wopi::handlers::check_file_info))
+                    .route(web::post().to(wopi::handlers::lock_op)),
+            )
+            .service(
+                web::resource("/wopi/files/{file_id}/contents")
+                    .route(web::get().to(wopi::handlers::get_file))
+                    .route(web::post().to(wopi::handlers::put_file)),
+            )
             .service(web::resource("/files/delete").route(web::post().to(ui::files::delete)))
             .service(web::resource("/files/share").route(web::post().to(ui::files::create_share)))
             .service(
@@ -363,6 +397,25 @@ async fn run() -> anyhow::Result<()> {
             .service(
                 web::resource("/files/share-delete").route(web::post().to(ui::files::delete_share)),
             )
+            // A6: internal (user/group) sharing + Shared-with-me.
+            .service(
+                web::resource("/files/share-targets")
+                    .route(web::get().to(ui::files::share_targets)),
+            )
+            .service(web::resource("/files/shares-for").route(web::get().to(ui::files::shares_for)))
+            .service(
+                web::resource("/files/share-internal")
+                    .route(web::post().to(ui::files::share_internal)),
+            )
+            .service(
+                web::resource("/files/share-internal/revoke")
+                    .route(web::post().to(ui::files::revoke_internal_share)),
+            )
+            .service(web::resource("/files/shared").route(web::get().to(ui::files::shared_with_me)))
+            .service(
+                web::resource("/files/shared/download")
+                    .route(web::get().to(ui::files::shared_download)),
+            )
             // Trashbin management (sidebar under All Files).
             .service(web::resource("/files/trash").route(web::get().to(ui::trashbin::trash)))
             .service(
@@ -386,6 +439,7 @@ async fn run() -> anyhow::Result<()> {
                     .route(web::get().to(ui::share::download_zip)),
             )
             .service(web::resource("/settings").route(web::get().to(ui::settings::show)))
+            .service(web::resource("/help").route(web::get().to(ui::help::show)))
             .service(
                 web::resource("/settings/app-password")
                     .route(web::post().to(ui::settings::create_app_password)),

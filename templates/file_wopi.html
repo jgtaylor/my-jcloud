@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+{% block title %}Editing {{ name }} — my-jcloud{% endblock %}
+
+{% block content %}
+<section class="fixed inset-0 z-50 bg-light-surface dark:bg-dark-surface" aria-label="Collabora Online">
+    <!-- Full-viewport Collabora host. The hidden form below auto-submits
+         (see the scripts block) so the browser navigates the named iframe
+         to the Collabora urlsrc with a signed WOPI access token. -->
+    <iframe name="wopi_frame" title="Collabora Online editor for {{ name }}"
+            src="about:blank"
+            allow="clipboard-read; clipboard-write; fullscreen"
+            class="w-full h-full border-0"></iframe>
+    <form id="wopi-launch" method="post" action="{{ urlsrc }}" target="wopi_frame">
+        <input type="hidden" name="WOPISrc" value="{{ wopi_src }}">
+        <input type="hidden" name="access_token" value="{{ token }}">
+        <input type="hidden" name="access_token_ttl" value="{{ ttl_ms }}">
+    </form>
+    <noscript>
+        <div class="absolute inset-0 flex items-center justify-center p-gutter-lg">
+            <p class="font-body text-body-md text-light-on-surface dark:text-dark-on-surface text-center">
+                JavaScript is required to open {{ name }} in Collabora.
+                <a href="/files" class="underline">Back to files</a>.
+            </p>
+        </div>
+    </noscript>
+</section>
+{% endblock %}
+
+{% block scripts %}
+<script>
+    (function () {
+        var form = document.getElementById('wopi-launch');
+        if (form) {
+            form.submit();
+        }
+    })();
+</script>
+{% endblock %}

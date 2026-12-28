@@ -751,12 +751,12 @@ take the defensible default and record it here. Reference copy of
 | A2: compress-download | Hermes (A budget exhausted; handler drafted by A) | DONE | a36369d |
 | A3: Office preview via Collabora | Hermes (main session) | DONE | 15d2582 |
 | A4: image editing | Hermes (main session) | DONE | b78308c |
-| A5: WOPI host + discovery | A | pending | |
-| A6: user-to-user sharing + shared-with-me + public shares | A | pending | |
-| A7: file list + preview templates | A | pending | |
-| A8: lightbox | A | pending | |
-| A9: help center + admin content | A | pending | |
-| A10: docs slice (files area) | A | pending | |
+| A5: WOPI host + discovery | Hermes (main session) | DONE | 90702dc |
+| A6: user-to-user sharing + shared-with-me + public shares | Hermes (main session) | DONE | ca83d96 |
+| A7: partials + full-viewport branded shell | Hermes (main session) | DONE | d3c7acd |
+| A8: full-pane file tree UI (DnD move, chdir, context menu, share modal) | Hermes (main session) | DONE | 1c6eed4 |
+| A9: pop-out lightbox + inline image editor | Hermes (main session) | DONE | 7c271b2 |
+| A10: help center (GET /help) | Hermes (main session) | DONE | 2598bac |
 | B1: telemetry events + queries + retention | B | DONE | ae5265a |
 | B2: classifier + backfill | B | DONE | cb23e3f |
 | B3: security-event middleware | B | DONE | fc6a0fa |
@@ -768,3 +768,6 @@ take the defensible default and record it here. Reference copy of
 
 **Decisions (append-only):**
 - A4: test named `image_edit_rotate_overwrites_and_updates_etag` (spec's `_90_` infix dropped — the rotate value is asserted in-body); HEIC re-encode is JPEG-only (image crate has no HEIC encoder), so HEIC requires save-as-copy per spec.
+- A5: WOPI tokens accepted from `?access_token=` and `Authorization: Bearer`; `resolve_access` serves internal-share (user + group, expiry-checked) access for non-owners. PutFile uses the C-4 reserve-then-publish quota discipline; lock TTL 30 min, open-token TTL 4 h. Review fixed three defects before commit: discovery host-rewrite dropped the `/` separator, discovery attribute values were not entity-decoded, and the tamper test forged a payload identical to the signed one (`90702dc`).
+- A6: recipients resolve shared paths inside the OWNER's jail, never their own tree; directories are refused with an actionable error rather than silently served. Share downloads go through the same `serve_file` helper as owner downloads (one ETag/304/disposition/CSP/range implementation, audited once). Expired internal shares answer 410 Gone; non-members 404 (no existence leak). Re-sharing the same file+target updates in place via the `UNIQUE (file_id, target_type, target_id)` constraint. The Collabora status snapshot is taken once per listing request (TTL-cached) so tree/meta enrichment never re-probes Collabora per entry. `wopi_reason` grey-out strings are computed server-side (`"Collabora Online is not configured"` / `"Collabora Online is currently offline"`) so the UI never guesses (`ca83d96`).
+- A7: askama does not forward a child template's block override through an `{% include %}` — an included partial renders its own block defaults (verified with a throwaway probe, since deleted). The breadcrumb block and the adjacent mobile menu button therefore stay in `base.html`; the topbar partial holds the right-hand controls only. The shell is `h-dvh overflow-hidden` with per-page scrolling; the `main_class` block is the opt-out hook (default = centered reading column, files.html = fill-the-pane). Note for future template authors: askama parses `{% ... %}` tags inside HTML comments too — keep literal tag syntax out of comments (`d3c7acd`).

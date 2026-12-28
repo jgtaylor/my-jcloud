@@ -1,0 +1,51 @@
+<!-- Modals partial (A8): the "Move..." dialog opened from the context
+     menu or the Move... action. The destination is a relative path inside
+     the user's files area; the datalist offers every folder already
+     loaded in the tree (entries cache in files.html), and the free-text
+     field accepts any valid relative path (the server validates it and
+     rejects moves into the entry's own descendants).
+
+     State: filesTree()'s `moveDialog` { open, src, dest, busy, error }.
+     Submit runs submitMove() -> POST /files/move { src, dest_dir }. -->
+<template x-if="moveDialog.open">
+    <div class="fixed inset-0 z-50 flex items-center justify-center p-gutter-lg" role="dialog" aria-modal="true" aria-label="Move entry">
+        <div class="absolute inset-0 bg-light-inverse-surface/40 dark:bg-dark-surface-dim/60" @click="closeMoveDialog()"></div>
+        <div id="move-modal" class="relative w-full max-w-md rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest p-gutter-xl flex flex-col gap-gutter-lg shadow-lg">
+            <div class="flex items-start justify-between gap-gutter-md">
+                <div class="min-w-0">
+                    <h2 class="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">Move</h2>
+                    <p class="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate" x-text="moveDialog.src"></p>
+                </div>
+                <button type="button" @click="closeMoveDialog()" aria-label="Close move dialog" class="inline-flex items-center justify-center w-8 h-8 rounded text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-high transition-colors duration-[100ms] ease-state-change">
+                    <span class="material-symbols-outlined text-[18px]" aria-hidden="true">close</span>
+                </button>
+            </div>
+
+            <form class="flex flex-col gap-gutter-md" @submit.prevent="submitMove()">
+                <div class="flex flex-col gap-gutter-xs">
+                    <label for="move-dest" class="font-label text-label-lg text-light-on-surface dark:text-dark-on-surface">Destination folder</label>
+                    <input type="text" id="move-dest" x-model="moveDialog.dest" list="move-dir-options" required
+                           placeholder="Leave empty for the files root" autocomplete="off"
+                           class="px-gutter-md py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest font-mono text-mono-sm text-light-on-surface dark:text-dark-on-surface focus:border-light-primary dark:focus:border-light-primary focus:outline-none">
+                    <datalist id="move-dir-options">
+                        <template x-for="dir in moveDirOptions()" :key="dir">
+                            <option :value="dir"></option>
+                        </template>
+                    </datalist>
+                    <p class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Known folders are suggested; any existing relative path works.</p>
+                </div>
+                <template x-if="moveDialog.error">
+                    <p class="font-body text-body-sm text-light-error dark:text-dark-error" role="alert" x-text="moveDialog.error"></p>
+                </template>
+                <div class="flex items-center justify-end gap-gutter-md">
+                    <button type="button" @click="closeMoveDialog()" class="px-gutter-lg py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low font-label text-label-lg transition-colors duration-[100ms] ease-state-change">Cancel</button>
+                    <button type="submit" :disabled="moveDialog.busy"
+                            class="inline-flex items-center justify-center gap-gutter-sm px-gutter-lg py-gutter-sm rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary hover:opacity-90 disabled:opacity-60 font-label text-label-lg transition-opacity duration-[100ms] ease-state-change">
+                        <span class="material-symbols-outlined text-[18px]" aria-hidden="true">drive_file_move</span>
+                        <span x-text="moveDialog.busy ? 'Moving...' : 'Move here'"></span>
+                    </button>
+                </div>
+            </form>
+        </div>
+    </div>
+</template>

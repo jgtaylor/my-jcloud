@@ -369,24 +369,33 @@ tracks the *execution*.
 
 - **W1. Drag-and-drop file explorer** — move/copy/delete/rename/restore
   actions on the files page, multi-select, keyboard navigation, breadcrumbs,
-  compress-download (tar/zip), trash restore. — **PLANNED** (plan A1/A2).
+  compress-download (tar/zip), trash restore. — **DONE** (plan A1 `8098c92`,
+  A2 `a36369d`; `work/web-files-overhaul`).
 - **W2. Office preview via Collabora CODE** — WOPI host (`CheckFileInfo`,
   `GetFile`, `PutFile`, `Lock`/`Unlock`/`RefreshLock`, HMAC access tokens),
   discovery XML with live health check, iframe host page. New external
-  service dependency; `wopi` config section. — **PLANNED** (plan A3/A5).
+  service dependency; `wopi` config section. — **DONE** (plan A3 `15d2582`,
+  A5 `90702dc`; `work/web-files-overhaul`).
 - **W3. Image editing** — crop/rotate/flip/resize/filter with original
-  preserved + non-destructive derived copies. — **PLANNED** (plan A4).
+  preserved + non-destructive derived copies. — **DONE** (plan A4 `b78308c`,
+  inline editor A9 `7c271b2`; `work/web-files-overhaul`).
 - **W4. Internal sharing** — user-to-user shares (incl. groups),
   shared-with-me inbox, public-link management with passwords/expiration,
   notifications for shares. New `groups`/`group_members` tables (migration
-  0011). — **PLANNED** (plan A6/B5/B6).
+  0011). — **DONE** (plan A6 `ca83d96`; B5 `ad9bfe4`, B6 `980c096`;
+  `work/web-files-overhaul` + `work/admin-analytics-and-stubs`).
 - **W5. Admin analytics + operational logs** — traffic/attack/login
   analytics from a new `telemetry` table (classifier + retention), admin
-  module refactor, user notifications (bell + email digests). — **PLANNED**
-  (plan B1–B4/B6).
+  module refactor, user notifications (bell + email digests). — **DONE**
+  (plan B1 `ae5265a`, B2 `cb23e3f`, B3 `fc6a0fa`, B4 `7279f4a`, B6
+  `980c096`; `work/admin-analytics-and-stubs`).
 - **W6. Help center + branding** — in-app help with admin-editable content,
   `[branding]` config section (`app_name`, `github_url`, `tagline`),
-  full-viewport shell, lightbox preview. — **PLANNED** (plan A8/A9/Phase 0).
+  full-viewport shell, lightbox preview. — **DONE** (plan Phase 0 `874e460`,
+  A8 `1c6eed4`, A9 `7c271b2`, A10 `2598bac`; `work/web-files-overhaul`).
+  Note: the A10 help center is template-static by plan design; admin-
+  editable help content was never a plan task (candidate for a future
+  triage item if wanted).
 
 ### Client API gaps (iOS/mobile surface, added 2026-12-24)
 

@@ -2,6 +2,7 @@
 //! the auth-gated layout used by every UI module.
 pub mod admin;
 pub mod files;
+pub mod help;
 pub mod login;
 pub mod settings;
 pub mod share;

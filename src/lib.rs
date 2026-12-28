@@ -19,3 +19,4 @@ pub mod error;
 pub mod ssh_rsync;
 pub mod web;
 pub mod webdav;
+pub mod wopi;

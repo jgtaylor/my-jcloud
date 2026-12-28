@@ -1,0 +1,109 @@
+{% extends "base.html" %}
+{% block title %}Shared with me — my-jcloud{% endblock %}
+
+{% block breadcrumb %}
+<nav aria-label="Breadcrumb">
+    <ol class="flex flex-wrap items-center gap-gutter-xs">
+        <li class="inline-flex items-center gap-gutter-xs">
+            <a href="/files?dir=" class="inline-flex items-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low hover:text-light-on-surface dark:hover:text-dark-on-surface transition-colors duration-[100ms] ease-state-change">
+                <span class="material-symbols-outlined text-[18px] text-light-primary dark:text-dark-primary" aria-hidden="true">hard_drive</span>
+                <span class="font-body text-body-sm whitespace-nowrap">All Files</span>
+            </a>
+            <span class="material-symbols-outlined text-[16px] text-light-on-surface-variant dark:text-dark-on-surface-variant" aria-hidden="true">chevron_right</span>
+        </li>
+        <li aria-current="page" class="inline-flex items-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded bg-light-surface-container-low dark:bg-dark-surface-container-low">
+            <span class="material-symbols-outlined text-[18px] text-light-primary dark:text-dark-primary" aria-hidden="true">group</span>
+            <span class="font-label text-label-lg text-light-on-surface dark:text-dark-on-surface whitespace-nowrap">Shared with me</span>
+        </li>
+    </ol>
+</nav>
+{% endblock %}
+
+{% block content %}
+<!-- Page header -->
+<div class="flex flex-col gap-gutter-xs">
+    <h1 class="font-headline text-headline-lg text-light-on-surface dark:text-dark-on-surface text-balance">Shared with me</h1>
+    <p class="font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant text-pretty">Files and folders other users have shared with you directly or through a group you belong to. Expired shares drop off automatically.</p>
+</div>
+
+<section aria-labelledby="shared-with-me-title" class="rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest p-gutter-xl flex flex-col gap-gutter-lg">
+    <div class="flex items-center gap-gutter-sm">
+        <span class="material-symbols-outlined text-[20px] text-light-primary dark:text-dark-primary" aria-hidden="true">group</span>
+        <h2 id="shared-with-me-title" class="font-headline text-headline-md text-light-on-surface dark:text-dark-on-surface">Items shared with you</h2>
+    </div>
+
+    {% if rows.is_empty() %}
+    <p class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant text-pretty">Nothing has been shared with you yet. When someone shares a file or folder with you directly, or with a group you belong to, it will appear here.</p>
+    {% else %}
+    <div class="overflow-x-auto">
+        <table class="w-full border-collapse">
+            <thead>
+                <tr class="border-b border-light-outline-variant dark:border-dark-outline-variant text-left">
+                    <th scope="col" class="font-label text-label-lg text-light-on-surface-variant dark:text-dark-on-surface-variant px-gutter-md py-gutter-sm">Name</th>
+                    <th scope="col" class="font-label text-label-lg text-light-on-surface-variant dark:text-dark-on-surface-variant px-gutter-md py-gutter-sm">Shared by</th>
+                    <th scope="col" class="font-label text-label-lg text-light-on-surface-variant dark:text-dark-on-surface-variant px-gutter-md py-gutter-sm">Via</th>
+                    <th scope="col" class="font-label text-label-lg text-light-on-surface-variant dark:text-dark-on-surface-variant px-gutter-md py-gutter-sm">Permission</th>
+                    <th scope="col" class="font-label text-label-lg text-light-on-surface-variant dark:text-dark-on-surface-variant px-gutter-md py-gutter-sm">Expires</th>
+                    <th scope="col" class="font-label text-label-lg text-light-on-surface-variant dark:text-dark-on-surface-variant px-gutter-md py-gutter-sm">Actions</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for row in rows %}
+                <tr data-share-id="{{ row.share_id }}" data-preview-kind="{{ row.preview_kind }}" class="border-b border-light-outline-variant dark:border-dark-outline-variant last:border-b-0">
+                    <td class="px-gutter-md py-gutter-sm">
+                        <span class="inline-flex items-center gap-gutter-sm">
+                            {% if row.is_dir %}
+                            <span class="material-symbols-outlined text-[20px] text-light-primary dark:text-dark-primary" aria-hidden="true">folder</span>
+                            <span class="font-body text-body-sm text-light-on-surface dark:text-dark-on-surface">{{ row.name }}</span>
+                            {% else %}
+                            <span class="material-symbols-outlined text-[20px] text-light-primary dark:text-dark-primary" aria-hidden="true">description</span>
+                            <a href="{{ row.download_url }}" data-lightbox-src="{{ row.download_url }}" class="font-body text-body-sm text-light-primary dark:text-dark-primary hover:underline">{{ row.name }}</a>
+                            {% endif %}
+                            {% if !row.is_dir %}
+                            <span class="font-body text-body-xs text-light-on-surface-variant dark:text-dark-on-surface-variant">({{ row.size_display }})</span>
+                            {% endif %}
+                        </span>
+                    </td>
+                    <td class="px-gutter-md py-gutter-sm">
+                        <span class="font-body text-body-sm text-light-on-surface dark:text-dark-on-surface">{{ row.owner_name }}</span>
+                    </td>
+                    <td class="px-gutter-md py-gutter-sm">
+                        <span class="inline-flex items-center rounded-full border border-light-outline-variant dark:border-dark-outline-variant px-gutter-sm py-0.5 font-body text-body-xs text-light-on-surface-variant dark:text-dark-on-surface-variant">{{ row.target_label }}</span>
+                    </td>
+                    <td class="px-gutter-md py-gutter-sm">
+                        <span class="inline-flex items-center rounded-full border border-light-outline-variant dark:border-dark-outline-variant px-gutter-sm py-0.5 font-body text-body-xs text-light-on-surface-variant dark:text-dark-on-surface-variant">{{ row.permission_label }}</span>
+                    </td>
+                    <td class="px-gutter-md py-gutter-sm">
+                        <span class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant whitespace-nowrap">{{ row.expires_display }}</span>
+                    </td>
+                    <td class="px-gutter-md py-gutter-sm">
+                        <span class="inline-flex items-center gap-gutter-sm">
+                            {% if !row.is_dir %}
+                            <a href="{{ row.download_url }}" class="inline-flex items-center gap-gutter-xs rounded border border-light-outline-variant dark:border-dark-outline-variant px-gutter-md py-gutter-xs font-body text-body-sm text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low transition-colors duration-[100ms] ease-state-change">
+                                <span class="material-symbols-outlined text-[18px]" aria-hidden="true">download</span>
+                                Download
+                            </a>
+                            {% endif %}
+                            {% if row.wopi_supported %}
+                                {% if row.can_edit %}
+                                <a href="{{ row.edit_url }}" class="inline-flex items-center gap-gutter-xs rounded bg-light-primary dark:bg-dark-primary px-gutter-md py-gutter-xs font-body text-body-sm text-light-on-primary dark:text-dark-on-primary hover:opacity-90 transition-opacity duration-[100ms] ease-state-change">
+                                    <span class="material-symbols-outlined text-[18px]" aria-hidden="true">edit</span>
+                                    Edit File
+                                </a>
+                                {% else %}
+                                <button type="button" disabled title="{{ row.wopi_reason }}" aria-disabled="true" class="inline-flex cursor-not-allowed items-center gap-gutter-xs rounded border border-light-outline-variant dark:border-dark-outline-variant px-gutter-md py-gutter-xs font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant opacity-50">
+                                    <span class="material-symbols-outlined text-[18px]" aria-hidden="true">edit</span>
+                                    Edit File
+                                </button>
+                                {% endif %}
+                            {% endif %}
+                        </span>
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% endif %}
+</section>
+{% endblock %}

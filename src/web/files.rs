@@ -8,18 +8,27 @@
 //! [`editor`] (the inline text editor).
 mod actions;
 mod api;
+mod compress;
 mod editor;
+mod image_edit;
 mod media;
+mod office;
 mod shares;
 mod thumbs;
 mod upload;
 
-pub use actions::{delete, mkdir, rename};
+pub use actions::{delete, mkdir, move_entry, rename};
 pub use api::{meta_json, tree_json};
+pub use compress::compress;
 pub use editor::{EDIT_FORM_MAX_BODY, edit_form, edit_save};
 pub(crate) use editor::{TEXTUAL_MIMES, is_textual};
+pub use image_edit::image_edit;
 pub use media::details_fragment;
-pub use shares::{create_share, delete_share, dismiss_share};
+pub use office::office_preview;
+pub use shares::{
+    create_share, delete_share, dismiss_share, revoke_internal_share, share_internal,
+    share_targets, shared_download, shared_with_me, shares_for,
+};
 pub use thumbs::{preview, sweep_thumb_cache, thumb};
 pub use upload::upload;
 
@@ -111,112 +120,114 @@ pub async fn download(
             if meta.is_dir() {
                 return AppError::NotFound("download expects a file".to_string()).error_response();
             }
-            let content_type = storage::mime_for(&abs);
-            let total = meta.len();
-            // ETag + Last-Modified so repeat downloads (and range resumes
-            // after an interrupt) can be validated instead of re-transferred.
-            let etag = storage::etag_of(&abs).await.unwrap_or_default();
-            if !etag.is_empty()
-                && let Some(inm) = req
-                    .headers()
-                    .get("If-None-Match")
-                    .and_then(|v| v.to_str().ok())
-                && crate::webdav::handlers::etag_list_matches(inm, &etag)
-            {
-                let mut response = HttpResponse::NotModified();
-                response
-                    .insert_header(("ETag", etag))
-                    .insert_header(("Last-Modified", storage::http_date(&meta)));
-                return response.finish();
-            }
-            let disposition = if file.inline == "1" {
-                "inline"
-            } else {
-                "attachment"
-            };
-            let mut response = HttpResponse::Ok();
-            response.content_type(content_type.clone()).insert_header((
-                "Content-Disposition",
-                format!(
-                    "{}; filename=\"{}\"",
-                    disposition,
-                    // Escape quotes so a crafted filename cannot break
-                    // out of the header value.
-                    abs.file_name()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .replace('"', "\\\"")
-                ),
-            ));
-            if file.inline == "1" && storage::inline_xss_risk(&content_type) {
-                // Uploaded HTML/SVG rendered in the app origin: a script-less
-                // CSP kills the stored XSS without breaking previews
-                // (SEC-ARCH review #7).
-                response.insert_header(("Content-Security-Policy", storage::INLINE_XSS_CSP));
-            }
-            response
-                .insert_header(("ETag", etag))
-                .insert_header(("Last-Modified", storage::http_date(&meta)))
-                .insert_header(("Accept-Ranges", "bytes"))
-                .insert_header(("Content-Length", total));
-            // Byte-range support so interrupted browser downloads can resume.
-            if let Some(range_value) = req.headers().get("Range").and_then(|v| v.to_str().ok())
-                && let Some(plan) = storage::parse_range(range_value, total)
-            {
-                match plan {
-                    storage::RangePlan::Unsatisfiable => {
-                        response.insert_header(("Content-Range", format!("bytes */{total}")));
-                        response.insert_header(("Content-Length", 0));
-                        return response
-                            .status(actix_web::http::StatusCode::RANGE_NOT_SATISFIABLE)
-                            .finish();
-                    }
-                    storage::RangePlan::Single { start, end } => {
-                        let len = end - start + 1;
-                        response.insert_header((
-                            "Content-Range",
-                            format!("bytes {start}-{end}/{total}"),
-                        ));
-                        response.insert_header(("Content-Length", len));
-                        let mut file = match tokio::fs::File::open(&abs).await {
-                            Ok(f) => f,
-                            Err(err) => return AppError::Io(err).error_response(),
-                        };
-                        use tokio::io::{AsyncReadExt, AsyncSeekExt};
-                        if file.seek(std::io::SeekFrom::Start(start)).await.is_err() {
-                            return AppError::Internal("range seek failed".into()).error_response();
-                        }
-                        return response
-                            .status(actix_web::http::StatusCode::PARTIAL_CONTENT)
-                            .streaming(tokio_util::io::ReaderStream::with_capacity(
-                                file.take(len),
-                                256 * 1024,
-                            ));
-                    }
-                }
-            }
-            match tokio::fs::File::open(&abs).await {
-                Ok(tokio_file) => Ok(response.streaming(
-                    tokio_util::io::ReaderStream::with_capacity(tokio_file, 256 * 1024),
-                )),
-                Err(err) => Err(AppError::Io(err)),
-            }
-            .error_response_fallback()
+            serve_file(
+                &req,
+                &abs,
+                &meta,
+                if file.inline == "1" {
+                    "inline"
+                } else {
+                    "attachment"
+                },
+            )
+            .await
         }
         Err(err) => ui_auth_error(err, &req),
     }
 }
 
-/// Small helper so the Ok/Err branches above stay readable.
-trait ResponseResult {
-    fn error_response_fallback(self) -> HttpResponse;
-}
-impl ResponseResult for Result<HttpResponse, AppError> {
-    fn error_response_fallback(self) -> HttpResponse {
-        match self {
-            Ok(response) => response,
-            Err(err) => err.error_response(),
+/// Serve a resolved file path: ETag/304 validation, inline-vs-attachment
+/// disposition, inline XSS CSP for HTML/SVG, and byte-range resume support.
+/// Shared by `GET /files/download` (the owner) and
+/// `GET /files/shared/download` (internal-share recipients) so both paths
+/// behave identically.
+pub(crate) async fn serve_file(
+    req: &HttpRequest,
+    abs: &std::path::Path,
+    meta: &std::fs::Metadata,
+    disposition: &str,
+) -> HttpResponse {
+    let content_type = storage::mime_for(abs);
+    let total = meta.len();
+    // ETag + Last-Modified so repeat downloads (and range resumes
+    // after an interrupt) can be validated instead of re-transferred.
+    let etag = storage::etag_of(abs).await.unwrap_or_default();
+    if !etag.is_empty()
+        && let Some(inm) = req
+            .headers()
+            .get("If-None-Match")
+            .and_then(|v| v.to_str().ok())
+        && crate::webdav::handlers::etag_list_matches(inm, &etag)
+    {
+        let mut response = HttpResponse::NotModified();
+        response
+            .insert_header(("ETag", etag))
+            .insert_header(("Last-Modified", storage::http_date(meta)));
+        return response.finish();
+    }
+    let mut response = HttpResponse::Ok();
+    response.content_type(content_type.clone()).insert_header((
+        "Content-Disposition",
+        format!(
+            "{disposition}; filename=\"{}\"",
+            // Escape quotes so a crafted filename cannot break
+            // out of the header value.
+            abs.file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .replace('"', "\\\"")
+        ),
+    ));
+    if disposition == "inline" && storage::inline_xss_risk(&content_type) {
+        // Uploaded HTML/SVG rendered in the app origin: a script-less
+        // CSP kills the stored XSS without breaking previews
+        // (SEC-ARCH review #7).
+        response.insert_header(("Content-Security-Policy", storage::INLINE_XSS_CSP));
+    }
+    response
+        .insert_header(("ETag", etag))
+        .insert_header(("Last-Modified", storage::http_date(meta)))
+        .insert_header(("Accept-Ranges", "bytes"))
+        .insert_header(("Content-Length", total));
+    // Byte-range support so interrupted browser downloads can resume.
+    if let Some(range_value) = req.headers().get("Range").and_then(|v| v.to_str().ok())
+        && let Some(plan) = storage::parse_range(range_value, total)
+    {
+        match plan {
+            storage::RangePlan::Unsatisfiable => {
+                response.insert_header(("Content-Range", format!("bytes */{total}")));
+                response.insert_header(("Content-Length", 0));
+                return response
+                    .status(actix_web::http::StatusCode::RANGE_NOT_SATISFIABLE)
+                    .finish();
+            }
+            storage::RangePlan::Single { start, end } => {
+                let len = end - start + 1;
+                response.insert_header(("Content-Range", format!("bytes {start}-{end}/{total}")));
+                response.insert_header(("Content-Length", len));
+                let mut file = match tokio::fs::File::open(abs).await {
+                    Ok(f) => f,
+                    Err(err) => return err.error_response(),
+                };
+                use tokio::io::{AsyncReadExt, AsyncSeekExt};
+                if file.seek(std::io::SeekFrom::Start(start)).await.is_err() {
+                    return AppError::Internal("range seek failed".into()).error_response();
+                }
+                return response
+                    .status(actix_web::http::StatusCode::PARTIAL_CONTENT)
+                    .streaming(tokio_util::io::ReaderStream::with_capacity(
+                        file.take(len),
+                        256 * 1024,
+                    ));
+            }
         }
+    }
+    match tokio::fs::File::open(abs).await {
+        Ok(tokio_file) => response.streaming(tokio_util::io::ReaderStream::with_capacity(
+            tokio_file,
+            256 * 1024,
+        )),
+        Err(err) => err.error_response(),
     }
 }
 

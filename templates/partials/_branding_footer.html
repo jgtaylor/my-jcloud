@@ -1,0 +1,26 @@
+<!-- Branding footer partial (A7): app name, tagline, the public URL
+     (clickable + copy-to-clipboard) and the repository link when
+     configured. Included from the sidebar partial; the copy button is
+     wired by the shell script in base.html. -->
+<div class="rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest p-gutter-lg flex flex-col gap-gutter-sm">
+    <div class="flex flex-col gap-gutter-xs">
+        <span class="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">{{ page.app_name }}</span>
+        <span class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">{{ page.tagline }}</span>
+    </div>
+
+    {% if !page.external_url.is_empty() %}
+    <div class="flex items-center gap-gutter-xs">
+        <a href="{{ page.external_url }}" title="{{ page.external_url }}" class="min-w-0 flex-1 truncate font-mono text-mono-sm text-light-primary dark:text-dark-primary hover:underline">{{ page.external_url }}</a>
+        <button id="copy-url-btn" type="button" data-url="{{ page.external_url }}" aria-label="Copy public URL" title="Copy public URL" class="inline-flex items-center justify-center w-7 h-7 shrink-0 rounded text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high hover:text-light-on-surface dark:hover:text-dark-on-surface transition-colors duration-[100ms] ease-state-change">
+            <span class="material-symbols-outlined text-[16px]" aria-hidden="true">content_copy</span>
+        </button>
+    </div>
+    {% endif %}
+
+    {% if !page.github_url.is_empty() %}
+    <a href="{{ page.github_url }}" rel="noopener" class="inline-flex items-center gap-gutter-xs font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface transition-colors duration-[100ms] ease-state-change">
+        <span class="material-symbols-outlined text-[16px]" aria-hidden="true">code</span>
+        Source on GitHub
+    </a>
+    {% endif %}
+</div>
