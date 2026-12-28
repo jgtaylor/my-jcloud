@@ -622,3 +622,457 @@ async fn middleware_records_classified_access_events() {
         .expect("writer must exit after all senders drop")
         .expect("writer task must not panic");
 }
+
+// ---------------------------------------------------------------------------
+// B4: traffic & attack logs dashboard (src/web/admin/logs.rs).
+//
+// The `/admin/logs*` routes are not wired into `src/main.rs` until Phase 2,
+// so every test builds its own actix test app exposing the three handlers and
+// authenticates with proxy-mode headers, exactly like the production UI gate.
+// ---------------------------------------------------------------------------
+
+/// Proxy-mode identity of an admin-group member (Authelia-style headers).
+fn logs_admin_headers() -> Vec<(&'static str, &'static str)> {
+    vec![
+        ("remote-user", "logsadmin"),
+        ("remote-groups", "jcloud-admins"),
+    ]
+}
+
+/// GET request for `uri` with the given headers. A macro because the
+/// concrete request type is not nameable without a direct actix_http dep.
+macro_rules! logs_get {
+    ($uri:expr, $headers:expr) => {{
+        let mut req = actix_web::test::TestRequest::get().uri($uri);
+        let headers: &[(&str, &str)] = $headers;
+        for (name, value) in headers {
+            req = req.insert_header((*name, *value));
+        }
+        req.to_request()
+    }};
+}
+
+/// Insert one classified access row straight into `http_access_log` (the
+/// telemetry writer is not involved: these tests target the read path).
+#[allow(clippy::too_many_arguments)]
+async fn seed_access_row(
+    pool: &sqlx::SqlitePool,
+    minutes_ago: i64,
+    ip: &str,
+    method: &str,
+    path: &str,
+    status: i64,
+    traffic_class: &str,
+    attack_tag: Option<&str>,
+) {
+    let ts = (chrono::Utc::now() - chrono::Duration::minutes(minutes_ago))
+        .format("%Y-%m-%dT%H:%M:%SZ")
+        .to_string();
+    sqlx::query(
+        "INSERT INTO http_access_log (ts, ip, method, path, status, latency_ms, \
+         bytes_sent, user_agent, username, traffic_class, attack_tag) \
+         VALUES (?, ?, ?, ?, ?, 3, 100, 'test-agent', 'logsadmin', ?, ?)",
+    )
+    .bind(ts)
+    .bind(ip)
+    .bind(method)
+    .bind(path)
+    .bind(status)
+    .bind(traffic_class)
+    .bind(attack_tag)
+    .execute(pool)
+    .await
+    .expect("seed access row");
+}
+
+/// Insert one auth event straight into `auth_events`.
+async fn seed_auth_event(
+    pool: &sqlx::SqlitePool,
+    minutes_ago: i64,
+    ip: &str,
+    username: &str,
+    outcome: &str,
+) {
+    let ts = (chrono::Utc::now() - chrono::Duration::minutes(minutes_ago))
+        .format("%Y-%m-%dT%H:%M:%SZ")
+        .to_string();
+    sqlx::query(
+        "INSERT INTO auth_events (ts, ip, username, channel, outcome, detail, user_agent) \
+         VALUES (?, ?, ?, 'web_login', ?, '', 'test-agent')",
+    )
+    .bind(ts)
+    .bind(ip)
+    .bind(username)
+    .bind(outcome)
+    .execute(pool)
+    .await
+    .expect("seed auth event");
+}
+
+/// B4: every `/admin/logs*` route is admin-gated — a header-authenticated
+/// plain user gets 403, an unauthenticated caller is redirected to the login
+/// page, and the admin identity renders the dashboard.
+#[actix_web::test]
+async fn admin_logs_403_for_non_admin() {
+    let dir = temp_data_dir("logs-403");
+    let pool = db::init_pool(dir.path()).await.expect("init pool");
+    let mut config = my_jcloud::config::AppConfig::default();
+    config.auth.proxy_mode = true;
+    config.server.data_dir = dir.path().to_path_buf();
+    my_jcloud::auth::users::create_user(&pool, &config, "logsuser", "logsuser@example.com", "user")
+        .await
+        .expect("create plain user");
+
+    let app = actix_web::test::init_service(
+        actix_web::App::new()
+            .app_data(actix_web::web::Data::new(pool.clone()))
+            .app_data(actix_web::web::Data::new(config.clone()))
+            .route(
+                "/admin/logs",
+                actix_web::web::get().to(my_jcloud::web::admin::logs::logs_page),
+            )
+            .route(
+                "/admin/logs/table",
+                actix_web::web::get().to(my_jcloud::web::admin::logs::logs_table),
+            )
+            .route(
+                "/admin/logs/export",
+                actix_web::web::get().to(my_jcloud::web::admin::logs::logs_export),
+            ),
+    )
+    .await;
+
+    for uri in ["/admin/logs", "/admin/logs/table", "/admin/logs/export"] {
+        let req = logs_get!(
+            uri,
+            &[
+                ("remote-user", "logsuser"),
+                ("remote-groups", "jcloud-users")
+            ]
+        );
+        let res = actix_web::test::call_service(&app, req).await;
+        assert_eq!(res.status(), 403, "plain user must get 403 on {uri}");
+    }
+
+    // No identity at all -> the UI gate redirects to /login (302).
+    let req = logs_get!("/admin/logs", &[]);
+    let res = actix_web::test::call_service(&app, req).await;
+    assert_eq!(
+        res.status(),
+        302,
+        "unauthenticated callers must be redirected"
+    );
+
+    // The admin identity itself must render the dashboard.
+    let req = logs_get!("/admin/logs", &logs_admin_headers());
+    let res = actix_web::test::call_service(&app, req).await;
+    assert_eq!(res.status(), 200, "admin must see the logs dashboard");
+}
+
+/// B4: the dashboard computes KPI cards over in-app telemetry rows, and the
+/// HTMX table fragment honours the traffic-class and IP/path filters.
+#[actix_web::test]
+async fn admin_logs_kpis_and_filters() {
+    let dir = temp_data_dir("logs-kpis");
+    let pool = db::init_pool(dir.path()).await.expect("init pool");
+    let mut config = my_jcloud::config::AppConfig::default();
+    config.auth.proxy_mode = true;
+    config.server.data_dir = dir.path().to_path_buf();
+    my_jcloud::auth::users::create_user(
+        &pool,
+        &config,
+        "logsadmin",
+        "logsadmin@example.com",
+        "admin",
+    )
+    .await
+    .expect("create admin");
+
+    seed_access_row(&pool, 5, "10.0.0.1", "GET", "/files", 200, "web_ui", None).await;
+    seed_access_row(&pool, 4, "10.0.0.1", "GET", "/files", 200, "web_ui", None).await;
+    seed_access_row(
+        &pool,
+        3,
+        "10.0.0.2",
+        "GET",
+        "/.env",
+        404,
+        "scanner_attack",
+        Some("scanner_probe"),
+    )
+    .await;
+
+    let app = actix_web::test::init_service(
+        actix_web::App::new()
+            .app_data(actix_web::web::Data::new(pool.clone()))
+            .app_data(actix_web::web::Data::new(config.clone()))
+            .route(
+                "/admin/logs",
+                actix_web::web::get().to(my_jcloud::web::admin::logs::logs_page),
+            )
+            .route(
+                "/admin/logs/table",
+                actix_web::web::get().to(my_jcloud::web::admin::logs::logs_table),
+            ),
+    )
+    .await;
+
+    let req = logs_get!("/admin/logs", &logs_admin_headers());
+    let res = actix_web::test::call_service(&app, req).await;
+    assert_eq!(res.status(), 200);
+    let body = String::from_utf8(actix_web::test::read_body(res).await.to_vec()).expect("utf8");
+    assert!(body.contains("Total Requests"), "KPI cards must render");
+    assert!(body.contains(">3<"), "total-requests KPI must count 3 rows");
+    assert!(body.contains(">66%<"), "good-traffic KPI must render 66%");
+    assert!(
+        body.contains("scanner_probe"),
+        "attack-tag breakdown must list the tag"
+    );
+    assert!(
+        body.contains("10.0.0.2"),
+        "offending-IP breakdown must list the IP"
+    );
+
+    // class=scanner_attack keeps only the probe row in the table fragment.
+    let req = logs_get!(
+        "/admin/logs/table?class=scanner_attack",
+        &logs_admin_headers()
+    );
+    let res = actix_web::test::call_service(&app, req).await;
+    assert_eq!(res.status(), 200);
+    let body = String::from_utf8(actix_web::test::read_body(res).await.to_vec()).expect("utf8");
+    assert!(
+        body.contains("/.env"),
+        "filtered table must keep the probe row"
+    );
+    assert!(
+        !body.contains("/files"),
+        "filtered table must drop the good rows"
+    );
+    assert!(
+        body.contains("1 matched rows"),
+        "caption must report the match count"
+    );
+
+    // q=10.0.0.1 matches both good rows only.
+    let req = logs_get!("/admin/logs/table?q=10.0.0.1", &logs_admin_headers());
+    let res = actix_web::test::call_service(&app, req).await;
+    assert_eq!(res.status(), 200);
+    let body = String::from_utf8(actix_web::test::read_body(res).await.to_vec()).expect("utf8");
+    assert!(body.contains("/files"), "IP filter must keep matching rows");
+    assert!(!body.contains("/.env"), "IP filter must drop the probe row");
+}
+
+/// B4: `source=external` fuses the configured Caddy JSON proxy log into the
+/// same KPI/table pipeline; the reader classifies probe lines on the fly.
+#[actix_web::test]
+async fn admin_logs_external_caddy_json() {
+    let dir = temp_data_dir("logs-external");
+    let pool = db::init_pool(dir.path()).await.expect("init pool");
+    let mut config = my_jcloud::config::AppConfig::default();
+    config.auth.proxy_mode = true;
+    config.server.data_dir = dir.path().to_path_buf();
+    my_jcloud::auth::users::create_user(
+        &pool,
+        &config,
+        "logsadmin",
+        "logsadmin@example.com",
+        "admin",
+    )
+    .await
+    .expect("create admin");
+
+    let recent = (chrono::Utc::now() - chrono::Duration::hours(1))
+        .format("%Y-%m-%dT%H:%M:%SZ")
+        .to_string();
+    let log_path = dir.path().join("caddy.log");
+    std::fs::write(
+        &log_path,
+        format!(
+            "{{\"ts\":\"{recent}\",\"remote_ip\":\"10.0.0.7\",\"request>method\":\"GET\",\"request>uri\":\"/files\",\"status\":200,\"user_agent\":\"Nextcloud-client\",\"size\":1234}}\n\
+             {{\"ts\":\"{recent}\",\"remote_ip\":\"10.0.0.8\",\"request>method\":\"GET\",\"request>uri\":\"/.env\",\"status\":404,\"user_agent\":\"curl/8\",\"size\":0}}\n"
+        ),
+    )
+    .expect("write caddy log");
+    config.admin_logs.external_log_path = log_path.to_string_lossy().to_string();
+    config.admin_logs.external_log_format = "caddy_json".to_string();
+
+    let app = actix_web::test::init_service(
+        actix_web::App::new()
+            .app_data(actix_web::web::Data::new(pool.clone()))
+            .app_data(actix_web::web::Data::new(config.clone()))
+            .route(
+                "/admin/logs",
+                actix_web::web::get().to(my_jcloud::web::admin::logs::logs_page),
+            )
+            .route(
+                "/admin/logs/table",
+                actix_web::web::get().to(my_jcloud::web::admin::logs::logs_table),
+            ),
+    )
+    .await;
+
+    let req = logs_get!("/admin/logs/table?source=external", &logs_admin_headers());
+    let res = actix_web::test::call_service(&app, req).await;
+    assert_eq!(res.status(), 200);
+    let body = String::from_utf8(actix_web::test::read_body(res).await.to_vec()).expect("utf8");
+    assert!(
+        body.contains("10.0.0.7"),
+        "external records must reach the table"
+    );
+    assert!(body.contains("10.0.0.8"));
+    assert!(
+        body.contains("scanner_probe"),
+        "external probes must be classified on the fly"
+    );
+
+    // The dashboard must render with the external source fused in.
+    let req = logs_get!("/admin/logs?source=combined", &logs_admin_headers());
+    let res = actix_web::test::call_service(&app, req).await;
+    assert_eq!(res.status(), 200);
+    let body = String::from_utf8(actix_web::test::read_body(res).await.to_vec()).expect("utf8");
+    assert!(body.contains("Total Requests"));
+    assert!(
+        body.contains(">2<"),
+        "combined KPI must count both external records"
+    );
+}
+
+/// B4: the export endpoint honours the same filters as the table and emits
+/// the documented CSV / JSON payloads.
+#[actix_web::test]
+async fn admin_logs_csv_export() {
+    let dir = temp_data_dir("logs-export");
+    let pool = db::init_pool(dir.path()).await.expect("init pool");
+    let mut config = my_jcloud::config::AppConfig::default();
+    config.auth.proxy_mode = true;
+    config.server.data_dir = dir.path().to_path_buf();
+    my_jcloud::auth::users::create_user(
+        &pool,
+        &config,
+        "logsadmin",
+        "logsadmin@example.com",
+        "admin",
+    )
+    .await
+    .expect("create admin");
+
+    seed_access_row(&pool, 5, "10.0.0.1", "GET", "/files", 200, "web_ui", None).await;
+    seed_access_row(
+        &pool,
+        4,
+        "10.0.0.2",
+        "GET",
+        "/.env",
+        404,
+        "scanner_attack",
+        Some("scanner_probe"),
+    )
+    .await;
+
+    let app = actix_web::test::init_service(
+        actix_web::App::new()
+            .app_data(actix_web::web::Data::new(pool.clone()))
+            .app_data(actix_web::web::Data::new(config.clone()))
+            .route(
+                "/admin/logs/export",
+                actix_web::web::get().to(my_jcloud::web::admin::logs::logs_export),
+            ),
+    )
+    .await;
+
+    let req = logs_get!("/admin/logs/export?format=csv", &logs_admin_headers());
+    let res = actix_web::test::call_service(&app, req).await;
+    assert_eq!(res.status(), 200);
+    let content_type = res
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .to_string();
+    assert!(
+        content_type.starts_with("text/csv"),
+        "csv export content type, got {content_type}"
+    );
+    let body = String::from_utf8(actix_web::test::read_body(res).await.to_vec()).expect("utf8");
+    assert!(
+        body.starts_with("ts,ip,method,path,status,latency_ms,bytes_sent,user_agent,username,traffic_class,attack_tag,source\n"),
+        "csv header row"
+    );
+    assert!(body.contains("/.env"));
+    assert!(body.contains("scanner_probe"));
+    assert!(body.contains("in-app"));
+
+    // The export honours the same filters as the table.
+    let req = logs_get!(
+        "/admin/logs/export?format=csv&class=web_ui",
+        &logs_admin_headers()
+    );
+    let res = actix_web::test::call_service(&app, req).await;
+    assert_eq!(res.status(), 200);
+    let body = String::from_utf8(actix_web::test::read_body(res).await.to_vec()).expect("utf8");
+    assert!(body.contains("/files"));
+    assert!(
+        !body.contains("/.env"),
+        "filtered export must drop the probe row"
+    );
+
+    // JSON export parses and carries both rows.
+    let req = logs_get!("/admin/logs/export?format=json", &logs_admin_headers());
+    let res = actix_web::test::call_service(&app, req).await;
+    assert_eq!(res.status(), 200);
+    let body = String::from_utf8(actix_web::test::read_body(res).await.to_vec()).expect("utf8");
+    let parsed: serde_json::Value = serde_json::from_str(&body).expect("valid json export");
+    assert_eq!(parsed.as_array().expect("json array").len(), 2);
+}
+
+/// B4: the login-analysis panel aggregates `auth_events` — outcome counts by
+/// channel, top failed usernames/IPs — and feeds the auth-failure KPI.
+#[actix_web::test]
+async fn admin_logs_login_analysis() {
+    let dir = temp_data_dir("logs-login");
+    let pool = db::init_pool(dir.path()).await.expect("init pool");
+    let mut config = my_jcloud::config::AppConfig::default();
+    config.auth.proxy_mode = true;
+    config.server.data_dir = dir.path().to_path_buf();
+    my_jcloud::auth::users::create_user(
+        &pool,
+        &config,
+        "logsadmin",
+        "logsadmin@example.com",
+        "admin",
+    )
+    .await
+    .expect("create admin");
+
+    seed_auth_event(&pool, 10, "10.0.0.9", "mallory", "failure").await;
+    seed_auth_event(&pool, 9, "10.0.0.9", "mallory", "failure").await;
+    seed_auth_event(&pool, 8, "10.0.0.1", "logsadmin", "success").await;
+
+    let app = actix_web::test::init_service(
+        actix_web::App::new()
+            .app_data(actix_web::web::Data::new(pool.clone()))
+            .app_data(actix_web::web::Data::new(config.clone()))
+            .route(
+                "/admin/logs",
+                actix_web::web::get().to(my_jcloud::web::admin::logs::logs_page),
+            ),
+    )
+    .await;
+
+    let req = logs_get!("/admin/logs", &logs_admin_headers());
+    let res = actix_web::test::call_service(&app, req).await;
+    assert_eq!(res.status(), 200);
+    let body = String::from_utf8(actix_web::test::read_body(res).await.to_vec()).expect("utf8");
+    assert!(body.contains("Login Analysis"), "panel must render");
+    assert!(
+        body.contains("2 auth failures in window"),
+        "auth-failure KPI must count failures"
+    );
+    assert!(
+        body.contains("web_login"),
+        "outcomes by channel must render"
+    );
+    assert!(body.contains("mallory"), "top failed username must render");
+    assert!(body.contains("10.0.0.9"), "top failing IP must render");
+}

@@ -1,0 +1,335 @@
+{% extends "base.html" %}
+
+{% block title %}Traffic &amp; Attack Logs — my-jcloud{% endblock %}
+
+{% block breadcrumb %}
+<nav aria-label="Breadcrumb">
+    <ol class="flex flex-wrap items-center gap-gutter-xs">
+        <li class="inline-flex items-center gap-gutter-xs">
+            <a href="/files?dir=" class="inline-flex items-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low hover:text-light-on-surface dark:hover:text-dark-on-surface transition-colors duration-[100ms] ease-state-change">
+                <span class="material-symbols-outlined text-[18px] text-light-primary dark:text-dark-primary" aria-hidden="true">hard_drive</span>
+                <span class="font-body text-body-sm whitespace-nowrap">All Files</span>
+            </a>
+            <span class="material-symbols-outlined text-[16px] text-light-on-surface-variant dark:text-dark-on-surface-variant" aria-hidden="true">chevron_right</span>
+        </li>
+        <li class="inline-flex items-center gap-gutter-xs">
+            <a href="/admin" class="inline-flex items-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low hover:text-light-on-surface dark:hover:text-dark-on-surface transition-colors duration-[100ms] ease-state-change">
+                <span class="material-symbols-outlined text-[18px] text-light-primary dark:text-dark-primary" aria-hidden="true">admin_panel_settings</span>
+                <span class="font-body text-body-sm whitespace-nowrap">Admin</span>
+            </a>
+            <span class="material-symbols-outlined text-[16px] text-light-on-surface-variant dark:text-dark-on-surface-variant" aria-hidden="true">chevron_right</span>
+        </li>
+        <li aria-current="page" class="inline-flex items-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded bg-light-surface-container-low dark:bg-dark-surface-container-low">
+            <span class="font-label text-label-lg text-light-on-surface dark:text-dark-on-surface whitespace-nowrap">Traffic &amp; Attack Logs</span>
+        </li>
+    </ol>
+</nav>
+{% endblock %}
+
+{% block content %}
+{% include "partials/_admin_nav.html" %}
+
+<!-- Page heading -->
+<div class="flex flex-col gap-gutter-xs">
+    <h1 class="font-headline text-headline-lg text-light-on-surface dark:text-dark-on-surface text-balance">Traffic &amp; Attack Logs</h1>
+    <p class="font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant text-pretty">Request telemetry, attack tagging, login analysis and proxy-log fusion for the last {{ window }}.</p>
+</div>
+
+{% if !external_warning.is_empty() %}
+<div id="logs-warning" role="status" class="rounded border border-light-error dark:border-dark-error bg-light-error-container dark:bg-dark-error-container px-gutter-lg py-gutter-md flex items-center gap-gutter-sm">
+    <span class="material-symbols-outlined text-[18px] text-light-on-error-container dark:text-dark-on-error-container" aria-hidden="true">error</span>
+    <span class="font-body text-body-md text-light-on-error-container dark:text-dark-on-error-container">{{ external_warning }}</span>
+</div>
+{% endif %}
+
+<!-- KPI cards -->
+<section aria-label="Traffic key metrics" class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-5 gap-gutter-lg items-stretch">
+    <div class="h-full rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest p-gutter-lg flex flex-col justify-between gap-gutter-sm">
+        <div class="flex items-center justify-between gap-gutter-sm">
+            <span class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Total Requests</span>
+            <span class="material-symbols-outlined text-[18px] text-light-primary dark:text-dark-primary" aria-hidden="true">monitoring</span>
+        </div>
+        <div class="flex items-baseline justify-between gap-gutter-sm">
+            <span class="font-headline text-headline-lg tabular-nums text-light-on-surface dark:text-dark-on-surface">{{ kpis.total }}</span>
+            <span class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">last {{ window }}</span>
+        </div>
+    </div>
+    <div class="h-full rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest p-gutter-lg flex flex-col justify-between gap-gutter-sm">
+        <div class="flex items-center justify-between gap-gutter-sm">
+            <span class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Good vs Bad</span>
+            <span class="material-symbols-outlined text-[18px] text-light-primary dark:text-dark-primary" aria-hidden="true">check_circle</span>
+        </div>
+        <div class="flex items-baseline justify-between gap-gutter-sm">
+            <span class="font-headline text-headline-lg tabular-nums text-light-on-surface dark:text-dark-on-surface">{{ kpis.good_pct }}%</span>
+            <span class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">good · {{ kpis.bad }} bad</span>
+        </div>
+    </div>
+    <div class="h-full rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest p-gutter-lg flex flex-col justify-between gap-gutter-sm">
+        <div class="flex items-center justify-between gap-gutter-sm">
+            <span class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Attack Requests</span>
+            <span class="material-symbols-outlined text-[18px] text-light-error dark:text-dark-error" aria-hidden="true">bolt</span>
+        </div>
+        <div class="flex items-baseline justify-between gap-gutter-sm">
+            <span class="font-headline text-headline-lg tabular-nums text-light-on-surface dark:text-dark-on-surface">{{ kpis.attacks }}</span>
+            <span class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">tagged</span>
+        </div>
+    </div>
+    <div class="h-full rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest p-gutter-lg flex flex-col justify-between gap-gutter-sm">
+        <div class="flex items-center justify-between gap-gutter-sm">
+            <span class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">4xx / 5xx</span>
+            <span class="material-symbols-outlined text-[18px] text-light-tertiary dark:text-dark-tertiary" aria-hidden="true">error</span>
+        </div>
+        <div class="flex items-baseline justify-between gap-gutter-sm">
+            <span class="font-headline text-headline-lg tabular-nums text-light-on-surface dark:text-dark-on-surface">{{ kpis.c4 }} / {{ kpis.c5 }}</span>
+            <span class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">client / server</span>
+        </div>
+    </div>
+    <div class="h-full rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest p-gutter-lg flex flex-col justify-between gap-gutter-sm">
+        <div class="flex items-center justify-between gap-gutter-sm">
+            <span class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Auth Failures</span>
+            <span class="material-symbols-outlined text-[18px] text-light-error dark:text-dark-error" aria-hidden="true">lock</span>
+        </div>
+        <div class="flex items-baseline justify-between gap-gutter-sm">
+            <span class="font-headline text-headline-lg tabular-nums text-light-on-surface dark:text-dark-on-surface">{{ kpis.auth_failures }}</span>
+            <span class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">last {{ window }}</span>
+        </div>
+    </div>
+</section>
+
+<!-- Breakdowns -->
+<section class="grid grid-cols-1 lg:grid-cols-3 gap-gutter-lg items-start" aria-label="Traffic breakdowns">
+    <div class="rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest p-gutter-lg flex flex-col gap-gutter-md">
+        <h2 class="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">Traffic Classes</h2>
+        {% if classes.is_empty() %}
+        <p class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">No traffic recorded in this window.</p>
+        {% else %}
+        <ul class="flex flex-col gap-gutter-sm">
+            {% for c in classes %}
+            <li class="flex items-center justify-between gap-gutter-sm">
+                <a href="/admin/logs?source={{ source }}&window={{ window }}&class={{ c.traffic_class }}{% if !tag.is_empty() %}&tag={{ tag }}{% endif %}{% if !status.is_empty() %}&status={{ status }}{% endif %}{% if !q.is_empty() %}&q={{ q }}{% endif %}"
+                   class="font-body text-body-sm text-light-primary dark:text-dark-primary hover:underline">{{ c.traffic_class }}</a>
+                <span class="font-mono text-mono-sm tabular-nums text-light-on-surface-variant dark:text-dark-on-surface-variant">{{ c.count }}</span>
+            </li>
+            {% endfor %}
+        </ul>
+        {% endif %}
+    </div>
+    <div class="rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest p-gutter-lg flex flex-col gap-gutter-md">
+        <h2 class="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">Attack Tags</h2>
+        {% if tags.is_empty() %}
+        <p class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">No attack-tagged requests in this window.</p>
+        {% else %}
+        <ul class="flex flex-col gap-gutter-sm">
+            {% for t in tags %}
+            <li class="flex items-center justify-between gap-gutter-sm">
+                <a href="/admin/logs?source={{ source }}&window={{ window }}&tag={{ t.attack_tag }}{% if !class.is_empty() %}&class={{ class }}{% endif %}{% if !status.is_empty() %}&status={{ status }}{% endif %}{% if !q.is_empty() %}&q={{ q }}{% endif %}"
+                   class="font-body text-body-sm text-light-primary dark:text-dark-primary hover:underline">{{ t.attack_tag }}</a>
+                <span class="font-mono text-mono-sm tabular-nums text-light-on-surface-variant dark:text-dark-on-surface-variant">{{ t.count }}</span>
+            </li>
+            {% endfor %}
+        </ul>
+        {% endif %}
+    </div>
+    <div class="rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest p-gutter-lg flex flex-col gap-gutter-md">
+        <h2 class="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">Top Offending IPs</h2>
+        {% if top_ips.is_empty() %}
+        <p class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">No attack traffic in this window.</p>
+        {% else %}
+        <ul class="flex flex-col gap-gutter-sm">
+            {% for ip in top_ips %}
+            <li class="flex items-center justify-between gap-gutter-sm">
+                <a href="/admin/logs?source={{ source }}&window={{ window }}&q={{ ip.ip }}{% if !class.is_empty() %}&class={{ class }}{% endif %}{% if !tag.is_empty() %}&tag={{ tag }}{% endif %}{% if !status.is_empty() %}&status={{ status }}{% endif %}"
+                   class="font-mono text-mono-sm text-light-primary dark:text-dark-primary hover:underline">{{ ip.ip }}</a>
+                <span class="font-mono text-mono-sm tabular-nums text-light-on-surface-variant dark:text-dark-on-surface-variant">{{ ip.attacks }} attacks / {{ ip.hits }} hits</span>
+            </li>
+            {% endfor %}
+        </ul>
+        {% endif %}
+    </div>
+</section>
+
+<!-- Login analysis -->
+<section aria-labelledby="login-analysis-heading" class="rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest p-gutter-lg flex flex-col gap-gutter-md">
+    <div class="flex flex-wrap items-center justify-between gap-gutter-md">
+        <h2 id="login-analysis-heading" class="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">Login Analysis &amp; Reporting</h2>
+        <span class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">{{ kpis.auth_failures }} auth failures in window</span>
+    </div>
+    <div class="grid grid-cols-1 lg:grid-cols-3 gap-gutter-lg">
+        <div class="flex flex-col gap-gutter-sm">
+            <h3 class="font-label text-label-lg text-light-on-surface dark:text-dark-on-surface">Outcomes by channel</h3>
+            {% if login.outcomes.is_empty() %}
+            <p class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">No authentication events in this window.</p>
+            {% else %}
+            <ul class="flex flex-col gap-gutter-xs">
+                {% for (channel, outcome, count) in login.outcomes %}
+                <li class="flex items-center justify-between gap-gutter-sm">
+                    <span class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">{{ channel }} · {{ outcome }}</span>
+                    <span class="font-mono text-mono-sm tabular-nums text-light-on-surface dark:text-dark-on-surface">{{ count }}</span>
+                </li>
+                {% endfor %}
+            </ul>
+            {% endif %}
+        </div>
+        <div class="flex flex-col gap-gutter-sm">
+            <h3 class="font-label text-label-lg text-light-on-surface dark:text-dark-on-surface">Top failed usernames</h3>
+            {% if login.top_users.is_empty() %}
+            <p class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">No failed logins.</p>
+            {% else %}
+            <ul class="flex flex-col gap-gutter-xs">
+                {% for (username, count) in login.top_users %}
+                <li class="flex items-center justify-between gap-gutter-sm">
+                    <span class="font-body text-body-sm text-light-on-surface dark:text-dark-on-surface">{{ username }}</span>
+                    <span class="font-mono text-mono-sm tabular-nums text-light-on-surface-variant dark:text-dark-on-surface-variant">{{ count }}</span>
+                </li>
+                {% endfor %}
+            </ul>
+            {% endif %}
+        </div>
+        <div class="flex flex-col gap-gutter-sm">
+            <h3 class="font-label text-label-lg text-light-on-surface dark:text-dark-on-surface">Top failing IPs</h3>
+            {% if login.top_ips.is_empty() %}
+            <p class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">No failed logins.</p>
+            {% else %}
+            <ul class="flex flex-col gap-gutter-xs">
+                {% for (ip, count) in login.top_ips %}
+                <li class="flex items-center justify-between gap-gutter-sm">
+                    <a href="/admin/logs?source={{ source }}&window={{ window }}&q={{ ip }}" class="font-mono text-mono-sm text-light-primary dark:text-dark-primary hover:underline">{{ ip }}</a>
+                    <span class="font-mono text-mono-sm tabular-nums text-light-on-surface-variant dark:text-dark-on-surface-variant">{{ count }}</span>
+                </li>
+                {% endfor %}
+            </ul>
+            {% endif %}
+        </div>
+    </div>
+    <div class="flex flex-col gap-gutter-sm">
+        <h3 class="font-label text-label-lg text-light-on-surface dark:text-dark-on-surface">Recent auth events</h3>
+        {% if login.recent.is_empty() %}
+        <p class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">No authentication events in this window.</p>
+        {% else %}
+        <div class="w-full overflow-x-auto rounded-md border border-light-outline-variant dark:border-dark-outline-variant">
+            <table class="w-full text-left border-collapse">
+                <thead>
+                    <tr class="bg-light-surface-container-low dark:bg-dark-surface-container-low">
+                        <th scope="col" class="px-gutter-lg py-gutter-md"><span class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Time</span></th>
+                        <th scope="col" class="px-gutter-lg py-gutter-md"><span class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">IP</span></th>
+                        <th scope="col" class="px-gutter-lg py-gutter-md"><span class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">User</span></th>
+                        <th scope="col" class="px-gutter-lg py-gutter-md"><span class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Channel</span></th>
+                        <th scope="col" class="px-gutter-lg py-gutter-md"><span class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Outcome</span></th>
+                    </tr>
+                </thead>
+                <tbody class="divide-y divide-light-outline-variant dark:divide-dark-outline-variant">
+                    {% for (ts, ip, username, channel, outcome) in login.recent %}
+                    <tr>
+                        <td class="px-gutter-lg py-gutter-md whitespace-nowrap"><span class="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">{{ ts }}</span></td>
+                        <td class="px-gutter-lg py-gutter-md whitespace-nowrap"><span class="font-mono text-mono-sm text-light-on-surface dark:text-dark-on-surface">{{ ip }}</span></td>
+                        <td class="px-gutter-lg py-gutter-md whitespace-nowrap"><span class="font-body text-body-sm text-light-on-surface dark:text-dark-on-surface">{{ username }}</span></td>
+                        <td class="px-gutter-lg py-gutter-md whitespace-nowrap"><span class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">{{ channel }}</span></td>
+                        <td class="px-gutter-lg py-gutter-md whitespace-nowrap">
+                            {% if outcome == "success" %}
+                            <span class="inline-flex items-center px-gutter-sm py-gutter-xs rounded-sm bg-light-secondary-container dark:bg-dark-secondary-container text-light-on-secondary-container dark:text-dark-on-secondary-container">
+                                <span class="font-label text-label-md">success</span>
+                            </span>
+                            {% else %}
+                            <span class="inline-flex items-center px-gutter-sm py-gutter-xs rounded-sm bg-light-error-container dark:bg-dark-error-container text-light-on-error-container dark:text-dark-on-error-container">
+                                <span class="font-label text-label-md">{{ outcome }}</span>
+                            </span>
+                            {% endif %}
+                        </td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% endif %}
+    </div>
+</section>
+
+<!-- Filter bar + export -->
+<section aria-labelledby="logs-filter-heading" class="rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest p-gutter-lg flex flex-col gap-gutter-md">
+    <div class="flex flex-wrap items-center justify-between gap-gutter-md">
+        <h2 id="logs-filter-heading" class="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">Request Log</h2>
+        <div class="flex items-center gap-gutter-sm">
+            <a href="/admin/logs/export?format=csv&source={{ source }}&window={{ window }}{% if !class.is_empty() %}&class={{ class }}{% endif %}{% if !tag.is_empty() %}&tag={{ tag }}{% endif %}{% if !status.is_empty() %}&status={{ status }}{% endif %}{% if !q.is_empty() %}&q={{ q }}{% endif %}"
+               class="inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-high transition-colors duration-[100ms] ease-state-change">
+                <span class="material-symbols-outlined text-[18px]" aria-hidden="true">download</span>
+                <span class="font-label text-label-md whitespace-nowrap">CSV</span>
+            </a>
+            <a href="/admin/logs/export?format=json&source={{ source }}&window={{ window }}{% if !class.is_empty() %}&class={{ class }}{% endif %}{% if !tag.is_empty() %}&tag={{ tag }}{% endif %}{% if !status.is_empty() %}&status={{ status }}{% endif %}{% if !q.is_empty() %}&q={{ q }}{% endif %}"
+               class="inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-high transition-colors duration-[100ms] ease-state-change">
+                <span class="material-symbols-outlined text-[18px]" aria-hidden="true">download</span>
+                <span class="font-label text-label-md whitespace-nowrap">JSON</span>
+            </a>
+        </div>
+    </div>
+    <form id="logs-filter" hx-get="/admin/logs/table" hx-target="#logs-table" hx-trigger="change" hx-swap="outerHTML"
+          class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-gutter-md items-end">
+        <input type="hidden" name="page" value="1">
+        <div class="flex flex-col gap-gutter-xs">
+            <label for="filter-source" class="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">Source</label>
+            <select id="filter-source" name="source" class="w-full px-gutter-md py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest text-body-md font-body text-light-on-surface dark:text-dark-on-surface focus:border-light-primary dark:focus:border-dark-primary focus:outline-none">
+                <option value="in_app" {% if source == "in_app" %}selected{% endif %}>In-App Live</option>
+                <option value="external" {% if source == "external" %}selected{% endif %}>External Proxy Log</option>
+                <option value="combined" {% if source == "combined" %}selected{% endif %}>Combined</option>
+            </select>
+        </div>
+        <div class="flex flex-col gap-gutter-xs">
+            <label for="filter-window" class="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">Window</label>
+            <select id="filter-window" name="window" class="w-full px-gutter-md py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest text-body-md font-body text-light-on-surface dark:text-dark-on-surface focus:border-light-primary dark:focus:border-dark-primary focus:outline-none">
+                <option value="1h" {% if window == "1h" %}selected{% endif %}>1 h</option>
+                <option value="24h" {% if window == "24h" %}selected{% endif %}>24 h</option>
+                <option value="7d" {% if window == "7d" %}selected{% endif %}>7 d</option>
+                <option value="30d" {% if window == "30d" %}selected{% endif %}>30 d</option>
+            </select>
+        </div>
+        <div class="flex flex-col gap-gutter-xs">
+            <label for="filter-class" class="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">Traffic Class</label>
+            <select id="filter-class" name="class" class="w-full px-gutter-md py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest text-body-md font-body text-light-on-surface dark:text-dark-on-surface focus:border-light-primary dark:focus:border-dark-primary focus:outline-none">
+                <option value="" {% if class.is_empty() %}selected{% endif %}>Any</option>
+                <option value="scanner_attack" {% if class == "scanner_attack" %}selected{% endif %}>scanner_attack</option>
+                <option value="webdav_sync" {% if class == "webdav_sync" %}selected{% endif %}>webdav_sync</option>
+                <option value="ocs_api" {% if class == "ocs_api" %}selected{% endif %}>ocs_api</option>
+                <option value="public_share" {% if class == "public_share" %}selected{% endif %}>public_share</option>
+                <option value="wopi" {% if class == "wopi" %}selected{% endif %}>wopi</option>
+                <option value="auth" {% if class == "auth" %}selected{% endif %}>auth</option>
+                <option value="health" {% if class == "health" %}selected{% endif %}>health</option>
+                <option value="web_ui" {% if class == "web_ui" %}selected{% endif %}>web_ui</option>
+                <option value="other" {% if class == "other" %}selected{% endif %}>other</option>
+            </select>
+        </div>
+        <div class="flex flex-col gap-gutter-xs">
+            <label for="filter-tag" class="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">Attack Tag</label>
+            <select id="filter-tag" name="tag" class="w-full px-gutter-md py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest text-body-md font-body text-light-on-surface dark:text-dark-on-surface focus:border-light-primary dark:focus:border-dark-primary focus:outline-none">
+                <option value="" {% if tag.is_empty() %}selected{% endif %}>Any</option>
+                <option value="path_traversal" {% if tag == "path_traversal" %}selected{% endif %}>path_traversal</option>
+                <option value="sqli_probe" {% if tag == "sqli_probe" %}selected{% endif %}>sqli_probe</option>
+                <option value="xss_probe" {% if tag == "xss_probe" %}selected{% endif %}>xss_probe</option>
+                <option value="scanner_probe" {% if tag == "scanner_probe" %}selected{% endif %}>scanner_probe</option>
+                <option value="bad_bot" {% if tag == "bad_bot" %}selected{% endif %}>bad_bot</option>
+                <option value="auth_bruteforce" {% if tag == "auth_bruteforce" %}selected{% endif %}>auth_bruteforce</option>
+            </select>
+        </div>
+        <div class="flex flex-col gap-gutter-xs">
+            <label for="filter-status" class="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">Status</label>
+            <select id="filter-status" name="status" class="w-full px-gutter-md py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest text-body-md font-body text-light-on-surface dark:text-dark-on-surface focus:border-light-primary dark:focus:border-dark-primary focus:outline-none">
+                <option value="" {% if status.is_empty() %}selected{% endif %}>Any</option>
+                <option value="2xx" {% if status == "2xx" %}selected{% endif %}>2xx</option>
+                <option value="3xx" {% if status == "3xx" %}selected{% endif %}>3xx</option>
+                <option value="4xx" {% if status == "4xx" %}selected{% endif %}>4xx</option>
+                <option value="5xx" {% if status == "5xx" %}selected{% endif %}>5xx</option>
+            </select>
+        </div>
+        <div class="flex flex-col gap-gutter-xs">
+            <label for="filter-q" class="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">IP / Path search</label>
+            <input id="filter-q" type="search" name="q" value="{{ q }}" placeholder="e.g. 203.0.113"
+                   class="w-full px-gutter-md py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest text-body-md font-body text-light-on-surface dark:text-dark-on-surface placeholder:text-light-on-surface-variant dark:placeholder:text-dark-on-surface-variant focus:border-light-primary dark:focus:border-dark-primary focus:outline-none">
+        </div>
+    </form>
+</section>
+
+<!-- HTMX-loaded request table -->
+<div id="logs-table"
+     hx-get="/admin/logs/table?source={{ source }}&window={{ window }}{% if !class.is_empty() %}&class={{ class }}{% endif %}{% if !tag.is_empty() %}&tag={{ tag }}{% endif %}{% if !status.is_empty() %}&status={{ status }}{% endif %}{% if !q.is_empty() %}&q={{ q }}{% endif %}"
+     hx-trigger="load" hx-swap="outerHTML">
+    <p class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Loading request log…</p>
+</div>
+{% endblock %}
