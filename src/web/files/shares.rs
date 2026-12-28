@@ -664,7 +664,7 @@ pub async fn shared_with_me(
             .await;
             match result {
                 Ok(rows) => crate::web::render(SharedWithMeTemplate {
-                    page: PageContext::from_user_with_config(&user, "files", &config),
+                    page: PageContext::from_user_with_config(&user, "shared", &config),
                     rows,
                 }),
                 Err(err) => err.error_response(),

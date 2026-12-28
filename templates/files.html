@@ -1,6 +1,14 @@
 {% extends "base.html" %}
 {% block title %}Files — my-jcloud{% endblock %}
 
+{% block main_class %}
+{# A7: full-viewport workspace — the files page fills the pane instead of
+   the centered reading column. The tree page manages its own scrolling;
+   the section-level overflow-y-auto below is the interim safety net until
+   A8 restructures the two panes to fill the height. #}
+<main class="flex-1 min-h-0 flex flex-col overflow-hidden p-gutter-md">
+{% endblock %}
+
 {% block breadcrumb %}
 <nav aria-label="Breadcrumb">
     <ol class="flex flex-wrap items-center gap-gutter-xs">
@@ -13,7 +21,7 @@
 {% endblock %}
 
 {% block content %}
-<section x-data="filesTree()" x-init="startTree('{{ initial_dir }}')" @keydown.escape.window="onEscape()" class="flex flex-col gap-gutter-lg">
+<section x-data="filesTree()" x-init="startTree('{{ initial_dir }}')" @keydown.escape.window="onEscape()" class="flex-1 min-h-0 flex flex-col gap-gutter-lg overflow-y-auto">
     <!-- Page heading & toolbar -->
     <div class="flex flex-col md:flex-row md:items-center md:justify-between gap-gutter-lg">
         <div class="flex flex-col gap-gutter-xs">

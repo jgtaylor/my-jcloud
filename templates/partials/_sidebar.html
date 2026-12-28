@@ -1,0 +1,147 @@
+<!-- Sidebar partial (A7): brand, primary navigation, storage quota and
+     branding footer. Included by base.html; shares the parent template's
+     context (the page variable). The nav item classes are hoisted into
+     let bindings so the active/idle styling has exactly one source of
+     truth. -->
+<aside id="sidebar" class="fixed inset-y-0 left-0 z-40 w-[260px] shrink-0 flex flex-col justify-between border-r border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low transform -translate-x-full lg:translate-x-0 lg:static transition-transform duration-[180ms] ease-surface-enter">
+    {% let nav_active = "flex items-center gap-gutter-md px-gutter-md py-gutter-sm rounded bg-light-secondary-container dark:bg-dark-secondary-container text-light-on-secondary-container dark:text-dark-on-secondary-container transition-colors duration-[100ms] ease-state-change" %}
+    {% let nav_idle = "flex items-center gap-gutter-md px-gutter-md py-gutter-sm rounded text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high hover:text-light-on-surface dark:hover:text-dark-on-surface transition-colors duration-[100ms] ease-state-change" %}
+
+    <div class="flex flex-col gap-gutter-xl p-gutter-xl overflow-y-auto">
+        <!-- Brand -->
+        <div class="flex items-center justify-between">
+            <a href="/files" class="flex items-center gap-gutter-md focus-visible:outline focus-visible:outline-2 focus-visible:outline-light-primary dark:focus-visible:outline-dark-primary rounded">
+                <span class="inline-flex items-center justify-center w-9 h-9 rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary">
+                    <span class="material-symbols-outlined text-[20px]" aria-hidden="true">cloud_done</span>
+                </span>
+                <div class="flex flex-col">
+                    <span class="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">{{ page.app_name }}</span>
+                    <span class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">{{ page.tagline }}</span>
+                </div>
+            </a>
+            <button id="close-sidebar-btn" type="button" aria-label="Close navigation" class="lg:hidden inline-flex items-center justify-center w-8 h-8 rounded text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high">
+                <span class="material-symbols-outlined text-[20px]" aria-hidden="true">close</span>
+            </button>
+        </div>
+
+        <!-- Primary navigation -->
+        <nav aria-label="Main navigation" class="flex flex-col gap-gutter-xs">
+            {% if page.active_nav == "files" %}
+            <a href="/files" aria-current="page" class="{{ nav_active }}">
+                <span class="material-symbols-outlined text-[20px]" style="font-variation-settings: 'FILL' 1;" aria-hidden="true">folder</span>
+                <span class="font-label text-label-lg whitespace-nowrap">Files</span>
+            </a>
+            {% else %}
+            <a href="/files" class="{{ nav_idle }}">
+                <span class="material-symbols-outlined text-[20px]" aria-hidden="true">folder</span>
+                <span class="font-label text-label-lg whitespace-nowrap">Files</span>
+            </a>
+            {% endif %}
+            {% if page.active_nav == "shared" %}
+            <a href="/files/shared" aria-current="page" class="{{ nav_active }}">
+                <span class="material-symbols-outlined text-[20px]" style="font-variation-settings: 'FILL' 1;" aria-hidden="true">group</span>
+                <span class="font-label text-label-lg whitespace-nowrap">Shared with Me</span>
+            </a>
+            {% else %}
+            <a href="/files/shared" class="{{ nav_idle }}">
+                <span class="material-symbols-outlined text-[20px]" aria-hidden="true">group</span>
+                <span class="font-label text-label-lg whitespace-nowrap">Shared with Me</span>
+            </a>
+            {% endif %}
+            {% if page.active_nav == "trash" %}
+            <a href="/files/trash" aria-current="page" class="{{ nav_active }}">
+                <span class="material-symbols-outlined text-[20px]" style="font-variation-settings: 'FILL' 1;" aria-hidden="true">delete</span>
+                <span class="font-label text-label-lg whitespace-nowrap">Trash</span>
+            </a>
+            {% else %}
+            <a href="/files/trash" class="{{ nav_idle }}">
+                <span class="material-symbols-outlined text-[20px]" aria-hidden="true">delete</span>
+                <span class="font-label text-label-lg whitespace-nowrap">Trash</span>
+            </a>
+            {% endif %}
+            {% if page.active_nav == "settings" %}
+            <a href="/settings" aria-current="page" class="{{ nav_active }}">
+                <span class="material-symbols-outlined text-[20px]" style="font-variation-settings: 'FILL' 1;" aria-hidden="true">settings</span>
+                <span class="font-label text-label-lg whitespace-nowrap">Settings</span>
+            </a>
+            {% else %}
+            <a href="/settings" class="{{ nav_idle }}">
+                <span class="material-symbols-outlined text-[20px]" aria-hidden="true">settings</span>
+                <span class="font-label text-label-lg whitespace-nowrap">Settings</span>
+            </a>
+            {% endif %}
+            {% if page.active_nav == "help" %}
+            <a href="/help" aria-current="page" class="{{ nav_active }}">
+                <span class="material-symbols-outlined text-[20px]" style="font-variation-settings: 'FILL' 1;" aria-hidden="true">help</span>
+                <span class="font-label text-label-lg whitespace-nowrap">Help</span>
+            </a>
+            {% else %}
+            <a href="/help" class="{{ nav_idle }}">
+                <span class="material-symbols-outlined text-[20px]" aria-hidden="true">help</span>
+                <span class="font-label text-label-lg whitespace-nowrap">Help</span>
+            </a>
+            {% endif %}
+            {% if page.is_admin %}
+            {% if page.active_nav == "admin" %}
+            <a href="/admin" aria-current="page" class="{{ nav_active }}">
+                <span class="material-symbols-outlined text-[20px]" style="font-variation-settings: 'FILL' 1;" aria-hidden="true">admin_panel_settings</span>
+                <span class="font-label text-label-lg whitespace-nowrap">Admin Console</span>
+            </a>
+            {% else %}
+            <a href="/admin" class="{{ nav_idle }}">
+                <span class="material-symbols-outlined text-[20px]" aria-hidden="true">admin_panel_settings</span>
+                <span class="font-label text-label-lg whitespace-nowrap">Admin Console</span>
+            </a>
+            {% endif %}
+            {% endif %}
+        </nav>
+    </div>
+
+    <div class="p-gutter-xl flex flex-col gap-gutter-md">
+        <!-- Storage quota progress widget -->
+        <div class="rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest p-gutter-lg flex flex-col gap-gutter-sm">
+            <div class="flex items-center justify-between gap-gutter-sm">
+                <div class="flex items-center gap-gutter-xs">
+                    <span class="material-symbols-outlined text-[18px] text-light-primary dark:text-dark-primary" aria-hidden="true">database</span>
+                    <span class="font-label text-label-lg text-light-on-surface dark:text-dark-on-surface">Storage</span>
+                </div>
+                {% if page.quota_percent < 0 %}
+                <span class="font-mono text-mono-sm text-light-primary dark:text-dark-primary">Unlimited</span>
+                {% elif page.over_quota %}
+                <span class="font-mono text-mono-sm tabular-nums text-light-error dark:text-dark-error">over quota</span>
+                {% else %}
+                <span class="font-mono text-mono-sm tabular-nums text-light-primary dark:text-dark-primary">{{ page.quota_percent }}%</span>
+                {% endif %}
+            </div>
+
+            {% if page.quota_percent >= 0 %}
+            <div class="w-full h-2 rounded-full bg-light-surface-container-highest dark:bg-dark-surface-container-highest overflow-hidden" role="progressbar" {% if page.over_quota %}aria-valuenow="100" title="Over quota: {{ page.used_display }} of {{ page.quota_display }} — uploads are rejected until usage drops below {{ page.quota_display }}"{% else %}aria-valuenow="{{ page.quota_percent }}" title="{{ page.used_display }} of {{ page.quota_display }} used ({{ page.quota_percent }}%)"{% endif %} aria-valuemin="0" aria-valuemax="100" aria-label="Storage quota used">
+                {% if page.over_quota %}
+                <div class="h-full rounded-full bg-light-error dark:bg-dark-error" style="width: 100%;"></div>
+                {% else %}
+                <div class="h-full rounded-full bg-light-primary dark:bg-dark-primary" style="width: {{ page.quota_percent }}%;"></div>
+                {% endif %}
+            </div>
+            {% endif %}
+
+            <div class="flex flex-col gap-gutter-xs">
+                {% if page.over_quota %}
+                <span class="font-body text-body-sm tabular-nums text-light-error dark:text-dark-error">{{ page.used_display }} of {{ page.quota_display }} used — over quota</span>
+                {% else %}
+                <span class="font-body text-body-sm tabular-nums text-light-on-surface dark:text-dark-on-surface">{{ page.used_display }} of {{ page.quota_display }} used</span>
+                {% endif %}
+                {% if page.over_quota %}
+                <span class="font-label text-label-md tabular-nums text-light-error dark:text-dark-error">over the limit</span>
+                {% elif page.quota_percent >= 0 %}
+                <span class="font-label text-label-md tabular-nums text-light-on-surface-variant dark:text-dark-on-surface-variant">{{ page.quota_available_display }} available</span>
+                {% else %}
+                <span class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">No quota configured</span>
+                {% endif %}
+            </div>
+        </div>
+
+        <!-- Branding footer (A7): app name, tagline, copyable public URL,
+             repository link. -->
+        {% include "partials/_branding_footer.html" %}
+    </div>
+</aside>
