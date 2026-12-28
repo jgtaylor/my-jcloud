@@ -6,7 +6,7 @@
 //! also fans out a best-effort JSON POST (fire-and-forget; the webhook is a
 //! stub per the plan and its failures never block the admin UI).
 
-use actix_web::{HttpRequest, HttpResponse, ResponseError, web};
+use actix_web::{HttpRequest, HttpResponse, web};
 use askama::Template;
 use sqlx::Row;
 
@@ -41,6 +41,8 @@ struct NotificationsTemplate {
     page: PageContext,
     admin_tab: &'static str,
     message: String,
+    /// Switches the `#notifications-message` banner to its error variant.
+    message_error: bool,
     notifications: Vec<NotificationView>,
     users: Vec<UserOption>,
 }
@@ -96,19 +98,33 @@ async fn render_notifications(
     config: &AppConfig,
     admin: &UserRow,
     message: String,
+    message_error: bool,
 ) -> HttpResponse {
+    // A failed history/recipient load must not JSON-escape the page (F-4
+    // class): degrade to empty lists and surface the error in the banner.
+    let mut message = message;
+    let mut message_error = message_error;
     let notifications = match load_notification_views(pool).await {
         Ok(notifications) => notifications,
-        Err(err) => return err.error_response(),
+        Err(err) => {
+            message = err.user_message();
+            message_error = true;
+            Vec::new()
+        }
     };
     let users = match load_user_options(pool).await {
         Ok(users) => users,
-        Err(err) => return err.error_response(),
+        Err(err) => {
+            message = err.user_message();
+            message_error = true;
+            Vec::new()
+        }
     };
     render(NotificationsTemplate {
         page: PageContext::from_user_with_config(admin, "admin", config),
         admin_tab: "notifications",
         message,
+        message_error,
         notifications,
         users,
     })
@@ -142,7 +158,7 @@ pub async fn notifications_page(
         Ok(admin) => admin,
         Err(err) => return ui_auth_error(err, &req),
     };
-    render_notifications(pool.get_ref(), &config, &admin, String::new()).await
+    render_notifications(pool.get_ref(), &config, &admin, String::new(), false).await
 }
 
 /// `POST /admin/notifications/send` — dispatch a notification.
@@ -159,13 +175,26 @@ pub async fn send_notification(
     let title = form.title.trim().to_string();
     let body = form.body.trim().to_string();
     if title.is_empty() || body.is_empty() {
-        return AppError::BadRequest("title and body are required".to_string()).error_response();
+        return render_notifications(
+            pool.get_ref(),
+            &config,
+            &admin,
+            "title and body are required".to_string(),
+            true,
+        )
+        .await;
     }
     let level = match form.level.trim() {
         "info" | "warning" | "alert" => form.level.trim().to_string(),
         _ => {
-            return AppError::BadRequest("level must be info, warning or alert".to_string())
-                .error_response();
+            return render_notifications(
+                pool.get_ref(),
+                &config,
+                &admin,
+                "level must be info, warning or alert".to_string(),
+                true,
+            )
+            .await;
         }
     };
     let user_id = form.user_id.trim();
@@ -179,9 +208,19 @@ pub async fn send_notification(
         match known {
             Ok(Some(_)) => Some(user_id.to_string()),
             Ok(None) => {
-                return AppError::BadRequest("unknown target user".to_string()).error_response();
+                return render_notifications(
+                    pool.get_ref(),
+                    &config,
+                    &admin,
+                    "unknown target user".to_string(),
+                    true,
+                )
+                .await;
             }
-            Err(err) => return AppError::Database(err).error_response(),
+            Err(err) => {
+                let message = AppError::Database(err).user_message();
+                return render_notifications(pool.get_ref(), &config, &admin, message, true).await;
+            }
         }
     };
 
@@ -202,7 +241,8 @@ pub async fn send_notification(
     .execute(pool.get_ref())
     .await;
     if let Err(err) = inserted {
-        return AppError::Database(err).error_response();
+        let message = AppError::Database(err).user_message();
+        return render_notifications(pool.get_ref(), &config, &admin, message, true).await;
     }
 
     // Webhook stub: best-effort fan-out when one is configured.
@@ -232,7 +272,7 @@ pub async fn send_notification(
         Some(_) => format!("Notification sent to {user_id}."),
         None => "Notification sent to all active users.".to_string(),
     };
-    render_notifications(pool.get_ref(), &config, &admin, message).await
+    render_notifications(pool.get_ref(), &config, &admin, message, false).await
 }
 
 /// `POST /admin/notifications/delete` — remove one notification.
@@ -252,16 +292,27 @@ pub async fn delete_notification(
         .await;
     match deleted {
         Ok(result) if result.rows_affected() == 0 => {
-            return AppError::NotFound("notification not found".to_string()).error_response();
+            return render_notifications(
+                pool.get_ref(),
+                &config,
+                &admin,
+                "notification not found".to_string(),
+                true,
+            )
+            .await;
         }
         Ok(_) => {}
-        Err(err) => return AppError::Database(err).error_response(),
+        Err(err) => {
+            let message = AppError::Database(err).user_message();
+            return render_notifications(pool.get_ref(), &config, &admin, message, true).await;
+        }
     }
     render_notifications(
         pool.get_ref(),
         &config,
         &admin,
         "Notification deleted".to_string(),
+        false,
     )
     .await
 }

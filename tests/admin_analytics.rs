@@ -1603,14 +1603,20 @@ async fn admin_integrations_save_collabora_and_app_configs() {
         "compression flag must persist"
     );
 
-    // Out-of-range values -> 400.
+    // Out-of-range values re-render the page with an error banner (F-4
+    // class: a native form POST must never come back as raw JSON).
     let req = logs_post!(
         "/admin/integrations/apps",
         &admin_headers,
         "image_editor_max_mp=0&share_expiry_days=30"
     );
     let res = actix_web::test::call_service(&app, req).await;
-    assert_eq!(res.status(), 400, "zero megapixels must be rejected");
+    assert_eq!(res.status(), 200, "zero megapixels must re-render the page");
+    let body = String::from_utf8(actix_web::test::read_body(res).await.to_vec()).expect("utf8");
+    assert!(
+        body.contains("image_editor_max_mp must be between 1 and 100"),
+        "the range error must render in the banner"
+    );
 
     // Non-admin -> 403.
     let user_headers = vec![
@@ -1727,14 +1733,23 @@ async fn admin_notifications_send_and_delete() {
         "target user must render in the history"
     );
 
-    // Unknown severity -> 400.
+    // Unknown severity re-renders the page with an error banner (F-4 class).
     let req = logs_post!(
         "/admin/notifications/send",
         &admin_headers,
         "title=Maintenance+window&body=x&level=verbose"
     );
     let res = actix_web::test::call_service(&app, req).await;
-    assert_eq!(res.status(), 400, "unknown severity must be rejected");
+    assert_eq!(
+        res.status(),
+        200,
+        "unknown severity must re-render the page"
+    );
+    let body = String::from_utf8(actix_web::test::read_body(res).await.to_vec()).expect("utf8");
+    assert!(
+        body.contains("level must be info, warning or alert"),
+        "the severity error must render in the banner"
+    );
 
     // Delete the broadcast row.
     let id_row = sqlx::query("SELECT id FROM user_notifications WHERE user_id IS NULL")
@@ -1759,14 +1774,23 @@ async fn admin_notifications_send_and_delete() {
         "deleted row must leave the history"
     );
 
-    // Deleting a missing row -> 404.
+    // Deleting a missing row re-renders with an error banner (F-4 class).
     let req = logs_post!(
         "/admin/notifications/delete",
         &admin_headers,
         "id=does-not-exist"
     );
     let res = actix_web::test::call_service(&app, req).await;
-    assert_eq!(res.status(), 404, "missing notification must 404");
+    assert_eq!(
+        res.status(),
+        200,
+        "missing notification must re-render the page"
+    );
+    let body = String::from_utf8(actix_web::test::read_body(res).await.to_vec()).expect("utf8");
+    assert!(
+        body.contains("notification not found"),
+        "the not-found error must render in the banner"
+    );
 
     // Non-admin -> 403.
     let user_headers = vec![

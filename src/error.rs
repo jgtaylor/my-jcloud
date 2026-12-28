@@ -75,6 +75,36 @@ pub enum AppError {
     Internal(String),
 }
 
+impl AppError {
+    /// The error's human-readable detail WITHOUT the status-class prefix
+    /// that `Display` adds ("bad request: ", "not found: ", ...).
+    ///
+    /// Admin form handlers render this into an HTML error flash instead of
+    /// a JSON body: a native-form POST must never come back as raw JSON
+    /// (IRL F-4 fix-B, extended to the whole admin console). The text is
+    /// identical to the old JSON `"message"` field minus the prefix.
+    pub fn user_message(&self) -> String {
+        match self {
+            AppError::Config(m)
+            | AppError::Unauthorized(m)
+            | AppError::Forbidden(m)
+            | AppError::NotFound(m)
+            | AppError::Gone(m)
+            | AppError::Conflict(m)
+            | AppError::MethodNotAllowed(m)
+            | AppError::BadRequest(m)
+            | AppError::PreconditionFailed(m)
+            | AppError::InsufficientStorage(m)
+            | AppError::RequestEntityTooLarge(m)
+            | AppError::NotImplemented(m)
+            | AppError::Internal(m) => m.clone(),
+            AppError::Database(e) => e.to_string(),
+            AppError::Io(e) => e.to_string(),
+            AppError::Migration(e) => e.to_string(),
+        }
+    }
+}
+
 impl ResponseError for AppError {
     fn status_code(&self) -> StatusCode {
         match self {

@@ -29,6 +29,17 @@
 </div>
 
 {% if !message.is_empty() %}
+{% if message_error %}
+<div id="admin-message" role="alert" class="rounded border border-light-error dark:border-dark-error bg-light-error-container dark:bg-dark-error-container px-gutter-lg py-gutter-md flex items-center justify-between gap-gutter-md">
+    <div class="flex items-center gap-gutter-sm">
+        <span class="material-symbols-outlined text-[18px] text-light-error dark:text-dark-error" aria-hidden="true">error</span>
+        <span class="font-body text-body-md text-light-error dark:text-dark-error">{{ message }}</span>
+    </div>
+    <button id="dismiss-message-btn" type="button" aria-label="Dismiss message" class="inline-flex items-center justify-center w-7 h-7 rounded text-light-error dark:text-dark-error hover:bg-light-error-container/60 dark:hover:bg-dark-error-container/60">
+        <span class="material-symbols-outlined text-[18px]" aria-hidden="true">close</span>
+    </button>
+</div>
+{% else %}
 <div id="admin-message" role="status" class="rounded border border-light-primary dark:border-dark-primary bg-light-secondary-container dark:bg-dark-secondary-container px-gutter-lg py-gutter-md flex items-center justify-between gap-gutter-md">
     <div class="flex items-center gap-gutter-sm">
         <span class="material-symbols-outlined text-[18px] text-light-on-secondary-container dark:text-dark-on-secondary-container" aria-hidden="true">check_circle</span>
@@ -38,6 +49,7 @@
         <span class="material-symbols-outlined text-[18px]" aria-hidden="true">close</span>
     </button>
 </div>
+{% endif %}
 {% endif %}
 
 <!-- KPI stat cards -->

@@ -14,7 +14,7 @@
 //! `src/main.rs` binds handlers through `crate::web::admin::*`; the glob
 //! re-export below keeps those paths working unchanged.
 
-use actix_web::{HttpRequest, HttpResponse, ResponseError};
+use actix_web::{HttpRequest, HttpResponse};
 use askama::Template;
 
 use crate::{
@@ -52,6 +52,8 @@ struct AdminTemplate {
     total_quota_display: String,
     users: Vec<UserAdminRow>,
     message: String,
+    /// Switches the `#admin-message` banner to its error variant.
+    message_error: bool,
     /// Every public share link across all users (newest first), for the
     /// "Public Share Links" panel — the admin view into public access.
     shares: Vec<crate::web::ShareListRow>,
@@ -103,12 +105,13 @@ async fn load_and_render(
     pool: &sqlx::SqlitePool,
     config: &AppConfig,
     message: String,
+    message_error: bool,
 ) -> HttpResponse {
     let admin = match require_admin(req, pool, config).await {
         Ok(admin) => admin,
         Err(err) => return ui_auth_error(err, req),
     };
-    render_dashboard(&admin, pool, config, message).await
+    render_dashboard(&admin, pool, config, message, message_error).await
 }
 
 /// Render the admin dashboard for an already-authenticated admin row.
@@ -121,6 +124,7 @@ async fn render_dashboard(
     pool: &sqlx::SqlitePool,
     config: &AppConfig,
     message: String,
+    message_error: bool,
 ) -> HttpResponse {
     let rows = sqlx::query_as::<_, (String, String, String, String, String, i64, i64, bool)>(
         "SELECT id, username, email, role, status, quota_bytes, used_bytes, \
@@ -197,6 +201,7 @@ async fn render_dashboard(
                     )
                     .collect(),
                 message,
+                message_error,
                 shares,
                 share_total,
                 share_active,
@@ -204,6 +209,27 @@ async fn render_dashboard(
                 share_expired,
             })
         }
-        Err(err) => AppError::Database(err).error_response(),
+        Err(err) => {
+            // A failed user-list query must not JSON-escape the dashboard
+            // (F-4 class): render it with empty rows and the error in the
+            // banner. The share stats above already degrade to defaults.
+            render(AdminTemplate {
+                page: PageContext::from_user_with_config(admin, "admin", config),
+                admin_tab: "users",
+                total_users: 0,
+                active_users: 0,
+                offboarded_users: 0,
+                total_used_display: size_display(0),
+                total_quota_display: size_display(0),
+                users: Vec::new(),
+                message: AppError::Database(err).user_message(),
+                message_error: true,
+                shares,
+                share_total,
+                share_active,
+                share_protected,
+                share_expired,
+            })
+        }
     }
 }

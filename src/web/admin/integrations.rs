@@ -9,7 +9,7 @@
 
 use std::time::Duration;
 
-use actix_web::{HttpRequest, HttpResponse, ResponseError, web};
+use actix_web::{HttpRequest, HttpResponse, web};
 use askama::Template;
 use sqlx::Row;
 
@@ -66,6 +66,8 @@ struct IntegrationsTemplate {
     page: PageContext,
     admin_tab: &'static str,
     message: String,
+    /// Switches the `#integrations-message` banner to its error variant.
+    message_error: bool,
     settings: CollaboraSettings,
     status_label: String,
     status_detail: String,
@@ -188,20 +190,40 @@ async fn render_integrations(
     config: &AppConfig,
     admin: &UserRow,
     message: String,
+    message_error: bool,
 ) -> HttpResponse {
+    // A failed settings load must not JSON-escape the page (F-4 class):
+    // fall back to the config.toml/defaults and surface the error in the
+    // banner instead.
+    let mut message = message;
+    let mut message_error = message_error;
     let settings = match load_collabora(pool, config).await {
         Ok(settings) => settings,
-        Err(err) => return err.error_response(),
+        Err(err) => {
+            message = err.user_message();
+            message_error = true;
+            CollaboraSettings {
+                collabora_url: config.integrations.collabora_url.clone(),
+                collabora_public_url: config.integrations.collabora_public_url.clone(),
+                collabora_wopi_enabled: config.integrations.collabora_wopi_enabled,
+                collabora_allow_insecure_tls: config.integrations.collabora_allow_insecure_tls,
+            }
+        }
     };
     let app_cfg = match load_app_configs(pool).await {
         Ok(cfg) => cfg,
-        Err(err) => return err.error_response(),
+        Err(err) => {
+            message = err.user_message();
+            message_error = true;
+            AppConfigs::default()
+        }
     };
     let (status_label, status_detail) = probe_status(&settings).await;
     render(IntegrationsTemplate {
         page: PageContext::from_user_with_config(admin, "admin", config),
         admin_tab: "integrations",
         message,
+        message_error,
         settings,
         status_label,
         status_detail,
@@ -245,7 +267,7 @@ pub async fn integrations_page(
         Ok(admin) => admin,
         Err(err) => return ui_auth_error(err, &req),
     };
-    render_integrations(pool.get_ref(), &config, &admin, String::new()).await
+    render_integrations(pool.get_ref(), &config, &admin, String::new(), false).await
 }
 
 /// `POST /admin/integrations/collabora` — persist the Collabora/WOPI card.
@@ -262,8 +284,14 @@ pub async fn save_collabora(
     };
     let url = form.collabora_url.trim().to_string();
     if !url.is_empty() && !(url.starts_with("http://") || url.starts_with("https://")) {
-        return AppError::BadRequest("collabora_url must be an http(s) URL".to_string())
-            .error_response();
+        return render_integrations(
+            pool.get_ref(),
+            &config,
+            &admin,
+            "collabora_url must be an http(s) URL".to_string(),
+            true,
+        )
+        .await;
     }
     let settings = CollaboraSettings {
         collabora_url: url,
@@ -274,12 +302,13 @@ pub async fn save_collabora(
     let json = match serde_json::to_string(&settings) {
         Ok(json) => json,
         Err(err) => {
-            return AppError::Internal(format!("serialize collabora settings: {err}"))
-                .error_response();
+            let message = format!("serialize collabora settings: {err}");
+            return render_integrations(pool.get_ref(), &config, &admin, message, true).await;
         }
     };
     if let Err(err) = save_admin_kv(pool.get_ref(), COLLABORA_KEY, &json, &admin.username).await {
-        return err.error_response();
+        let message = err.user_message();
+        return render_integrations(pool.get_ref(), &config, &admin, message, true).await;
     }
     // Phase 2.2: a saved Collabora configuration must take effect without
     // waiting for the discovery-cache TTL to expire — force a fresh probe
@@ -291,6 +320,7 @@ pub async fn save_collabora(
         &config,
         &admin,
         "Collabora settings saved".to_string(),
+        false,
     )
     .await
 }
@@ -307,12 +337,24 @@ pub async fn save_app_configs(
         Err(err) => return ui_auth_error(err, &req),
     };
     if form.image_editor_max_mp == 0 || form.image_editor_max_mp > 100 {
-        return AppError::BadRequest("image_editor_max_mp must be between 1 and 100".to_string())
-            .error_response();
+        return render_integrations(
+            pool.get_ref(),
+            &config,
+            &admin,
+            "image_editor_max_mp must be between 1 and 100".to_string(),
+            true,
+        )
+        .await;
     }
     if form.share_expiry_days > 3650 {
-        return AppError::BadRequest("share_expiry_days must be between 0 and 3650".to_string())
-            .error_response();
+        return render_integrations(
+            pool.get_ref(),
+            &config,
+            &admin,
+            "share_expiry_days must be between 0 and 3650".to_string(),
+            true,
+        )
+        .await;
     }
     let cfg = AppConfigs {
         image_editor_max_mp: form.image_editor_max_mp,
@@ -322,17 +364,20 @@ pub async fn save_app_configs(
     let json = match serde_json::to_string(&cfg) {
         Ok(json) => json,
         Err(err) => {
-            return AppError::Internal(format!("serialize app configs: {err}")).error_response();
+            let message = format!("serialize app configs: {err}");
+            return render_integrations(pool.get_ref(), &config, &admin, message, true).await;
         }
     };
     if let Err(err) = save_admin_kv(pool.get_ref(), APP_CONFIGS_KEY, &json, &admin.username).await {
-        return err.error_response();
+        let message = err.user_message();
+        return render_integrations(pool.get_ref(), &config, &admin, message, true).await;
     }
     render_integrations(
         pool.get_ref(),
         &config,
         &admin,
         "App configs saved".to_string(),
+        false,
     )
     .await
 }
@@ -350,9 +395,19 @@ pub async fn test_discovery(
     }
     let settings = match load_collabora(pool.get_ref(), &config).await {
         Ok(settings) => settings,
-        Err(err) => return err.error_response(),
+        Err(err) => {
+            // The probe endpoint swaps an HTML fragment, so degrade into
+            // the same fragment rather than a JSON error body (F-4 class).
+            return discovery_fragment("Error", &err.user_message());
+        }
     };
     let (label, detail) = probe_status(&settings).await;
+    discovery_fragment(&label, &detail)
+}
+
+/// The inline HTMX fragment for the discovery probe result. Shared by the
+/// success and degraded-error paths so the swap target stays identical.
+fn discovery_fragment(label: &str, detail: &str) -> HttpResponse {
     HttpResponse::Ok()
         .content_type("text/html; charset=utf-8")
         .body(format!(

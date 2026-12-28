@@ -2,7 +2,7 @@
 //! view of public share links.
 use std::path::PathBuf;
 
-use actix_web::{HttpRequest, HttpResponse, ResponseError, web};
+use actix_web::{HttpRequest, HttpResponse, web};
 use askama::Template;
 use sha2::Digest;
 
@@ -20,7 +20,7 @@ pub async fn dashboard(
     pool: web::Data<sqlx::SqlitePool>,
     config: web::Data<AppConfig>,
 ) -> HttpResponse {
-    load_and_render(&req, pool.get_ref(), &config, String::new()).await
+    load_and_render(&req, pool.get_ref(), &config, String::new(), false).await
 }
 
 /// Body of `POST /admin/users` — creates a new local user account.
@@ -45,8 +45,14 @@ pub async fn create_user(
     let username = form.username.trim().to_string();
     let email = form.email.trim().to_string();
     if username.is_empty() || email.is_empty() {
-        return AppError::BadRequest("username and email are required".to_string())
-            .error_response();
+        return load_and_render(
+            &req,
+            pool.get_ref(),
+            &config,
+            "username and email are required".to_string(),
+            true,
+        )
+        .await;
     }
     match crate::auth::users::create_user(pool.get_ref(), &config, &username, &email, "user").await
     {
@@ -61,7 +67,17 @@ pub async fn create_user(
                     .execute(pool.get_ref())
                     .await
                 {
-                    return AppError::from(err).error_response();
+                    let detail = AppError::from(err).user_message();
+                    return load_and_render(
+                        &req,
+                        pool.get_ref(),
+                        &config,
+                        format!(
+                            "user '{username}' created, but the quota update failed — {detail}"
+                        ),
+                        true,
+                    )
+                    .await;
                 }
             }
             load_and_render(
@@ -69,10 +85,19 @@ pub async fn create_user(
                 pool.get_ref(),
                 &config,
                 format!("user '{username}' created"),
+                false,
             )
             .await
         }
-        Err(err) => err.error_response(),
+        Err(err) => {
+            let message = match &err {
+                AppError::Database(db) if is_unique_violation(db) => {
+                    format!("a user named '{username}' already exists")
+                }
+                _ => err.user_message(),
+            };
+            load_and_render(&req, pool.get_ref(), &config, message, true).await
+        }
     }
 }
 
@@ -101,7 +126,14 @@ pub async fn offboard(
             .ok()
             .flatten();
     let Some((user_id, username)) = user else {
-        return AppError::NotFound("user not found".to_string()).error_response();
+        return load_and_render(
+            &req,
+            pool.get_ref(),
+            &config,
+            "user not found".to_string(),
+            true,
+        )
+        .await;
     };
 
     let result = archive_user(&config, &user_id, &username).await;
@@ -144,13 +176,20 @@ pub async fn offboard(
                         pool.get_ref(),
                         &config,
                         format!("'{username}' offboarded; archive stored"),
+                        false,
                     )
                     .await
                 }
-                Err(err) => err.error_response(),
+                Err(err) => {
+                    let message = err.user_message();
+                    load_and_render(&req, pool.get_ref(), &config, message, true).await
+                }
             }
         }
-        Err(err) => err.error_response(),
+        Err(err) => {
+            let message = err.user_message();
+            load_and_render(&req, pool.get_ref(), &config, message, true).await
+        }
     }
 }
 
@@ -233,9 +272,19 @@ pub async fn onboard(
     .await;
     match result {
         Ok(_) => {
-            load_and_render(&req, pool.get_ref(), &config, "user re-enabled".to_string()).await
+            load_and_render(
+                &req,
+                pool.get_ref(),
+                &config,
+                "user re-enabled".to_string(),
+                false,
+            )
+            .await
         }
-        Err(err) => AppError::Database(err).error_response(),
+        Err(err) => {
+            let message = AppError::Database(err).user_message();
+            load_and_render(&req, pool.get_ref(), &config, message, true).await
+        }
     }
 }
 
@@ -309,6 +358,7 @@ pub async fn reindex(
         pool.get_ref(),
         &config,
         format!("re-indexed {count} users"),
+        false,
     )
     .await
 }
@@ -337,7 +387,14 @@ pub async fn set_password(
     }
     let password = form.password.trim();
     if password.is_empty() {
-        return AppError::BadRequest("password must not be empty".to_string()).error_response();
+        return load_and_render(
+            &req,
+            pool.get_ref(),
+            &config,
+            "password must not be empty".to_string(),
+            true,
+        )
+        .await;
     }
     let target: Option<(String, String)> =
         sqlx::query_as("SELECT id, username FROM users WHERE id = ?")
@@ -347,7 +404,14 @@ pub async fn set_password(
             .ok()
             .flatten();
     let Some((user_id, username)) = target else {
-        return AppError::NotFound("user not found".to_string()).error_response();
+        return load_and_render(
+            &req,
+            pool.get_ref(),
+            &config,
+            "user not found".to_string(),
+            true,
+        )
+        .await;
     };
 
     let result: Result<(), AppError> = async {
@@ -367,10 +431,14 @@ pub async fn set_password(
                 pool.get_ref(),
                 &config,
                 format!("local password set for '{username}'"),
+                false,
             )
             .await
         }
-        Err(err) => err.error_response(),
+        Err(err) => {
+            let message = err.user_message();
+            load_and_render(&req, pool.get_ref(), &config, message, true).await
+        }
     }
 }
 
@@ -396,7 +464,14 @@ pub async fn share_delete(
     }
     let token = form.token.trim().to_string();
     if token.is_empty() {
-        return AppError::BadRequest("'token' is required".to_string()).error_response();
+        return load_and_render(
+            &req,
+            pool.get_ref(),
+            &config,
+            "share token is required".to_string(),
+            true,
+        )
+        .await;
     }
     let result = sqlx::query("DELETE FROM public_shares WHERE token = ?")
         .bind(&token)
@@ -409,11 +484,18 @@ pub async fn share_delete(
                 pool.get_ref(),
                 &config,
                 format!("share '{token}' revoked"),
+                false,
             )
             .await
         }
-        Ok(_) => AppError::NotFound(format!("share '{token}' not found")).error_response(),
-        Err(err) => AppError::Database(err).error_response(),
+        Ok(_) => {
+            let message = format!("share '{token}' not found");
+            load_and_render(&req, pool.get_ref(), &config, message, true).await
+        }
+        Err(err) => {
+            let message = AppError::Database(err).user_message();
+            load_and_render(&req, pool.get_ref(), &config, message, true).await
+        }
     }
 }
 
@@ -493,7 +575,16 @@ pub async fn edit_user_form(
     };
     let target = match load_edit_target(pool.get_ref(), &query.id).await {
         Some(target) => target,
-        None => return AppError::NotFound("user not found".to_string()).error_response(),
+        None => {
+            return render_dashboard(
+                &admin,
+                pool.get_ref(),
+                &config,
+                "user not found".to_string(),
+                true,
+            )
+            .await;
+        }
     };
     let (id, username, email, display_name, role, status, quota_bytes, used_bytes) = target;
     let quota_gib_input = if quota_bytes < 0 {
@@ -562,7 +653,16 @@ pub async fn edit_user_save(
     };
     let target = match load_edit_target(pool.get_ref(), &form.id).await {
         Some(target) => target,
-        None => return AppError::NotFound("user not found".to_string()).error_response(),
+        None => {
+            return render_dashboard(
+                &admin,
+                pool.get_ref(),
+                &config,
+                "user not found".to_string(),
+                true,
+            )
+            .await;
+        }
     };
     let (t_id, t_username, t_email, t_display, t_role, t_status, t_quota, t_used) = target;
 
@@ -693,7 +793,8 @@ pub async fn edit_user_save(
     .execute(pool.get_ref())
     .await;
     if let Err(err) = update {
-        return AppError::Database(err).error_response();
+        let message = AppError::Database(err).user_message();
+        return render_with_error(message);
     }
 
     // Audit only the fields that actually changed.
@@ -753,7 +854,11 @@ pub async fn edit_user_save(
     }
     .await;
     if let Err(err) = audit_result {
-        return err.error_response();
+        let message = format!(
+            "user '{t_username}' updated, but the audit write failed — {}",
+            err.user_message()
+        );
+        return render_with_error(message);
     }
 
     let message = if change_count == 0 {
@@ -775,6 +880,15 @@ pub async fn edit_user_save(
         pool.get_ref(),
         &config,
         message,
+        false,
     )
     .await
+}
+
+/// True when a sqlx error is a UNIQUE-constraint violation — mirrors the
+/// helper in `groups.rs`; kept local so each admin module stays
+/// self-contained. Used to turn the `users.username` UNIQUE hit into a
+/// friendly flash instead of a raw database message.
+fn is_unique_violation(err: &sqlx::Error) -> bool {
+    matches!(err, sqlx::Error::Database(db_err) if db_err.is_unique_violation())
 }

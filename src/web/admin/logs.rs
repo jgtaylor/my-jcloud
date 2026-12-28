@@ -256,6 +256,10 @@ struct AdminLogsTemplate {
     q: String,
     /// Degradation note from the external log reader (empty when fine).
     external_warning: String,
+    /// Flash message carrying the degraded-load error text (empty when fine).
+    message: String,
+    /// Switches the `#logs-message` banner to its error variant.
+    message_error: bool,
 }
 
 #[derive(Template)]
@@ -276,6 +280,10 @@ struct LogsTableTemplate {
     tag: String,
     status: String,
     q: String,
+    /// Error text when the row query degraded (empty when fine).
+    message: String,
+    /// Marks `message` as an error for the in-fragment banner.
+    message_error: bool,
 }
 
 /// Read + classify the external proxy log, applying the in-memory filters.
@@ -518,9 +526,17 @@ pub async fn logs_page(
         Err(err) => return ui_auth_error(err, &req),
     };
     let f = Filter::new(&filter);
+    // A failed query must not JSON-escape the dashboard (F-4 class): degrade
+    // to zeroed panels and surface the error in the banner instead.
+    let mut message = String::new();
+    let mut message_error = false;
     let rows = match load_rows(&f, pool.get_ref(), &config).await {
         Ok(rows) => rows,
-        Err(err) => return err.error_response(),
+        Err(err) => {
+            message = err.user_message();
+            message_error = true;
+            Vec::new()
+        }
     };
     let (mut kpis, classes, tags, top_ips) = aggregate(&rows);
     let login = match load_login_analysis(&f, pool.get_ref()).await {
@@ -528,7 +544,18 @@ pub async fn logs_page(
             kpis.auth_failures = auth_failures;
             login
         }
-        Err(err) => return err.error_response(),
+        Err(err) => {
+            if message.is_empty() {
+                message = err.user_message();
+                message_error = true;
+            }
+            LoginAnalysis {
+                outcomes: Vec::new(),
+                top_users: Vec::new(),
+                top_ips: Vec::new(),
+                recent: Vec::new(),
+            }
+        }
     };
     let external_warning = if f.source != "in_app" {
         let path = config.admin_logs.external_log_path.trim();
@@ -558,6 +585,8 @@ pub async fn logs_page(
         status: f.status.clone(),
         q: f.q.clone(),
         external_warning,
+        message,
+        message_error,
     })
 }
 
@@ -572,9 +601,11 @@ pub async fn logs_table(
         return ui_auth_error(err, &req);
     }
     let f = Filter::new(&filter);
-    let rows = match load_rows(&f, pool.get_ref(), &config).await {
-        Ok(rows) => rows,
-        Err(err) => return err.error_response(),
+    // The fragment swaps into the page, so degrade into an empty table plus
+    // an in-fragment error banner rather than a JSON body (F-4 class).
+    let (rows, message, message_error) = match load_rows(&f, pool.get_ref(), &config).await {
+        Ok(rows) => (rows, String::new(), false),
+        Err(err) => (Vec::new(), err.user_message(), true),
     };
     let matched = rows.len() as i64;
     let page_count = ((matched + PAGE_SIZE - 1) / PAGE_SIZE).max(1);
@@ -597,6 +628,8 @@ pub async fn logs_table(
         tag: f.tag.clone(),
         status: f.status.clone(),
         q: f.q.clone(),
+        message,
+        message_error,
     })
 }
 
@@ -613,6 +646,9 @@ pub async fn logs_export(
     let f = Filter::new(&filter);
     let rows = match load_rows(&f, pool.get_ref(), &config).await {
         Ok(rows) => rows,
+        // Export is a file download, not a page re-render: the JSON error
+        // body IS the failure signal here, so this site stays outside the
+        // F-4 banner class.
         Err(err) => return err.error_response(),
     };
     let json = filter.format.as_deref() == Some("json");

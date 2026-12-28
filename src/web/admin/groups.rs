@@ -7,7 +7,7 @@
 //! groups page with a status message.
 use std::collections::HashMap;
 
-use actix_web::{HttpRequest, HttpResponse, ResponseError, web};
+use actix_web::{HttpRequest, HttpResponse, web};
 use askama::Template;
 use uuid::Uuid;
 
@@ -67,22 +67,7 @@ pub async fn groups_page(
         Ok(admin) => admin,
         Err(err) => return ui_auth_error(err, &req),
     };
-    let groups = match load_group_views(pool.get_ref()).await {
-        Ok(groups) => groups,
-        Err(err) => return err.error_response(),
-    };
-    let users = match load_user_options(pool.get_ref()).await {
-        Ok(users) => users,
-        Err(err) => return err.error_response(),
-    };
-    render(AdminGroupsTemplate {
-        page: PageContext::from_user_with_config(&admin, "admin", &config),
-        admin_tab: "groups",
-        groups,
-        users,
-        message: String::new(),
-        message_error: false,
-    })
+    render_groups(&admin, pool.get_ref(), &config, String::new(), false).await
 }
 
 /// Body of `POST /admin/groups/create`.
@@ -413,13 +398,25 @@ async fn render_groups(
     message: String,
     message_error: bool,
 ) -> HttpResponse {
+    // A failed load must not JSON-escape the page (F-4 class): render it
+    // with empty lists and the error in the banner instead.
+    let mut message = message;
+    let mut message_error = message_error;
     let groups = match load_group_views(pool).await {
         Ok(groups) => groups,
-        Err(err) => return err.error_response(),
+        Err(err) => {
+            message = err.user_message();
+            message_error = true;
+            Vec::new()
+        }
     };
     let users = match load_user_options(pool).await {
         Ok(users) => users,
-        Err(err) => return err.error_response(),
+        Err(err) => {
+            message = err.user_message();
+            message_error = true;
+            Vec::new()
+        }
     };
     render(AdminGroupsTemplate {
         page: PageContext::from_user_with_config(admin, "admin", config),

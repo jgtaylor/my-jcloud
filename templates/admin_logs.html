@@ -35,6 +35,20 @@
     <p class="font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant text-pretty">Request telemetry, attack tagging, login analysis and proxy-log fusion for the last {{ window }}.</p>
 </div>
 
+{% if !message.is_empty() %}
+{% if message_error %}
+<div id="logs-message" role="alert" class="rounded border border-light-error dark:border-dark-error bg-light-error-container dark:bg-dark-error-container px-gutter-lg py-gutter-md flex items-center gap-gutter-sm">
+    <span class="material-symbols-outlined text-[18px] text-light-error dark:text-dark-error" aria-hidden="true">error</span>
+    <span class="font-body text-body-md text-light-error dark:text-dark-error">{{ message }}</span>
+</div>
+{% else %}
+<div id="logs-message" role="status" class="rounded border border-light-primary dark:border-dark-primary bg-light-secondary-container dark:bg-dark-secondary-container px-gutter-lg py-gutter-md flex items-center gap-gutter-sm">
+    <span class="material-symbols-outlined text-[18px] text-light-on-secondary-container dark:text-dark-on-secondary-container" aria-hidden="true">check_circle</span>
+    <span class="font-body text-body-md text-light-on-secondary-container dark:text-dark-on-secondary-container">{{ message }}</span>
+</div>
+{% endif %}
+{% endif %}
+
 {% if !external_warning.is_empty() %}
 <div id="logs-warning" role="status" class="rounded border border-light-error dark:border-dark-error bg-light-error-container dark:bg-dark-error-container px-gutter-lg py-gutter-md flex items-center gap-gutter-sm">
     <span class="material-symbols-outlined text-[18px] text-light-on-error-container dark:text-dark-on-error-container" aria-hidden="true">error</span>

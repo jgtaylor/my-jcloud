@@ -1,6 +1,12 @@
 {#- HTMX fragment: one page of the request log table (plan task B4).
     Rendered by GET /admin/logs/table and swapped into #logs-table. -#}
 <div class="flex flex-col gap-gutter-md" aria-label="Request log table">
+    {% if message_error %}
+    <div role="alert" class="rounded border border-light-error dark:border-dark-error bg-light-error-container dark:bg-dark-error-container px-gutter-lg py-gutter-md flex items-center gap-gutter-sm">
+        <span class="material-symbols-outlined text-[18px] text-light-error dark:text-dark-error" aria-hidden="true">error</span>
+        <span class="font-body text-body-md text-light-error dark:text-dark-error">{{ message }}</span>
+    </div>
+    {% endif %}
     <div class="w-full overflow-x-auto rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest">
         {% if rows.is_empty() %}
         <p class="px-gutter-lg py-gutter-md font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">No requests match the current filters.</p>
