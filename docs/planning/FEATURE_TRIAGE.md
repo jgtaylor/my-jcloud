@@ -272,7 +272,17 @@ degrades a core feature; the rest fix documented-but-unwired behavior.
 - **D10. `Depth: infinity` recursion** — we collapse to one level
   (`handlers.rs:274-277`); fine for the desktop client (lists per-dir with
   `Depth: 1`), needed for recursive-walking third-party tools. **UNVERIFIED**
-  against specific tool versions.
+  against specific tool versions. — **DONE** (`448493d`, C-7; entry was
+  stale at flip 2026-12-28 — the 2026-12-27 audit followups already
+  delivered this). `walk_subtree` now recurses the full subtree; the gate
+  is a per-level budget — `PROPFIND_INFINITY_MAX_DEPTH = 64`
+  (`handlers.rs:572`) — with a `tracing::warn!` on truncation
+  (`handlers.rs:1108-1114`), so pathological deep trees and symlink cycles
+  terminate with a bounded response (the seen-set loop guard `7534af5`
+  covers the re-index walk; the PROPFIND walk rides on the budget).
+  Regression test `propfind_infinity_returns_nested_children`
+  (`tests/webdav.rs`). Residual: the "UNVERIFIED against specific tool
+  versions" clause — no known consumer hit this since the fix.
 - **D11. Login Flow parity niceties** — **DONE** (`ee92e4e`). TTL
   900 s→1200 s, tokens 64→128 chars, path-style `/login/v2/flow/<token>`
   URL — plus the iOS-shaped poll fix beyond D11's scope: the poll token is
@@ -488,6 +498,14 @@ the desktop client never probes.
    it as an IRL session; until then the login page's "Behind Caddy +
    Authelia" copy describes the target state, not the running stack
    (decision 2026-12-23: template stays as-is — working as designed).
+   — **CLOSED (decision, 2026-12-28):** management decided Caddy +
+   Authelia will NOT be packaged with my-jcloud — clients front their own
+   reverse proxy. Production stays behind Apache2 (the V1-verified path,
+   `3429582`); there is no cutover left to re-verify. The 2026-12-23
+   template decision stands (login-page copy describes the target state).
+   If a client later stands up Caddy/Authelia on their own, the
+   header-trust compatibility work (`Remote-*` stripping + `forward_auth`,
+   `proxy_mode` interaction) reopens as a new triage item.
 5. **V5 — Re-run the iOS client against production after CS1–CS4.**
    Confirm the avatar, search, and dashboard endpoints no longer 404 and
    the features work (see CS6 in `docs/planning/CLIENT_API_GAPS.md`).

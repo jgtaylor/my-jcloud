@@ -84,11 +84,11 @@
 
 ## Backlog (after the web-UI overhaul)
 
-- FEATURE_TRIAGE (ON HOLD per user 2026-12-27): D10, D12-remainder, D13,
-  D14, D16 versioning, D17 file drop, D19, D20 feed, D21, D22, D23;
-  remaining V5 on-device observations (avatar/search/dashboard).
-- SECURITY_TRIAGE remainder; dogfood V4 re-sync (member-removal confirmed
-  by user sign-off 2026-12-27 on 0.1.0-25, `7cfdc05`).
+- FEATURE_TRIAGE (ON HOLD per user 2026-12-27): D12-remainder, D13, D14,
+  D16, D17, D19, D20 feed, D21, D22, D23; D10 DONE (C-7 `448493d`);
+  V4 CLOSED 2026-12-28 (Caddy+Authelia not packaged; Apache2 stays);
+  V5 on-device observations on hold.
+- SECURITY_TRIAGE remainder; dogfood V4 member-removal confirmed (`7cfdc05`).
 - Image-format support backlog: `planning/IMAGE_FORMAT_SUPPORT.md` (IF-*).
 
 ## Conventions (carry forward)
