@@ -1,3 +1,62 @@
+my-jcloud (0.1.0-26) unstable; urgency=medium
+
+  * Web-UI overhaul + admin analytics (2026-12-28), two parallel
+    queues plus a Phase 2 integration on top of 0.1.0-25. Gate at
+    54fee9f: 264 workspace tests / 0 failed / 1 ignored, clippy 0
+    warnings, fmt clean. IRL smoke 33/33 (real binary, real config,
+    read-only DB assertions) against the delivery tree.
+
+    files-UI queue (worktree work/web-files-overhaul, 874e460..2598bac,
+    merged 5ccce22):
+    - Phase 0 foundation: deps, migration 0011, branding/logs/collabora
+      config, PageContext (874e460)
+    - A1 POST /files/move with share, internal-share and album
+      preservation (8098c92)
+    - A2 compress-download (a36369d)
+    - A3 lightweight office preview (15d2582)
+    - A4 deterministic image editing endpoint (b78308c)
+    - A5 Collabora Online / WOPI host + discovery (90702dc)
+    - A6 internal sharing + shared-with-me + enriched tree/meta JSON
+      (ca83d96)
+    - A7 full-viewport branded app shell — sidebar/topbar/branding
+      partials (d3c7acd)
+    - A8 full-pane file tree with DnD move, chdir, context menu, share
+      modal (1c6eed4)
+    - A9 in-page lightbox + inline image editor (7c271b2)
+    - A10 help center at GET /help (2598bac)
+
+    admin-analytics queue (worktree work/admin-analytics-and-stubs,
+    ae5265a..980c096, merged 13a513d):
+    - B1 non-blocking telemetry ingestion: batched writer + retention
+      pruner (ae5265a)
+    - B2 traffic/attack classifier + bounded external proxy-log reader
+      (cb23e3f)
+    - B3 TrafficTelemetry middleware recording classified access events
+      (fc6a0fa)
+    - B4 admin UI split into admin/{mod,users,logs} with traffic and
+      attack logs dashboard (7279f4a)
+    - B5 groups management page with member and share cascades
+      (ad9bfe4)
+    - B6 integrations + notifications pages (980c096)
+
+    Phase 2 integration on main:
+    - extractor fns take &HttpRequest (telemetry prerequisite, 8a25e1b)
+    - auth-event capture wired into web login, DAV Basic auth and share
+      unlock; access-log middleware gated by the [admin_logs] kill
+      switch (54fee9f)
+    - reference-docs sync: DATABASE_SCHEMA section 4,
+      CONFIG_AND_PODMAN branding/admin_logs/integrations + Collabora
+      guide, ARCHITECTURE sections 6-7 (ecfc89b)
+    - plan archived with every tracker row DONE (ffae0cb)
+
+    New on-disk state (migration 0011): http_access_log, auth_events,
+    admin_kv, user_notifications, groups, group_members,
+    internal_shares, wopi_locks. New config sections: [branding],
+    [admin_logs] (enabled by default, 30-day retention, 250k-row cap),
+    [integrations] (Collabora WOPI + notifications webhook).
+
+ -- Joshua Taylor <sonicbphuct@gmail.com>  Mon, 28 Dec 2026 11:28:18 +0100
+
 my-jcloud (0.1.0-25) unstable; urgency=medium
 
   * Hardening batch 2 (2026-12-27), two parallel queues on top of
