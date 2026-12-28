@@ -748,8 +748,8 @@ take the defensible default and record it here. Reference copy of
 |---|---|---|---|
 | Phase 0: deps + migration 0011 + config structs + PageContext branding | main | DONE | 874e460 |
 | A1: move/copy/delete/rename/restore actions + UI | A | DONE | 8098c92 |
-| A2: compress-download | Hermes (A budget exhausted; handler drafted by A) | in progress | |
-| A3: Office preview via Collabora | A | pending | |
+| A2: compress-download | Hermes (A budget exhausted; handler drafted by A) | DONE | a36369d |
+| A3: Office preview via Collabora | Hermes (main session) | DONE | 15d2582 |
 | A4: image editing | A | pending | |
 | A5: WOPI host + discovery | A | pending | |
 | A6: user-to-user sharing + shared-with-me + public shares | A | pending | |
