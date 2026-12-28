@@ -320,8 +320,6 @@ degrades a core feature; the rest fix documented-but-unwired behavior.
   PROPPATCH toggles `oc:favorite`; `propstat` emits it; REPORT
   `oc:filter-files` filters on it (migration 0005). See CS2 in
   `docs/planning/CLIENT_API_GAPS.md`.
-- **D19. External storage mounts** (SMB/SFTP/WebDAV) — no mounts table;
-  client syncs whatever the server exposes, so purely additive.
 - **D20. Activity feed** — extend the underused `lifecycle_audit_log`
   (`migrations:100`; only ONBOARD rows are written today). — **partial**
   (re-verified at `388b3e1`): the log now receives `ONBOARD`,
@@ -331,7 +329,6 @@ degrades a core feature; the rest fix documented-but-unwired behavior.
   client resolves conflicts itself and never probes locks while
   `files.locking` is unadvertised. (**UNVERIFIED:** desktop still reads
   the capability; origin in current server master not found.)
-- **D22. Server-side encryption at rest** — plaintext on disk today.
 - **D23. Complete the offboarding lifecycle** — archiving works (real
   `tar`+`zstd` streaming to `<data>/archives/<user>-<stamp>.tar.zst`,
   sha256 stored in `user_archives`) but diverges from
@@ -436,6 +433,12 @@ the desktop client never probes.
   `/ocs/v2.php/apps/files/api/v1/directEditing` for the iOS "Text"
   settings row; mimetypes shared with the web UI. Extends D29's app
   modules. **Source:** `CLIENT_API_GAPS.md` CS8. **Blocked by:** —.
+
+### Nice to have (deprioritized 2026-12-28 — behind the D4 / D12–D17 / D20–D21 queue)
+
+- **D19. External storage mounts** (SMB/SFTP/WebDAV) — no mounts table;
+  client syncs whatever the server exposes, so purely additive.
+- **D22. Server-side encryption at rest** — plaintext on disk today.
 
 ---
 
