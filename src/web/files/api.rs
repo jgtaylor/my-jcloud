@@ -275,6 +275,16 @@ struct MetaJson {
     too_large: bool,
     /// `"image"`, `"video"`, `"audio"`, or empty — drives the Preview button.
     media_kind: String,
+    /// A9: renderer class for the lightbox (`image`/`video`/`audio`/`pdf`/
+    /// `text`/`office`/`none`) — mirrors the tree enrichment so the
+    /// lightbox can decide its layout from /files/meta alone.
+    preview_kind: String,
+    /// A9: the inline image editor can handle this entry (image preview,
+    /// under the editor's size cap).
+    editable_image: bool,
+    /// A9: the inline text editor can handle this entry (textual, under
+    /// the editor's size cap).
+    editable_text: bool,
     mode: String,
     shares: Vec<ShareJson>,
     /// A6: Collabora can open this entry (office extension).
@@ -399,6 +409,16 @@ pub async fn meta_json(
         } else {
             media_kind(&name, &mime).unwrap_or("").to_string()
         };
+        // A9: preview classification + editor eligibility, mirroring the
+        // tree enrichment — the lightbox picks its renderer from these,
+        // and the details pane gates Edit Image / Edit Text on them.
+        let preview_kind = if is_dir {
+            "none".to_string()
+        } else {
+            preview_kind_for(&name, &mime)
+        };
+        let editable_image = !is_dir && preview_kind == "image" && !too_large;
+        let editable_text = !is_dir && is_textual(&name, &mime) && !too_large;
 
         // A6: WOPI editability + the reason shown when the edit action is
         // greyed out (unconfigured vs. currently offline).
@@ -435,6 +455,9 @@ pub async fn meta_json(
             editable,
             too_large,
             media_kind,
+            preview_kind,
+            editable_image,
+            editable_text,
             mode,
             shares,
             wopi_supported,

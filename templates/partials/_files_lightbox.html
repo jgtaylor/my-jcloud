@@ -1,0 +1,254 @@
+<!--
+A9 lightbox: full-screen overlay preview layer (WEBUI-OVERHAUL plan A9).
+
+Replaces the A8 interim pop-out hook (a new browser tab). Opened by the
+icon/thumbnail click, Enter on a selected file, or the details-pane
+Preview button — every trigger calls filesTree().openLightbox(node),
+which ensures the entry's directory is loaded, builds the sibling list
+(arrow-key stepping order: files of the entry's parent, name-sorted),
+and loads the per-kind content.
+
+Rendering is keyed on the tree/meta `preview_kind` field (server-owned
+classification):
+  image        <img> with ?v=<mtime> cache-buster, object-contain
+  video        <video controls preload="metadata"> — deliberately NO
+               autoplay; pausing on step/close is explicit in
+               lightboxStep()/closeLightbox() because Alpine x-if keeps
+               the element mounted between two media files of the same
+               kind
+  audio        cover art via /files/thumb + <audio controls> (same
+               no-autoplay rule)
+  pdf          <iframe> of the inline download URL
+  text         fetched text in a monospace viewer + Edit (navigates to
+               the A4 text editor page)
+  office       server-rendered snippet from /files/office-preview with
+               Download + Edit in Collabora (greyed unless the entry's
+               wopi_ready flag says Collabora is configured AND online)
+  none         fallback: no inline preview, Open in New Tab
+
+Keyboard contract (implemented in filesTree().treeKeydown + onEscape):
+  Escape      closes the image editor first, then the lightbox
+  ArrowRight  step to the next sibling file (stops at the last)
+  ArrowLeft   step to the previous sibling file (stops at the first)
+
+The in-preview context menu (right-click anywhere in the media area) is
+MIME-populated per the A9 spec and positioned by openLightboxMenu()
+with the same $nextTick remeasure clamp the tree menu uses.
+-->
+<template x-if="lightbox.open">
+    <div id="files-lightbox" class="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex flex-col"
+         role="dialog" aria-modal="true" :aria-label="lightbox.node ? lightbox.node.name : 'Preview'">
+        <!-- top bar: name, counter, MIME pill, actions -->
+        <div class="flex items-center gap-gutter-md px-gutter-lg py-gutter-sm bg-black/40 border-b border-white/10 shrink-0">
+            <span class="material-symbols-outlined text-white/70 text-[20px]" aria-hidden="true">preview</span>
+            <span class="font-label text-label-lg text-white truncate" x-text="lightbox.node ? lightbox.node.name : ''"></span>
+            <span class="font-mono text-mono-sm text-white/60 tabular-nums" x-text="lightboxCounter()"></span>
+            <span class="hidden md:inline font-mono text-mono-sm text-white/50 truncate" x-text="lightboxMetaPill()"></span>
+            <div class="flex-1"></div>
+            <!-- Edit Image: images only, opens the nested editor overlay -->
+            <button type="button" x-show="lightbox.node && lightbox.node.preview_kind === 'image'"
+                    @click="openImageEditor()"
+                    class="inline-flex items-center gap-gutter-xs rounded-md px-gutter-md py-gutter-xs font-label text-label-md text-white/90 hover:bg-white/10 transition-colors duration-[100ms] ease-state-change">
+                <span class="material-symbols-outlined text-[18px]" aria-hidden="true">tune</span>
+                Edit Image
+            </button>
+            <!-- Edit in Collabora: greyed with the wopi reason when not ready -->
+            <button type="button" x-show="lightbox.node && lightbox.node.wopi_supported"
+                    @click="lightboxEditFile()"
+                    :disabled="lightbox.node && !lightbox.node.wopi_ready"
+                    :title="lightboxCollaboraTitle()"
+                    :class="lightbox.node && lightbox.node.wopi_ready ? 'hover:bg-white/10' : 'opacity-45 cursor-not-allowed'"
+                    class="inline-flex items-center gap-gutter-xs rounded-md px-gutter-md py-gutter-xs font-label text-label-md text-white/90 transition-colors duration-[100ms] ease-state-change">
+                <span class="material-symbols-outlined text-[18px]" aria-hidden="true">edit_note</span>
+                Edit in Collabora
+            </button>
+            <!-- Download -->
+            <button type="button" x-show="lightbox.node && !lightbox.node.is_dir"
+                    @click="lightboxDownload()"
+                    class="inline-flex items-center gap-gutter-xs rounded-md px-gutter-md py-gutter-xs font-label text-label-md text-white/90 hover:bg-white/10 transition-colors duration-[100ms] ease-state-change">
+                <span class="material-symbols-outlined text-[18px]" aria-hidden="true">download</span>
+                Download
+            </button>
+            <button type="button" @click="closeLightbox()" aria-label="Close preview"
+                    class="inline-flex items-center justify-center w-8 h-8 rounded-md text-white/80 hover:bg-white/10 hover:text-white transition-colors duration-[100ms] ease-state-change">
+                <span class="material-symbols-outlined text-[20px]" aria-hidden="true">close</span>
+            </button>
+        </div>
+
+        <!-- media area: one renderer per preview_kind; right-click opens
+             the in-preview menu; prev/next floats step siblings -->
+        <div class="flex-1 min-h-0 relative flex items-center justify-center p-gutter-lg"
+             @contextmenu.prevent="openLightboxMenu($event)">
+            <button type="button" x-show="lightbox.index > 0" @click="lightboxStep(-1)" aria-label="Previous file"
+                    class="absolute left-gutter-md top-1/2 -translate-y-1/2 z-10 inline-flex items-center justify-center w-10 h-10 rounded-full bg-black/50 text-white hover:bg-black/75 transition-colors duration-[100ms] ease-state-change">
+                <span class="material-symbols-outlined text-[24px]" aria-hidden="true">chevron_left</span>
+            </button>
+
+            <template x-if="lightbox.node">
+                <div class="contents">
+                    <!-- image -->
+                    <template x-if="lightbox.node.preview_kind === 'image'">
+                        <img :src="'/files/download?file=' + encodeURIComponent(lightbox.rel) + '&amp;inline=1&amp;v=' + lightbox.node.mtime"
+                             :alt="lightbox.node.name"
+                             class="max-w-[90vw] max-h-[82vh] object-contain" />
+                    </template>
+                    <!-- video: controls + preload metadata, never autoplay -->
+                    <template x-if="lightbox.node.preview_kind === 'video'">
+                        <video controls preload="metadata"
+                               :src="'/files/download?file=' + encodeURIComponent(lightbox.rel) + '&amp;v=' + lightbox.node.mtime"
+                               :title="lightbox.node.name"
+                               class="max-w-[90vw] max-h-[82vh]"></video>
+                    </template>
+                    <!-- audio: cover art + player -->
+                    <template x-if="lightbox.node.preview_kind === 'audio'">
+                        <div class="flex flex-col items-center gap-gutter-lg">
+                            <img :src="'/files/thumb?file=' + encodeURIComponent(lightbox.rel) + '&amp;w=240'"
+                                 alt="Cover art"
+                                 class="w-[240px] h-[240px] object-cover rounded-md"
+                                 @error="$el.style.display = 'none'" />
+                            <audio controls preload="metadata"
+                                   :src="'/files/download?file=' + encodeURIComponent(lightbox.rel) + '&amp;v=' + lightbox.node.mtime"
+                                   class="w-[min(90vw,480px)]"></audio>
+                        </div>
+                    </template>
+                    <!-- pdf: inline download in an iframe -->
+                    <template x-if="lightbox.node.preview_kind === 'pdf'">
+                        <iframe :src="'/files/download?file=' + encodeURIComponent(lightbox.rel) + '&amp;inline=1'"
+                                :title="lightbox.node.name"
+                                class="w-[88vw] h-[82vh] bg-white rounded border-0"></iframe>
+                    </template>
+                    <!-- text / code / markdown -->
+                    <template x-if="lightbox.node.preview_kind === 'text'">
+                        <div class="w-[88vw] h-[82vh] flex flex-col gap-gutter-sm">
+                            <div class="flex items-center justify-between gap-gutter-md shrink-0">
+                                <span class="font-label text-label-md text-white/70">Text preview</span>
+                                <button type="button" x-show="lightbox.node.editable_text"
+                                        @click="lightboxEditText()"
+                                        class="inline-flex items-center gap-gutter-xs rounded-md px-gutter-md py-gutter-xs font-label text-label-md text-white/90 hover:bg-white/10 transition-colors duration-[100ms] ease-state-change">
+                                    <span class="material-symbols-outlined text-[18px]" aria-hidden="true">edit</span>
+                                    Edit
+                                </button>
+                            </div>
+                            <p x-show="lightbox.textLoading" class="font-body text-body-md text-white/70">Loading…</p>
+                            <p x-show="lightbox.textError" class="font-body text-body-md text-light-error" x-text="lightbox.textError"></p>
+                            <pre x-show="lightbox.text !== null"
+                                 class="flex-1 min-h-0 overflow-auto rounded-md bg-black/60 border border-white/10 p-gutter-lg font-mono text-mono-sm text-white/90 whitespace-pre-wrap"
+                                 x-text="lightbox.text"></pre>
+                        </div>
+                    </template>
+                    <!-- office: server-rendered snippet + actions -->
+                    <template x-if="lightbox.node.preview_kind === 'office'">
+                        <div class="w-[88vw] h-[82vh] flex flex-col gap-gutter-md">
+                            <div class="flex items-center justify-between gap-gutter-md shrink-0">
+                                <span class="font-label text-label-md text-white/80 truncate"
+                                      x-text="lightbox.office ? lightbox.office.name : (lightbox.node ? lightbox.node.name : '')"></span>
+                                <div class="flex items-center gap-gutter-sm shrink-0">
+                                    <button type="button" @click="lightboxDownload()"
+                                            class="inline-flex items-center gap-gutter-xs rounded-md px-gutter-md py-gutter-xs font-label text-label-md text-white/90 hover:bg-white/10 transition-colors duration-[100ms] ease-state-change">
+                                        <span class="material-symbols-outlined text-[18px]" aria-hidden="true">download</span>
+                                        Download
+                                    </button>
+                                    <button type="button" @click="lightboxEditFile()"
+                                            :disabled="lightbox.node && !lightbox.node.wopi_ready"
+                                            :title="lightboxCollaboraTitle()"
+                                            :class="lightbox.node && lightbox.node.wopi_ready ? 'hover:bg-white/10' : 'opacity-45 cursor-not-allowed'"
+                                            class="inline-flex items-center gap-gutter-xs rounded-md px-gutter-md py-gutter-xs font-label text-label-md text-white/90 transition-colors duration-[100ms] ease-state-change">
+                                        <span class="material-symbols-outlined text-[18px]" aria-hidden="true">edit_note</span>
+                                        Edit in Collabora
+                                    </button>
+                                </div>
+                            </div>
+                            <p x-show="lightbox.officeLoading" class="font-body text-body-md text-white/70">Loading…</p>
+                            <p x-show="lightbox.officeError" class="font-body text-body-md text-light-error" x-text="lightbox.officeError"></p>
+                            <template x-if="lightbox.office">
+                                <div class="flex-1 min-h-0 flex flex-col gap-gutter-sm">
+                                    <p class="font-mono text-mono-sm text-white/50 shrink-0">
+                                        <span x-text="lightbox.office.size_display"></span>
+                                        <span x-show="lightbox.office.truncated"> — preview truncated, download for the full file</span>
+                                    </p>
+                                    <pre class="flex-1 min-h-0 overflow-auto rounded-md bg-black/60 border border-white/10 p-gutter-lg font-mono text-mono-sm text-white/90 whitespace-pre-wrap"
+                                         x-text="lightbox.office.snippet"></pre>
+                                </div>
+                            </template>
+                        </div>
+                    </template>
+                    <!-- fallback: unknown/unsupported kind -->
+                    <template x-if="lightbox.node.preview_kind === 'none' || lightbox.node.preview_kind === ''">
+                        <div class="flex flex-col items-center gap-gutter-md text-white/80">
+                            <span class="material-symbols-outlined text-[40px]" aria-hidden="true">description</span>
+                            <p class="font-body text-body-md">No inline preview for this file type.</p>
+                            <button type="button" @click="lightboxOpenTab()"
+                                    class="inline-flex items-center gap-gutter-xs rounded-md px-gutter-md py-gutter-xs font-label text-label-md text-white/90 hover:bg-white/10 transition-colors duration-[100ms] ease-state-change">
+                                <span class="material-symbols-outlined text-[18px]" aria-hidden="true">open_in_new</span>
+                                Open in New Tab
+                            </button>
+                        </div>
+                    </template>
+                </div>
+            </template>
+
+            <button type="button" x-show="lightbox.index &lt; lightbox.siblings.length - 1" @click="lightboxStep(1)" aria-label="Next file"
+                    class="absolute right-gutter-md top-1/2 -translate-y-1/2 z-10 inline-flex items-center justify-center w-10 h-10 rounded-full bg-black/50 text-white hover:bg-black/75 transition-colors duration-[100ms] ease-state-change">
+                <span class="material-symbols-outlined text-[24px]" aria-hidden="true">chevron_right</span>
+            </button>
+        </div>
+
+        <!-- in-preview context menu: MIME-populated per the A9 spec -->
+        <template x-if="lightbox.menu.open">
+            <div x-ref="lightboxMenu"
+                 class="fixed z-50 min-w-[220px] rounded-md border border-white/15 bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest shadow-lg py-gutter-xs flex flex-col"
+                 role="menu"
+                 :style="`left: ${lightbox.menu.x}px; top: ${lightbox.menu.y}px`"
+                 @click="lightbox.menu.open = false">
+                <div class="px-gutter-md py-gutter-xs font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate"
+                     x-text="lightbox.node ? lightbox.node.name : ''"></div>
+                <!-- image: quick rotate + editor -->
+                <template x-if="lightbox.node && lightbox.node.preview_kind === 'image'">
+                    <div class="contents">
+                        <button type="button" role="menuitem" @click="lightboxQuickRotate(90)"
+                                class="text-left px-gutter-md py-gutter-sm font-body text-body-md text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high transition-colors duration-[100ms] ease-state-change">Rotate 90° CW</button>
+                        <button type="button" role="menuitem" @click="lightboxQuickRotate(270)"
+                                class="text-left px-gutter-md py-gutter-sm font-body text-body-md text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high transition-colors duration-[100ms] ease-state-change">Rotate 90° CCW</button>
+                        <button type="button" role="menuitem" @click="openImageEditor()"
+                                class="text-left px-gutter-md py-gutter-sm font-body text-body-md text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high transition-colors duration-[100ms] ease-state-change">Open Image Editor</button>
+                    </div>
+                </template>
+                <!-- office: Edit File (greyed with the wopi reason) -->
+                <template x-if="lightbox.node && lightbox.node.preview_kind === 'office'">
+                    <div class="contents">
+                        <button type="button" role="menuitem" @click="lightboxEditFile()"
+                                :disabled="lightbox.node && !lightbox.node.wopi_ready"
+                                :title="lightboxCollaboraTitle()"
+                                :class="lightbox.node && lightbox.node.wopi_ready ? '' : 'opacity-45 cursor-not-allowed'"
+                                class="text-left px-gutter-md py-gutter-sm font-body text-body-md text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high transition-colors duration-[100ms] ease-state-change">Edit File</button>
+                    </div>
+                </template>
+                <!-- video / audio / pdf: open in a new tab -->
+                <template x-if="lightbox.node && ['video', 'audio', 'pdf'].includes(lightbox.node.preview_kind)">
+                    <div class="contents">
+                        <button type="button" role="menuitem" @click="lightboxOpenTab()"
+                                class="text-left px-gutter-md py-gutter-sm font-body text-body-md text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high transition-colors duration-[100ms] ease-state-change">Open in New Tab</button>
+                    </div>
+                </template>
+                <!-- text: open the A4 editor -->
+                <template x-if="lightbox.node && lightbox.node.preview_kind === 'text' && lightbox.node.editable_text">
+                    <div class="contents">
+                        <button type="button" role="menuitem" @click="lightboxEditText()"
+                                class="text-left px-gutter-md py-gutter-sm font-body text-body-md text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high transition-colors duration-[100ms] ease-state-change">Open in Editor</button>
+                    </div>
+                </template>
+                <!-- common tail -->
+                <button type="button" role="menuitem" @click="lightboxDownload()"
+                        class="text-left px-gutter-md py-gutter-sm font-body text-body-md text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high transition-colors duration-[100ms] ease-state-change">Download</button>
+                <button type="button" role="menuitem" @click="lightboxCompress()"
+                        class="text-left px-gutter-md py-gutter-sm font-body text-body-md text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high transition-colors duration-[100ms] ease-state-change">Compress (.gz)</button>
+                <button type="button" role="menuitem" @click="lightboxShare()"
+                        class="text-left px-gutter-md py-gutter-sm font-body text-body-md text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high transition-colors duration-[100ms] ease-state-change">Share…</button>
+                <button type="button" role="menuitem" @click="lightboxDelete()"
+                        class="text-left px-gutter-md py-gutter-sm font-body text-body-md text-light-error hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high transition-colors duration-[100ms] ease-state-change">Delete</button>
+            </div>
+        </template>
+
+        {% include "partials/_files_image_editor.html" %}
+    </div>
+</template>

@@ -35,6 +35,7 @@
     </div>
 
     {% include "partials/_files_context_menu.html" %}
+    {% include "partials/_files_lightbox.html" %}
     {% include "partials/_files_share_modal.html" %}
     {% include "partials/_files_modals.html" %}
 
@@ -181,6 +182,29 @@
             // Move dialog (A8)
             moveDialog: { open: false, src: '', dest: '', busy: false, error: '' },
 
+            // A9 lightbox: in-page overlay preview layer. `siblings` is the
+            // name-sorted file list of the entry's parent directory (the
+            // arrow-key stepping order); `index` points at the previewed
+            // entry inside it. The per-kind content caches (text/office) are
+            // loaded by loadLightboxContent(). The image editor is a nested
+            // overlay: `editor.open` shows it, `ed` holds the pending edit
+            // parameters, `crop` the applied crop in SOURCE pixels, and
+            // `cropDrag` the live drag rectangle (client coordinates).
+            lightbox: {
+                open: false,
+                node: null,
+                rel: '',
+                siblings: [],
+                index: 0,
+                text: null, textError: '', textLoading: false,
+                office: null, officeError: '', officeLoading: false,
+                editor: { open: false, busy: false, error: '' },
+                ed: null,
+                crop: null,
+                cropDrag: null,
+                menu: { open: false, x: 0, y: 0 },
+            },
+
             // Upload state
             upload: null,         // { dir, label, loaded, total }
             dropActive: false,
@@ -204,7 +228,10 @@
                     self.loadingRoot = false;
                 });
                 if (this.currentRoot) this.expandTo(this.currentRoot);
-                document.addEventListener('click', function () { self.closeMenu(); });
+                document.addEventListener('click', function () {
+                    self.closeMenu();
+                    self.closeLightboxMenu();
+                });
                 document.addEventListener('keydown', function (e) { self.treeKeydown(e); });
             },
 
@@ -221,6 +248,14 @@
                 var tag = t && t.tagName ? t.tagName.toUpperCase() : '';
                 if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT'
                     || (t && t.isContentEditable)) return;
+                // A9: while the lightbox is open the arrow keys step through
+                // sibling files (Escape is handled by onEscape, which runs
+                // on the window listener and closes editor-then-lightbox).
+                if (this.lightbox.open) {
+                    if (e.key === 'ArrowRight') { this.lightboxStep(1); e.preventDefault(); }
+                    else if (e.key === 'ArrowLeft') { this.lightboxStep(-1); e.preventDefault(); }
+                    return;
+                }
                 if (this.menu.open || this.shareDialog.open || this.moveDialog.open) return;
                 var nodes = this.visibleNodes;
                 if (nodes.length === 0) return;
@@ -548,13 +583,482 @@
                 this.openLightbox(node);
             },
 
-            // A8 hook for the A9 Pop-Out Lightbox: until the in-page
-            // lightbox layer lands, pop the entry out in a new tab with an
-            // inline disposition so the browser renders it natively
-            // (images, video, audio, PDF). A9 replaces this with the
-            // overlay layer from the plan.
-            openLightbox(node) {
-                window.open('/files/download?file=' + encodeURIComponent(node.rel) + '&inline=1', '_blank');
+            // ----- A9 lightbox (in-page overlay preview layer) -----
+            // Files of a directory minus one entry, name-sorted — the
+            // sibling list the arrow keys step through (used by
+            // openLightbox and after deleting the previewed file).
+            siblingFilesIn(parentRel, excludeRel) {
+                var list = (this.entries[parentRel] || []).filter(function (n) {
+                    return !n.is_dir && n.rel !== excludeRel;
+                });
+                list.sort(function (a, b) { return a.name.localeCompare(b.name); });
+                return list;
+            },
+
+            // Open the lightbox on `node`. Folders keep their double-click
+            // behaviour (chdir) — this is the file preview path. Ensures the
+            // entry's directory is loaded first so the sibling list (and the
+            // counter) is real; falls back to the entry alone if the load
+            // fails.
+            async openLightbox(node) {
+                if (!node) return;
+                if (node.is_dir) { this.chdirTo(node.rel); return; }
+                var parent = this.parentOf(node.rel);
+                if (parent && !this.loaded[parent]) {
+                    try { await this.loadDir(parent); } catch (e) { /* siblings fall back to the node alone */ }
+                }
+                var lb = this.lightbox;
+                lb.open = true;
+                lb.node = node;
+                lb.rel = node.rel;
+                lb.siblings = this.siblingFilesIn(parent, null);
+                var idx = -1;
+                for (var i = 0; i < lb.siblings.length; i++) {
+                    if (lb.siblings[i].rel === node.rel) { idx = i; break; }
+                }
+                if (idx === -1) { lb.siblings = [node]; idx = 0; }
+                lb.index = idx;
+                await this.loadLightboxContent(node);
+            },
+
+            // Load the per-kind content of the previewed entry: text is
+            // fetched inline; office goes through /files/office-preview
+            // (server-rendered snippet + collabora flags). Images/video/
+            // audio/PDF render straight from the download URL — no fetch.
+            async loadLightboxContent(node) {
+                var lb = this.lightbox;
+                lb.text = null; lb.textError = ''; lb.textLoading = false;
+                lb.office = null; lb.officeError = ''; lb.officeLoading = false;
+                lb.editor = { open: false, busy: false, error: '' };
+                lb.ed = null;
+                lb.crop = null;
+                lb.cropDrag = null;
+                lb.menu.open = false;
+                var kind = node.preview_kind || 'none';
+                if (kind === 'text') {
+                    lb.textLoading = true;
+                    try {
+                        var res = await fetch('/files/download?file=' + encodeURIComponent(node.rel) + '&inline=1');
+                        if (!res.ok) throw new Error('server answered ' + res.status);
+                        lb.text = await res.text();
+                    } catch (err) {
+                        lb.textError = 'Could not load the file: ' + (err.message || 'network error');
+                    }
+                    lb.textLoading = false;
+                } else if (kind === 'office') {
+                    lb.officeLoading = true;
+                    try {
+                        lb.office = await this.api('/files/office-preview?file=' + encodeURIComponent(node.rel));
+                    } catch (err) {
+                        lb.officeError = err.message;
+                    }
+                    lb.officeLoading = false;
+                }
+            },
+
+            lightboxCounter() {
+                var lb = this.lightbox;
+                return (lb.index + 1) + ' / ' + lb.siblings.length;
+            },
+
+            // Top-bar pill: MIME + human-readable size.
+            lightboxMetaPill() {
+                var n = this.lightbox.node;
+                if (!n) return '';
+                return (n.mime || 'file') + ' · ' + (n.size_display || '');
+            },
+
+            // Greyed-button tooltip: prefer the server's exact reason
+            // (details-pane entries carry wopi_reason; tree rows do not —
+            // fall back to the generic phrasing).
+            lightboxCollaboraTitle() {
+                var n = this.lightbox.node;
+                if (!n) return '';
+                if (n.wopi_reason) return n.wopi_reason;
+                return 'Collabora Online is not configured or currently offline';
+            },
+
+            // Step to the next/previous sibling file; stops at the ends.
+            // Alpine x-if keeps <video>/<audio> mounted between two media
+            // files of the same kind, so media is paused explicitly after
+            // the swap.
+            lightboxStep(delta) {
+                var lb = this.lightbox;
+                if (!lb.open) return;
+                var next = lb.index + delta;
+                if (next < 0 || next >= lb.siblings.length) return;
+                lb.index = next;
+                lb.node = lb.siblings[next];
+                lb.rel = lb.node.rel;
+                this.loadLightboxContent(lb.node);
+                var self = this;
+                this.$nextTick(function () {
+                    var root = document.getElementById('files-lightbox');
+                    if (!root) return;
+                    var media = root.querySelectorAll('video, audio');
+                    for (var i = 0; i < media.length; i++) media[i].pause();
+                });
+            },
+
+            closeLightbox() {
+                var rel = this.lightbox.rel;
+                this.lightbox.open = false;
+                this.lightbox.node = null;
+                this.lightbox.rel = '';
+                this.lightbox.editor.open = false;
+                this.lightbox.ed = null;
+                this.lightbox.crop = null;
+                this.lightbox.cropDrag = null;
+                // Keep the tree selection on the previewed entry.
+                if (rel) {
+                    var node = this.findNode(rel);
+                    if (node && !node.is_dir) {
+                        this.selectedRel = node.rel;
+                        this.selectFile(node.rel);
+                    }
+                }
+            },
+
+            lightboxDownload() {
+                this.lightbox.menu.open = false;
+                if (this.lightbox.rel) {
+                    window.location.href = '/files/download?file=' + encodeURIComponent(this.lightbox.rel);
+                }
+            },
+
+            lightboxCompress() {
+                this.lightbox.menu.open = false;
+                var node = this.lightbox.node;
+                if (!node) return;
+                var self = this;
+                this.api('/files/compress', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ path: node.rel }),
+                }).then(function () {
+                    self.showToast('Compressed "' + node.name + '"');
+                    return self.reloadPath(self.parentOf(node.rel), true);
+                }).catch(function (err) {
+                    self.showToast(err.message, true);
+                });
+            },
+
+            lightboxShare() {
+                var node = this.lightbox.node;
+                this.lightbox.menu.open = false;
+                if (node) this.openShareDialog(node);
+            },
+
+            // Delete the previewed file, then step the lightbox onto a
+            // remaining sibling — or close when the directory ran out.
+            async lightboxDelete() {
+                var node = this.lightbox.node;
+                this.lightbox.menu.open = false;
+                if (!node) return;
+                if (!window.confirm('Delete "' + node.name + '"?')) return;
+                var self = this;
+                try {
+                    await this.api('/files/delete', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                        body: 'dir=' + encodeURIComponent(this.parentOf(node.rel)) +
+                              '&name=' + encodeURIComponent(node.name),
+                    });
+                    this.showToast('Deleted "' + node.name + '"');
+                    if (this.selectedRel === node.rel ||
+                        (this.selectedRel && this.selectedRel.indexOf(node.rel + '/') === 0)) {
+                        this.selectedRel = null;
+                        this.details = null;
+                    }
+                    await this.reloadPath(this.parentOf(node.rel));
+                    var siblings = this.siblingFilesIn(this.parentOf(node.rel), node.rel);
+                    if (siblings.length === 0) { this.closeLightbox(); return; }
+                    var idx = Math.min(this.lightbox.index, siblings.length - 1);
+                    this.lightbox.siblings = siblings;
+                    this.lightbox.index = idx;
+                    this.lightbox.node = siblings[idx];
+                    this.lightbox.rel = siblings[idx].rel;
+                    await this.loadLightboxContent(siblings[idx]);
+                } catch (err) {
+                    this.showToast(err.message, true);
+                }
+            },
+
+            lightboxEditFile() {
+                this.lightbox.menu.open = false;
+                var n = this.lightbox.node;
+                if (n && n.wopi_ready) {
+                    window.location.href = '/files/wopi/open?file=' + encodeURIComponent(n.rel);
+                }
+            },
+
+            lightboxOpenTab() {
+                this.lightbox.menu.open = false;
+                if (this.lightbox.rel) {
+                    window.open('/files/download?file=' + encodeURIComponent(this.lightbox.rel) + '&inline=1', '_blank');
+                }
+            },
+
+            lightboxEditText() {
+                this.lightbox.menu.open = false;
+                if (this.lightbox.rel) {
+                    window.location.href = '/files/edit?file=' + encodeURIComponent(this.lightbox.rel);
+                }
+            },
+
+            // Quick rotate: overwrite-in-place via /files/image-edit. HEIC
+            // sources reject overwrites server-side — the error surfaces
+            // in the toast (the fix is the editor's Save as copy).
+            async lightboxQuickRotate(deg) {
+                var node = this.lightbox.node;
+                this.lightbox.menu.open = false;
+                if (!node) return;
+                var self = this;
+                try {
+                    await this.api('/files/image-edit', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ file: node.rel, rotate: deg }),
+                    });
+                    this.showToast('Rotated "' + node.name + '"');
+                    await this.reloadPath(this.parentOf(node.rel), true);
+                    var updated = this.findNode(node.rel);
+                    if (updated) {
+                        this.lightbox.node = updated;
+                        await this.loadLightboxContent(updated);
+                    }
+                } catch (err) {
+                    this.showToast(err.message, true);
+                }
+            },
+
+            // ----- A9 in-preview context menu -----
+            openLightboxMenu(event) {
+                if (!this.lightbox.open) return;
+                var x = event.clientX;
+                var y = event.clientY;
+                var self = this;
+                this.lightbox.menu.x = x;
+                this.lightbox.menu.y = y;
+                this.lightbox.menu.open = true;
+                // Clamp into the viewport after mount: the menu's real
+                // dimensions are unknown before render, so position first,
+                // remeasure on $nextTick, and correct if it overflowed.
+                this.$nextTick(function () {
+                    var el = self.$refs.lightboxMenu;
+                    if (!el) return;
+                    var rect = el.getBoundingClientRect();
+                    var nx = x;
+                    var ny = y;
+                    if (x + rect.width > window.innerWidth) nx = Math.max(8, window.innerWidth - rect.width - 8);
+                    if (y + rect.height > window.innerHeight) ny = Math.max(8, window.innerHeight - rect.height - 8);
+                    if (nx !== x || ny !== y) {
+                        self.lightbox.menu.x = nx;
+                        self.lightbox.menu.y = ny;
+                    }
+                });
+            },
+
+            closeLightboxMenu() { this.lightbox.menu.open = false; },
+
+            // ----- A9 inline image editor -----
+            openImageEditor() {
+                if (!this.lightbox.node || this.lightbox.node.preview_kind !== 'image') return;
+                this.lightbox.menu.open = false;
+                this.lightbox.ed = { rotate: 0, flipH: false, flipV: false, brightness: 0, contrast: 0, grayscale: false, saveCopy: false };
+                this.lightbox.crop = null;
+                this.lightbox.cropDrag = null;
+                this.lightbox.editor = { open: true, busy: false, error: '' };
+            },
+
+            closeImageEditor() {
+                this.lightbox.editor.open = false;
+                this.lightbox.ed = null;
+                this.lightbox.crop = null;
+                this.lightbox.cropDrag = null;
+            },
+
+            // Preview source: same URL as the lightbox image, so the
+            // editor shows the current bytes (?v=<mtime> stays in sync
+            // with the tree node).
+            editorPreviewSrc() {
+                if (!this.lightbox.node) return '';
+                return '/files/download?file=' + encodeURIComponent(this.lightbox.rel) +
+                       '&inline=1&v=' + this.lightbox.node.mtime;
+            },
+
+            // Live CSS preview of the pending edit. NOTE: this approximates
+            // the server pipeline (rotate -> flip -> crop -> brightness ->
+            // contrast -> grayscale, see image_edit.rs) — the crop is not
+            // previewed, only indicated; the server owns the real result.
+            edStyle() {
+                var ed = this.lightbox.ed;
+                if (!ed) return '';
+                var t = [];
+                if (ed.flipH) t.push('scaleX(-1)');
+                if (ed.flipV) t.push('scaleY(-1)');
+                if (ed.rotate) t.push('rotate(' + ed.rotate + 'deg)');
+                var f = [];
+                if (ed.grayscale) f.push('grayscale(1)');
+                if (ed.brightness) f.push('brightness(' + (1 + ed.brightness / 100) + ')');
+                if (ed.contrast) f.push('contrast(' + (1 + ed.contrast / 100) + ')');
+                return 'transform:' + (t.join(' ') || 'none') + ';filter:' + (f.join(' ') || 'none');
+            },
+
+            edRotate(deg) {
+                if (!this.lightbox.ed) return;
+                this.lightbox.ed.rotate = (this.lightbox.ed.rotate + deg) % 360;
+            },
+
+            edTransformLabel() {
+                var ed = this.lightbox.ed;
+                if (!ed) return '';
+                var flips = [];
+                if (ed.flipH) flips.push('H');
+                if (ed.flipV) flips.push('V');
+                return 'rotation ' + ed.rotate + '°' + (flips.length ? ' · flips ' + flips.join('+') : '');
+            },
+
+            // ----- crop (drag rectangle -> source-pixel rect) -----
+            // The editor img is sized by its intrinsic aspect under the max
+            // constraints, so its element box equals the displayed image:
+            // client-px offsets convert through naturalWidth/rect.width
+            // without a letterboxing correction.
+            cropBegin(event) {
+                if (!this.lightbox.editor.open) return;
+                var img = this.$refs.editorImage;
+                if (!img) return;
+                this.lightbox.cropDrag = {
+                    x0: event.clientX, y0: event.clientY,
+                    x1: event.clientX, y1: event.clientY,
+                    imgRect: img.getBoundingClientRect(),
+                    live: true,
+                };
+                event.preventDefault();
+            },
+
+            cropMove(event) {
+                var d = this.lightbox.cropDrag;
+                if (!d || !d.live) return;
+                d.x1 = event.clientX;
+                d.y1 = event.clientY;
+            },
+
+            cropEnd() {
+                var d = this.lightbox.cropDrag;
+                if (!d) return;
+                this.lightbox.cropDrag = null;
+                var w = Math.abs(d.x1 - d.x0);
+                var h = Math.abs(d.y1 - d.y0);
+                if (w < 4 || h < 4) return; // a click, not a crop drag
+                var img = this.$refs.editorImage;
+                var r = d.imgRect;
+                var sx = img.naturalWidth / r.width;
+                var sy = img.naturalHeight / r.height;
+                var crop = {
+                    x: Math.max(0, Math.round((Math.min(d.x0, d.x1) - r.left) * sx)),
+                    y: Math.max(0, Math.round((Math.min(d.y0, d.y1) - r.top) * sy)),
+                    width: Math.round(w * sx),
+                    height: Math.round(h * sy),
+                };
+                if (crop.width <= 0 || crop.height <= 0) return;
+                this.lightbox.crop = crop;
+            },
+
+            cropReset() {
+                this.lightbox.crop = null;
+            },
+
+            // Live drag rectangle, positioned relative to the wrapper that
+            // contains the img (the drag started inside it).
+            cropRectStyle() {
+                var d = this.lightbox.cropDrag;
+                if (!d) return '';
+                var r = d.imgRect;
+                var left = Math.min(d.x0, d.x1) - r.left;
+                var top = Math.min(d.y0, d.y1) - r.top;
+                var w = Math.abs(d.x1 - d.x0);
+                var h = Math.abs(d.y1 - d.y0);
+                return 'left:' + left + 'px;top:' + top + 'px;width:' + w + 'px;height:' + h + 'px';
+            },
+
+            // Applied-crop indicator: source-pixel rect scaled back to the
+            // displayed image size.
+            cropAppliedStyle() {
+                var c = this.lightbox.crop;
+                var img = this.$refs.editorImage;
+                if (!c || !img) return '';
+                var sx = img.clientWidth / img.naturalWidth;
+                var sy = img.clientHeight / img.naturalHeight;
+                return 'left:' + (c.x * sx) + 'px;top:' + (c.y * sy) + 'px;width:' +
+                       (c.width * sx) + 'px;height:' + (c.height * sy) + 'px';
+            },
+
+            // Live dimensions of the pending crop (source pixels), per the
+            // A9 spec's "live dimensions" requirement.
+            cropLabel() {
+                var c = this.lightbox.crop;
+                if (c) {
+                    return 'Crop: ' + c.width + ' × ' + c.height + ' px at (' + c.x + ', ' + c.y + ')';
+                }
+                return 'Drag on the image to crop';
+            },
+
+            // Apply & Save: POST /files/image-edit, then refresh so the
+            // lightbox shows the saved result with a cache-busted ?v= URL
+            // (fresh mtimes from reloadPath). Save-as-copy switches the
+            // lightbox onto the new file.
+            async applyImageEdit() {
+                var ed = this.lightbox.ed;
+                if (!ed) return;
+                var rel = this.lightbox.rel;
+                var self = this;
+                this.lightbox.editor.busy = true;
+                this.lightbox.editor.error = '';
+                var body = {
+                    file: rel,
+                    rotate: ed.rotate,
+                    flip_h: ed.flipH,
+                    flip_v: ed.flipV,
+                    brightness: ed.brightness,
+                    contrast: ed.contrast,
+                    grayscale: ed.grayscale,
+                    save_mode: ed.saveCopy ? 'copy' : 'overwrite',
+                };
+                if (this.lightbox.crop) {
+                    body.crop = {
+                        x: this.lightbox.crop.x,
+                        y: this.lightbox.crop.y,
+                        width: this.lightbox.crop.width,
+                        height: this.lightbox.crop.height,
+                    };
+                }
+                try {
+                    var res = await this.api('/files/image-edit', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(body),
+                    });
+                    this.showToast(res.saved_as_copy ? 'Saved copy: ' + res.dest_rel : 'Image saved');
+                    await this.reloadPath(this.parentOf(rel), true);
+                    var updated = res.saved_as_copy ? this.findNode(res.dest_rel) : this.findNode(rel);
+                    this.lightbox.editor = { open: false, busy: false, error: '' };
+                    this.lightbox.ed = null;
+                    this.lightbox.crop = null;
+                    if (updated) {
+                        this.lightbox.node = updated;
+                        this.lightbox.rel = updated.rel;
+                        this.lightbox.siblings = this.siblingFilesIn(this.parentOf(updated.rel), null);
+                        var idx = this.lightbox.siblings.findIndex(function (n) { return n.rel === updated.rel; });
+                        this.lightbox.index = idx === -1 ? 0 : idx;
+                        await this.loadLightboxContent(updated);
+                    } else {
+                        this.closeLightbox();
+                    }
+                } catch (err) {
+                    this.lightbox.editor.error = err.message;
+                }
+                this.lightbox.editor.busy = false;
             },
 
             rowClass(node) {
@@ -699,6 +1203,13 @@
             closeMenu() { this.menu.open = false; },
 
             onEscape() {
+                // A9: Escape closes the image editor first, then the
+                // lightbox, before the tree-level menus.
+                if (this.lightbox.open) {
+                    if (this.lightbox.editor.open) { this.closeImageEditor(); return; }
+                    this.closeLightbox();
+                    return;
+                }
                 if (this.menu.open) { this.closeMenu(); return; }
                 if (this.shareDialog.open) { this.closeShareDialog(); return; }
                 if (this.moveDialog.open) { this.closeMoveDialog(); return; }
@@ -712,7 +1223,19 @@
             // wopi_supported); greyed out unless Collabora is ready.
             menuEditFile() { var t = this.menu.target; this.closeMenu(); if (t && t.wopi_ready) window.location.href = '/files/wopi/open?file=' + encodeURIComponent(t.rel); },
             menuEditText() { var t = this.menu.target; this.closeMenu(); if (t) window.location.href = '/files/edit?file=' + encodeURIComponent(t.rel); },
-            menuEditImage() { var t = this.menu.target; this.closeMenu(); if (t) this.openLightbox(t); },
+            // A9: "Open Image Editor" from the tree context menu — the
+            // lightbox opens on the entry and the editor overlay on top.
+            menuEditImage() {
+                var t = this.menu.target;
+                this.closeMenu();
+                if (!t) return;
+                var self = this;
+                this.openLightbox(t).then(function () {
+                    if (self.lightbox.node && self.lightbox.node.preview_kind === 'image') {
+                        self.openImageEditor();
+                    }
+                });
+            },
             menuDownload() { var t = this.menu.target; this.closeMenu(); if (t) window.location.href = '/files/download?file=' + encodeURIComponent(t.rel); },
             // The server picks the format: file -> <name>.gz,
             // directory -> <name>.tar.gz (see compress.rs).

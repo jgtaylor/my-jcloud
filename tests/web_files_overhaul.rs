@@ -2216,3 +2216,107 @@ async fn tree_json_exposes_wopi_supported_and_greyed_out_when_offline() {
         "external count"
     );
 }
+
+// ---- A9: lightbox + inline image editor -----------------------------------
+
+/// The rendered files page carries the A9 lightbox overlay and the inline
+/// image editor: the overlay shell (`id="files-lightbox"`), the nested
+/// editor (`id="files-image-editor"`), media renderers with explicit
+/// `controls preload="metadata"` and no `autoplay` attribute, the
+/// arrow-key stepping bindings, and the greyed-out "Edit in Collabora"
+/// action (opacity class + wopi_ready gate).
+#[actix_web::test]
+async fn files_page_renders_lightbox_and_image_editor_shell() {
+    let data_dir = temp_data_dir("lightbox-shell");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+
+    let (status, body) = http(
+        server.addr,
+        "GET",
+        "/files",
+        &headers("owner", "owner@example.com"),
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200, "files page");
+    let page = String::from_utf8_lossy(&body).to_string();
+
+    // The overlay shell and the nested editor partial.
+    assert!(page.contains("id=\"files-lightbox\""), "lightbox shell");
+    assert!(page.contains("id=\"files-image-editor\""), "editor shell");
+
+    // Media renderers: explicit controls + preload metadata; the no-autoplay
+    // rule is enforced by asserting the attribute never appears.
+    assert!(
+        page.contains("<video controls preload=\"metadata\""),
+        "video tag"
+    );
+    assert!(
+        page.contains("<audio controls preload=\"metadata\""),
+        "audio tag"
+    );
+    assert!(!page.contains("autoplay="), "no autoplay attribute");
+
+    // Arrow-key stepping and the close chain (editor first, then lightbox).
+    assert!(page.contains("ArrowRight"), "arrow right binding");
+    assert!(page.contains("ArrowLeft"), "arrow left binding");
+    assert!(page.contains("lightboxStep"), "step function");
+    assert!(page.contains("closeImageEditor"), "editor close");
+
+    // "Edit in Collabora" greys out via wopi_ready + the opacity class.
+    assert!(page.contains("Edit in Collabora"), "collabora action");
+    assert!(page.contains("opacity-45"), "greyed-out class");
+}
+
+/// The meta endpoint carries the same preview classification as the tree
+/// (A9: the lightbox renderer choice and the details-pane editor buttons
+/// gate on it): images are `image` and editor-eligible, text files are
+/// `text` and editor-eligible, and the flags are mutually exclusive.
+#[actix_web::test]
+async fn meta_endpoint_exposes_preview_flags_for_lightbox() {
+    let data_dir = temp_data_dir("meta-preview-flags");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let jh = json_headers("owner", "owner@example.com");
+
+    let png = png_fixture(4, 2);
+    let (uh, ubody) = upload_request("owner", "", "photo.png", &png);
+    let (status, _) = http(server.addr, "POST", "/files/upload", &uh, &ubody).await;
+    assert_eq!(status, 200, "upload photo.png");
+    let (uh, ubody) = upload_request("owner", "", "notes.txt", b"hello a9");
+    let (status, _) = http(server.addr, "POST", "/files/upload", &uh, &ubody).await;
+    assert_eq!(status, 200, "upload notes.txt");
+
+    let (status, body) = http(server.addr, "GET", "/files/meta?file=photo.png", &jh, b"").await;
+    assert_eq!(status, 200, "meta png");
+    let meta: serde_json::Value = serde_json::from_slice(&body).expect("meta json");
+    assert_eq!(
+        meta["preview_kind"],
+        serde_json::json!("image"),
+        "image kind"
+    );
+    assert_eq!(
+        meta["editable_image"],
+        serde_json::json!(true),
+        "image editable"
+    );
+    assert_eq!(
+        meta["editable_text"],
+        serde_json::json!(false),
+        "image not text"
+    );
+
+    let (status, body) = http(server.addr, "GET", "/files/meta?file=notes.txt", &jh, b"").await;
+    assert_eq!(status, 200, "meta txt");
+    let meta: serde_json::Value = serde_json::from_slice(&body).expect("meta json");
+    assert_eq!(meta["preview_kind"], serde_json::json!("text"), "text kind");
+    assert_eq!(
+        meta["editable_text"],
+        serde_json::json!(true),
+        "text editable"
+    );
+    assert_eq!(
+        meta["editable_image"],
+        serde_json::json!(false),
+        "text not image"
+    );
+}
