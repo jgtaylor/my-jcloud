@@ -87,9 +87,9 @@
 - FEATURE_TRIAGE (ON HOLD per user 2026-12-27): D10, D12-remainder, D13,
   D14, D16 versioning, D17 file drop, D19, D20 feed, D21, D22, D23;
   remaining V5 on-device observations (avatar/search/dashboard).
-- SECURITY_TRIAGE remainder.
-- Dogfood: V4 desktop re-sync. Album member-removal CONFIRMED working
-  (user sign-off 2026-12-27, production 0.1.0-25; `7cfdc05` proven).
+- SECURITY_TRIAGE remainder; dogfood V4 re-sync (member-removal confirmed
+  by user sign-off 2026-12-27 on 0.1.0-25, `7cfdc05`).
+- Image-format support backlog: `planning/IMAGE_FORMAT_SUPPORT.md` (IF-*).
 
 ## Conventions (carry forward)
 

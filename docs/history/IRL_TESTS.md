@@ -715,3 +715,18 @@ verbatim: "ok - let's normalize it then. you sold me." What shipped:
   `76c82d6` baseline), clippy `-D warnings` clean.
 - Status: implemented in `14f79d8`; not yet packaged/deployed (next
   build bump carries it). F-1/F-2/F-3 remain open.
+
+### XCF decode feasibility confirmed — F-2 unblocked (2026-12-28)
+
+- F-2's open question — whether a pure-Rust XCF decode is feasible — is
+  answered YES: `xcf` 0.4 (shivshank/xcf-rs) decodes GIMP XCF RGB/RGBA
+  in pure Rust; `craft-xcf` (storytold/craft-libs) covers spec v0–26
+  incl. GIMP 3.2, RLE/zlib tiles, 16/32-bit int+float.
+- Full format-coverage backlog + the `~/Nextcloud` inventory scan
+  (2026-12-28, nala, read-only) recorded in
+  `docs/planning/IMAGE_FORMAT_SUPPORT.md` (IF-1–IF-16): 9,408 images,
+  9,144 already supported; easy pure-Rust adds = ICNS/PSD/XCF/KRA/DNG/
+  PPM/XBM (+svgz); AI via pure-Rust PDF rasterizer (hayro /
+  pdfboss-render); EPS via Ghostscript (user-approved); PXM (Pixelmator,
+  `PXMT_DOC` magic) marked worth-trying; SJPG excluded per user.
+- F-2 stays open pending implementation (IF-3, Batch 1).
