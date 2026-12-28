@@ -1,9 +1,9 @@
 # STATUS — my-jcloud snapshot
 
-> Living snapshot (≤ 100 lines). Last verified: 2026-12-27 · commit `f7f297d`
-> (hardening batch 2 complete; 0.1.0-25 deployed to production and
-> wire-verified). History: `history/PROJECT_STATUS.md`, `history/plans/`,
-> `history/reviews/`.
+> Living snapshot (≤ 100 lines). Last verified: 2026-12-28 · commit `2598bac`
+> (web-UI overhaul A1–A10 delivered on `work/web-files-overhaul`, gate
+> 245/0/1; production unchanged at 0.1.0-25). History:
+> `history/PROJECT_STATUS.md`, `history/plans/`, `history/reviews/`.
 
 ## Release & production
 
@@ -60,11 +60,12 @@
 
 - **ACTIVE: web-UI overhaul + admin analytics** —
   `planning/WEBUI-OVERHAUL-2026-12-27-PLAN.md` (FEATURE_TRIAGE W1–W6).
-  Phase 0 + A1–A5 DONE on `work/web-files-overhaul` (`874e460`, `8098c92`,
-  `a36369d`, `15d2582`, `b78308c`, `90702dc`); B1–B6 DONE on
-  `work/admin-analytics-and-stubs` (`ae5265a`…`980c096`). Remaining:
-  A6–A10, B7, Phase 2 merge. Gate green at `90702dc`: 238 passed /
-  1 ignored, clippy + fmt clean.
+  Phase 0 + A1–A10 DONE on `work/web-files-overhaul` (`874e460`…`2598bac`;
+  A6 `ca83d96`, A7 `d3c7acd`, A8 `1c6eed4`, A9 `7c271b2`, A10 `2598bac`);
+  B1–B6 DONE on `work/admin-analytics-and-stubs` (`ae5265a`…`980c096`).
+  Remaining: B7 (folded into Phase 2.3), Phase 2 merge of both branches
+  into `main` + reference-docs sync. Gate green at `2598bac`: 245 passed /
+  0 failed / 1 ignored, clippy + fmt clean.
 - FEATURE_TRIAGE (ON HOLD per user 2026-12-27): D10, D12-remainder, D13,
   D14, D16 versioning, D17 file drop, D19, D20 feed, D21, D22, D23;
   remaining V5 on-device observations (avatar/search/dashboard).
