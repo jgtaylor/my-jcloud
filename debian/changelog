@@ -1,3 +1,31 @@
+my-jcloud (0.1.0-27) unstable; urgency=medium
+
+  * Image-format batches 1+2 and the 0.1.0-26 click-through fixes
+    (2026-12-28), on top of 0.1.0-26. Gate at 621ca83: 281 workspace
+    tests / 0 failed / 1 ignored, clippy 0 warnings, fmt clean. IRL:
+    Batch 1 5/5 and Batch 2 3/3 (real binary, real config, read-only
+    assertions) — including the discriminating orientation proof (a
+    4032x3024 orientation-6 JPEG thumbnails 256x341 portrait where it
+    previously produced 256x192 landscape).
+
+    Click-through fixes (F-1..F-4):
+    - F-1 breadcrumb stacked above the tree pane instead of beside it
+      (5a99925)
+    - F-2 GIMP XCF previews decode by flattening visible layers (e4897d4)
+    - F-3 logs-table fragment root gets its id so filter changes re-swap
+      it (8ef6798)
+    - F-4 group names case-folded; residual form errors re-render with
+      error banners instead of raw JSON (76c82d6, remainder 14f79d8)
+
+    Image-format batches (docs/planning/IMAGE_FORMAT_SUPPORT.md):
+    - Batch 1: ICNS, KRA, PPM/PBM/PGM, XBM and SVGZ previews (8c39ef8)
+    - Batch 2: PSD/PSB composites via ag-psd 0.3 with a 400 MP header
+      cap; EXIF/TIFF orientation applied in the thumbnail path before
+      the resize (thumb cache keys -v2); DNG strip decoding verified —
+      no new decoder needed, rawloader/zenraw superseded (621ca83)
+
+ -- Joshua Taylor <sonicbphuct@gmail.com>  Mon, 28 Dec 2026 22:29:27 +0100
+
 my-jcloud (0.1.0-26) unstable; urgency=medium
 
   * Web-UI overhaul + admin analytics (2026-12-28), two parallel
