@@ -1,6 +1,12 @@
 {#- HTMX fragment: one page of the request log table (plan task B4).
-    Rendered by GET /admin/logs/table and swapped into #logs-table. -#}
-<div class="flex flex-col gap-gutter-md" aria-label="Request log table">
+    Rendered by GET /admin/logs/table and swapped into #logs-table.
+    F-3 fix: the root carries id="logs-table" so every outerHTML swap
+    re-establishes the target the filter form (hx-trigger="change") and
+    the pagination anchors point at — an id-less root replaced the
+    id-bearing container on first load, and every later hx-target
+    resolution then failed with htmx:targetError before any fetch.
+    Same pattern as the Collabora discovery-result root. -#}
+<div id="logs-table" class="flex flex-col gap-gutter-md" aria-label="Request log table">
     {% if message_error %}
     <div role="alert" class="rounded border border-light-error dark:border-dark-error bg-light-error-container dark:bg-dark-error-container px-gutter-lg py-gutter-md flex items-center gap-gutter-sm">
         <span class="material-symbols-outlined text-[18px] text-light-error dark:text-dark-error" aria-hidden="true">error</span>
