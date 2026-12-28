@@ -750,7 +750,7 @@ take the defensible default and record it here. Reference copy of
 | A1: move/copy/delete/rename/restore actions + UI | A | DONE | 8098c92 |
 | A2: compress-download | Hermes (A budget exhausted; handler drafted by A) | DONE | a36369d |
 | A3: Office preview via Collabora | Hermes (main session) | DONE | 15d2582 |
-| A4: image editing | A | pending | |
+| A4: image editing | Hermes (main session) | DONE | b78308c |
 | A5: WOPI host + discovery | A | pending | |
 | A6: user-to-user sharing + shared-with-me + public shares | A | pending | |
 | A7: file list + preview templates | A | pending | |
@@ -765,3 +765,6 @@ take the defensible default and record it here. Reference copy of
 | B6: integrations + notifications | B | DONE | 980c096 |
 | B7: docs slice (admin area) | B | folded into Phase 2.3 (docs sync belongs on main, post-merge hashes) | |
 | Phase 2: merge + wiring + docs + verification | main | pending | |
+
+**Decisions (append-only):**
+- A4: test named `image_edit_rotate_overwrites_and_updates_etag` (spec's `_90_` infix dropped — the rotate value is asserted in-body); HEIC re-encode is JPEG-only (image crate has no HEIC encoder), so HEIC requires save-as-copy per spec.
