@@ -446,3 +446,55 @@ verification items complete and marked the MVP done.
   passing, and marked verification item **V2** done (2026-12-24), closing
   the MVP criteria (V1 desktop-client sync 2026-12-23 + V2 mobile Login
   Flow v2 2026-12-24 + roadmap phases 1–6).
+
+### 2026-12-28 — 0.1.0-26 interactive review (user click-through, in progress)
+
+Build under test: **0.1.0-26** (Debian package; packaging bump `2822677`;
+deployed to cloud1.lan 2026-12-28 11:31 CET). The user is clicking through
+the new web UI against the production dataset (storage widget 181.7/250 GB;
+account card shows origin `http://localhost:80…` — direct/tunnelled access
+path). This section records the user's findings as they arrive; **no code
+changes made yet** (per instruction). Findings:
+
+**F-1 — "All Files" control left of the main pane must go away (OPEN)**
+
+- User: "there's a link on the left of the main pane (All Files) — it needs
+  to go away."
+- Evidence: annotated screenshot
+  `docs/assets/irl-tests/2026-12-28-all-files-link-annotation.png` (user's
+  red circle; source `~/Nextcloud/Screenshot 2026-12-28 at 11-39-27 Files
+  — my-jcloud.png`). The circle encloses plain-text "All Files" (no icon)
+  in the left gutter of the file-tree pane, beside the folder-icon column.
+- Candidates in the tree — confirm the exact element against the live page
+  at implementation time:
+  - `templates/partials/_files_tree.html:27` — the tree-root "All Files"
+    button (plain text, no icon; `chdirTo('')`); best match for the
+    circled appearance.
+  - `templates/partials/_files_toolbar.html:7` — the main-pane H1 heading
+    "All Files" (text-only, top of pane).
+  - `templates/files.html:16` — the top-bar breadcrumb "All Files" (plain
+    text on /files; the folder-icon variant lives on the file-detail
+    templates, e.g. `templates/file_media.html:10`).
+- Design note: A8 replaced the synthetic "All Files" tree row with the
+  breadcrumb + ".." row (`templates/files.html:333,532-533`) — removing the
+  root control must not lose the way back to root; the breadcrumb segments
+  and ".." row carry that.
+
+**F-2 — .xcf (GIMP native) files are not decoded (OPEN)**
+
+- User: "it seems we don't decode `*.xcf` files, which are made by Gimp
+  (we need to do that)."
+- User's test file: `Screenshot 2026-12-28 at 11-39-27 Files —
+  my-jcloud.xcf` (720 KB, GIMP native format) inside the synced tree.
+- Current behaviour: `decode_image` (`crates/jcloud-media/src/lib.rs:302`)
+  handles the image-crate raster formats (jpeg/png/gif/webp/bmp/tiff/ico),
+  the DNG IFD1 fallback, and HEIC via `heic-rs`. XCF is unrecognised → no
+  thumbnail → the UI shows "no preview available" / a placeholder.
+- Fix direction (needs investigation): no established pure-Rust XCF decoder
+  in the dependency tree — investigate a minimal in-tree XCF parser
+  (flattened composite) or a new pure-Rust dep; single-binary delivery
+  applies. At minimum, classify `.xcf` correctly in `media_kind` so the UI
+  treats it as an image (icon/kind) even before decode support lands.
+
+Status: review in progress — more findings will be appended below as the
+user reports them.
