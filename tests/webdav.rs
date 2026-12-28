@@ -5491,6 +5491,49 @@ async fn svg_and_video_previews() {
     );
     assert_eq!(&body[..2], &[0xFF, 0xD8], "JPEG magic");
 
+    // SVGZ (IF-8): gzipped SVG → gunzip → the same resvg path. The
+    // server derives the format from the stored name (.svgz), not the
+    // upload content type.
+    let mut svgz = Vec::new();
+    {
+        use std::io::Write;
+        let mut enc = flate2::write::GzEncoder::new(&mut svgz, flate2::Compression::default());
+        enc.write_all(svg).unwrap();
+        enc.finish().unwrap();
+    }
+    let (status, _) = http(
+        server.addr,
+        "PUT",
+        "/remote.php/dav/files/walter/logo.svgz",
+        &auth_slice,
+        &svgz,
+    )
+    .await;
+    assert_eq!(status, 201, "PUT svgz");
+    let svgz_id: i64 = sqlx::query_scalar::<_, i64>(
+        "SELECT file_id FROM files_metadata WHERE user_id = ? AND rel_path = ?",
+    )
+    .bind(user_id.clone())
+    .bind("logo.svgz")
+    .fetch_one(&pool)
+    .await
+    .expect("svgz file_id");
+    let (status, body) = http(
+        server.addr,
+        "GET",
+        &format!("/index.php/core/preview?fileId={svgz_id}&x=64"),
+        &auth_slice,
+        b"",
+    )
+    .await;
+    assert_eq!(
+        status,
+        200,
+        "svgz preview body: {}",
+        String::from_utf8_lossy(&body)
+    );
+    assert_eq!(&body[..2], &[0xFF, 0xD8], "JPEG magic");
+
     // Video → one frame via ffmpeg (skip the half when absent).
     let has_ffmpeg = std::process::Command::new("ffmpeg")
         .args(["-version"])

@@ -5,9 +5,11 @@
 //!   HEIF fallback), including camera, lens, exposure, GPS and orientation;
 //!   dimensions come from the `image` crate's header-only reader.
 //! - **Decoding**: [`decode_image`] rasterises image bytes for the
-//!   thumbnail/preview endpoints — `image`-crate formats first, then GIMP
-//!   XCF (visible layers flattened via the `xcf` crate) and HEIF/HEIC via
-//!   `heic-rs` (the `image` tree carries no HEVC decoder).
+//!   thumbnail/preview endpoints — `image`-crate formats first (incl.
+//!   PNM), then GIMP XCF (visible layers flattened via the `xcf` crate),
+//!   Apple icon families via the `icns` crate, Krita documents (the merged
+//!   image out of the `.kra` zip), XBM (hand-rolled ASCII parser), and
+//!   HEIF/HEIC via `heic-rs` (the `image` tree carries no HEVC decoder).
 //! - **Audio**: ID3v2 + ID3v1 (MP3), FLAC STREAMINFO/VORBIS_COMMENT/PICTURE,
 //!   Ogg Vorbis + OpusTags comments, RIFF/WAVE INFO + BEXT chunks.
 //! - **Video/containers**: ISO BMFF (MP4/M4A/MOV) box walk (brands,
@@ -24,9 +26,12 @@
 mod audio;
 mod ebml;
 mod exif;
+mod icns;
 mod id3;
+mod kra;
 mod mp4;
 mod util;
+mod xbm;
 mod xcf;
 
 pub use util::parse_duration_secs;
@@ -63,6 +68,13 @@ const RECOGNIZED_EXTS: &[(&str, &str)] = &[
     ("heif", "image"),
     ("dng", "image"),
     ("xcf", "image"),
+    ("icns", "image"),
+    ("kra", "image"),
+    ("ppm", "image"),
+    ("pbm", "image"),
+    ("pgm", "image"),
+    ("xbm", "image"),
+    ("svgz", "image"),
     // Video
     ("mkv", "video"),
     ("webm", "video"),
@@ -289,13 +301,14 @@ pub fn cover_art(path: &Path) -> Option<(String, Vec<u8>)> {
 
 /// Decode `data` into a raster image for the thumbnail/preview endpoints.
 ///
-/// Tries the `image` crate's formats first (jpeg/png/gif/webp/bmp/tiff/ico),
-/// then the DNG/TIFF-family IFD1 JPEG preview (RAW members — the `image`
-/// tree carries no RAW decoder, so without this every DNG preview 404'd),
-/// then GIMP XCF (F-2/IF-3: the visible layers flattened onto the canvas —
-/// the `image` tree carries no XCF decoder, so without this every .xcf
-/// preview 404'd),
-/// then falls back to `heic-rs` for HEIF/HEIC still pictures — the
+/// Tries the `image` crate's formats first (jpeg/png/gif/webp/bmp/tiff/ico/
+/// pnm), then the DNG/TIFF-family IFD1 JPEG preview (RAW members — the
+/// `image` tree carries no RAW decoder, so without this every DNG preview
+/// 404'd), then GIMP XCF (F-2/IF-3: the visible layers flattened onto the
+/// canvas — the `image` tree carries no XCF decoder, so without this every
+/// .xcf preview 404'd), then Apple icon families (IF-1), Krita documents
+/// (IF-4) and XBM (IF-7) — none of which the `image` tree decodes — and
+/// finally falls back to `heic-rs` for HEIF/HEIC still pictures: the
 /// `image` 0.25 tree this repo links carries no HEVC decoder, so iPhone
 /// HEIC photos were undecodable (preview 400s). `None` when no decoder
 /// recognises the bytes: callers map that to a 404 "no preview available"
@@ -328,6 +341,24 @@ pub fn decode_image(data: &[u8]) -> Option<image::DynamicImage> {
     // canvas ourselves; the magic check inside keeps non-XCF bytes off the
     // parse path.
     if let Some(img) = xcf::decode(data) {
+        return Some(img);
+    }
+    // Apple icon families (IF-1): the `image` tree has no ICNS decoder,
+    // so macOS .icns files 404'd here. Decode the largest entry with its
+    // alpha mask; the magic check inside keeps other bytes off the path.
+    if let Some(img) = icns::decode(data) {
+        return Some(img);
+    }
+    // Krita documents (IF-4): a .kra is a zip with a merged-image PNG;
+    // the `image` tree cannot probe a zip, so without this every .kra
+    // preview 404'd.
+    if let Some(img) = kra::decode(data) {
+        return Some(img);
+    }
+    // XBM (IF-7): plain-ASCII monochrome bitmap; no crate decodes it, so
+    // parse the declaration here. The structural pre-checks keep non-XBM
+    // text off the pixel path.
+    if let Some(img) = xbm::decode(data) {
         return Some(img);
     }
     // HEIF/HEIC fallback. Requesting Rgba8 directly avoids a second
@@ -627,5 +658,82 @@ mod tests {
             decode_image(b"gimp xcf file\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0"),
             None
         );
+    }
+
+    // ---- Batch 1 (2026-12-28): ICNS / KRA / PPM / XBM previews ----
+    //
+    // Fixtures are real files from the user's tree: a macOS app-bundle
+    // icon (legacy RGB24+mask element set, the shape all 97 .icns files
+    // in the tree carry), a Krita document (merged composite + preview
+    // PNGs inside a zip), a Netpbm P6 sample, and an X11 XBM bitmap.
+
+    #[test]
+    fn decode_image_decodes_icns_largest_entry() {
+        let bytes = std::fs::read(fixture("app_icon.icns")).unwrap();
+        let img = decode_image(&bytes).expect("icns decodes");
+        // The fixture carries the legacy set; the largest entry is it32
+        // (128x128) with its t8mk alpha mask.
+        assert_eq!((img.width(), img.height()), (128, 128));
+        let rgba = img.to_rgba8();
+        assert!(rgba.pixels().any(|p| p[3] == 255), "mask composited");
+    }
+
+    #[test]
+    fn decode_image_decodes_kra_merged_image() {
+        let bytes = std::fs::read(fixture("krita_signature.kra")).unwrap();
+        let img = decode_image(&bytes).expect("kra decodes");
+        // The merged composite, not the preview.png fallback.
+        assert_eq!((img.width(), img.height()), (2400, 758));
+    }
+
+    #[test]
+    fn decode_image_decodes_ppm() {
+        let bytes = std::fs::read(fixture("teapot.ppm")).unwrap();
+        let img = decode_image(&bytes).expect("ppm decodes");
+        assert_eq!((img.width(), img.height()), (256, 256));
+    }
+
+    #[test]
+    fn decode_image_decodes_xbm() {
+        let bytes = std::fs::read(fixture("updir.xbm")).unwrap();
+        let img = decode_image(&bytes).expect("xbm decodes");
+        assert_eq!((img.width(), img.height()), (28, 16));
+        let rgba = img.to_rgba8();
+        // Row 1 of the fixture starts 0x80 0x1f …: MSB-first packing
+        // puts the leftmost pixel of row 1 set (black) and the next
+        // clear (white).
+        assert_eq!(rgba.get_pixel(0, 1)[0], 0);
+        assert_eq!(rgba.get_pixel(1, 1)[0], 255);
+    }
+
+    #[test]
+    fn batch1_extensions_classify_as_image() {
+        // The E16 drift guard requires every RECOGNIZED_EXTS entry to
+        // classify; pin the Batch 1 set explicitly.
+        for name in [
+            "icon.icns",
+            "doc.kra",
+            "img.ppm",
+            "img.pbm",
+            "img.pgm",
+            "icon.xbm",
+            "art.svgz",
+        ] {
+            assert_eq!(media_kind(name, ""), Some("image"), "{name}");
+        }
+    }
+
+    #[test]
+    fn decode_image_ignores_non_batch1_bytes() {
+        // Magic/structure pre-checks must not misfire on other inputs:
+        // a truncated ICNS header, a zip that is not a KRA, an XBM with
+        // declarations but no bits array, and a bare comment.
+        assert_eq!(decode_image(b"icns"), None);
+        assert_eq!(decode_image(b"PK\x03\x04not-a-zip"), None);
+        assert_eq!(
+            decode_image(b"#define x_width 4\n#define x_height 4\n"),
+            None
+        );
+        assert_eq!(decode_image(b"/* just a comment */"), None);
     }
 }

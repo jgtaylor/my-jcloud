@@ -303,6 +303,11 @@ async fn serve_thumb(
             .to_string_lossy()
             .to_string();
         let mime = storage::mime_for(&abs);
+        // SVGZ (IF-8): gzip-compressed SVG. mime_guess may or may not
+        // carry an svgz entry (IANA labels it image/svg+xml-compressed);
+        // the extension check is authoritative. Both feed the resvg path
+        // below after gunzip.
+        let is_svg = mime.starts_with("image/svg") || name.to_lowercase().ends_with(".svgz");
 
         let mtime = mtime_epoch(&meta);
         let size = meta.len() as i64;
@@ -380,9 +385,21 @@ async fn serve_thumb(
             } else {
                 std::fs::read(&abs).map_err(AppError::Io)?
             };
-            // SVG: the `image` crate has no SVG decoder; rasterize with
-            // resvg so SVG entries get grid thumbnails too.
-            if mime == "image/svg+xml" {
+            // SVG / SVGZ (IF-8): the `image` crate has no SVG decoder;
+            // rasterize with resvg so SVG entries get grid thumbnails
+            // too. SVGZ is gzip-compressed SVG: gunzip with flate2 (in
+            // the dep tree for the compress-download paths) and take the
+            // same resvg path. A gzip failure maps to 404 like any
+            // undecodable input.
+            if is_svg {
+                if source.starts_with(&[0x1f, 0x8b]) {
+                    use std::io::Read;
+                    let mut svg = Vec::new();
+                    flate2::read::GzDecoder::new(std::io::Cursor::new(&source))
+                        .read_to_end(&mut svg)
+                        .map_err(|e| AppError::NotFound(format!("could not gunzip svgz: {e}")))?;
+                    return svg_to_jpeg(&svg, width);
+                }
                 return svg_to_jpeg(&source, width);
             }
             // Header-only dimensions for image-crate formats: reject absurd
@@ -620,5 +637,27 @@ mod tests {
             !guard.contains_key("unit-test-flight-0"),
             "oldest key evicted"
         );
+    }
+
+    /// IF-8: gunzipping an SVGZ yields SVG the resvg path accepts — the
+    /// same sequence the thumb endpoint runs for a .svgz source.
+    #[test]
+    fn svgz_gunzipped_feeds_svg_to_jpeg() {
+        use std::io::{Cursor, Read, Write};
+        let svg = br##"<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32">
+  <rect width="32" height="32" fill="#3366cc"/>
+</svg>"##;
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder.write_all(svg).unwrap();
+        let gz = encoder.finish().unwrap();
+        assert!(gz.starts_with(&[0x1f, 0x8b]), "gzip magic");
+        let mut out = Vec::new();
+        flate2::read::GzDecoder::new(Cursor::new(&gz))
+            .read_to_end(&mut out)
+            .unwrap();
+        assert_eq!(out, svg);
+        let jpeg = svg_to_jpeg(&out, 64).expect("svg rasterizes");
+        assert_eq!(&jpeg[0..3], &[0xff, 0xd8, 0xff], "jpeg magic");
     }
 }

@@ -4,8 +4,8 @@ resolver = "3"
 
 [workspace.dependencies]
 # Media: server-side thumbnails and metadata extraction. `image` only
-# carries the decoders/encoders we need (jpeg/png/gif/webp/bmp/tiff/avif/ico
-# in, jpeg out). It is shared by my-jcloud (thumb endpoint) and the
+# carries the decoders/encoders we need (jpeg/png/gif/webp/bmp/tiff/ico/
+# pnm in, jpeg out). It is shared by my-jcloud (thumb endpoint) and the
 # jcloud-media crate (header-only `dimensions()` reads); metadata extraction
 # itself is hand-rolled in crates/jcloud-media to avoid a codec stack.
 # NOTE: `avif` was dropped 2026-12-19 — in image 0.25 it is encode-ONLY
@@ -14,6 +14,8 @@ resolver = "3"
 # ~70-package encoder tree was dead weight. AVIF files still list, download,
 # and render in-browser; they get no server thumbnail. Re-add `avif-native`
 # (plus libdav1d-dev at build, libdav1d7 at runtime) if that changes.
+# `pnm` (IF-6, 2026-12-28): PBM/PGM/PPM decode for the jcloud-media crate;
+# pure-Rust in-crate parser, no extra deps.
 image = { version = "0.25", default-features = false, features = [
     "jpeg",
     "png",
@@ -22,6 +24,7 @@ image = { version = "0.25", default-features = false, features = [
     "bmp",
     "tiff",
     "ico",
+    "pnm",
 ] }
 
 # HEIF/HEIC decoding for jcloud-media's decode_image (B3): iPhone photos
@@ -36,6 +39,21 @@ heic-rs = "0.1.5"
 # hierarchy GIMP writes; the compositing and its limits live in
 # crates/jcloud-media/src/xcf.rs.
 xcf = "0.4"
+
+# Apple icon family decoding for jcloud-media's decode_image (IF-1,
+# 2026-12-28): the `image` tree has no ICNS decoder, so macOS .icns files
+# 404'd on the preview endpoint. The `icns` crate is pure Rust and decodes
+# both the legacy RGB24+mask elements (the shape every .icns in the tree
+# carries) and the PNG-encoded ic07..ic14 elements. `jp2io` is intentionally
+# off: no file in the tree uses a JPEG2000 element and the feature drags
+# hayro-jpeg2000/moxcms into the single-binary budget. Selection and limits
+# live in crates/jcloud-media/src/icns.rs.
+icns = { version = "0.5", default-features = false, features = ["pngio"] }
+
+# Zip containers, shared: the server's folder download (download.zip) and
+# jcloud-media's KRA decode (IF-4 — a .kra is a zip with a merged-image
+# PNG). deflate only — no bzip2/zstd/aes.
+zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [package]
 name = "my-jcloud"
@@ -136,11 +154,12 @@ tracing-log = "0.2"
 zstd = "0.14"
 tar = "0.4"
 # Web-UI overhaul (batch: docs/planning/WEBUI-OVERHAUL-2026-12-27-PLAN.md):
-# flate2 for per-file .gz + .tar.gz compress-download; zip for archive
-# folder download (deflate only — no bzip2/zstd/aes); reqwest (rustls, no
-# default TLS stack) for the Collabora/WOPI discovery fetch.
+# flate2 for per-file .gz + .tar.gz compress-download and SVGZ gunzip in the
+# thumb path; reqwest (rustls, no default TLS stack) for the Collabora/WOPI
+# discovery fetch. zip lives in [workspace.dependencies] (shared with
+# jcloud-media's KRA decode).
 flate2 = "1"
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip = { workspace = true }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 quick-xml = "0.43.0"
 
