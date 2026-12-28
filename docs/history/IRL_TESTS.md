@@ -498,3 +498,30 @@ changes made yet** (per instruction). Findings:
 
 Status: review in progress — more findings will be appended below as the
 user reports them.
+
+**F-1 clarification — element identified (user, 2026-12-28)**
+
+Build under test: 0.1.0-26 (unchanged; see above).
+
+The user identified the circled element: the `{% block breadcrumb %}`
+section at `templates/files.html` L11-20 (the `<nav
+aria-label="Breadcrumb">` with the folder icon + "All Files" crumb).
+Verbatim: "it should be kept, but it should be on top and not to the
+left of the main pane."
+
+- Fix direction: KEEP the breadcrumb element; relocate it to the top of
+  the page. This is a move, not a removal.
+- Out of scope per the clarification: the tree root button
+  (`templates/partials/_files_tree.html:27`) and the toolbar H1
+  (`templates/partials/_files_toolbar.html:7`) — the earlier F-1
+  candidates stay recorded but are not the target.
+- Constraint that must survive the move (A8): the breadcrumb and the ".."
+  row are the only way back to root after the synthetic "All Files" tree
+  row was removed (`files.html:333,532-533`).
+- Implementation note: `templates/base.html` already renders
+  `{% block breadcrumb %}` inside the top bar (block at L233, under the
+  "Top bar: breadcrumb + identity + theme toggle" comment at L227) — why
+  the files-page breadcrumb currently renders left of the main pane is
+  unexplained; confirm against the live page before moving it. Ten
+  templates override `{% block breadcrumb %}`; a files-page-only fix must
+  not disturb the other overrides.
