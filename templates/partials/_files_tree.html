@@ -17,6 +17,13 @@
      The whole pane is a drop zone: the breadcrumb crumb of the current
      root and the ".." row accept moves, and any folder row accepts both
      moves and uploads. -->
+{# F-1 fix: the two-pane container in files.html is lg:flex-row, so every
+   root element of this partial becomes a row item. Without this wrapper
+   the breadcrumb rendered BESIDE the tree pane — stretched to full height
+   by items-stretch with its text vertically centered — instead of above
+   it. The wrapper takes the tree pane's old flex-1 share of the row; the
+   breadcrumb stacks on top and the pane fills the remaining height. #}
+<div class="flex flex-col flex-1 min-w-0 min-h-0">
 <div class="flex items-center gap-gutter-xs min-w-0 mb-gutter-xs" aria-label="Breadcrumb">
     <button type="button"
             class="font-label text-label-md text-light-primary dark:text-dark-primary hover:underline whitespace-nowrap"
@@ -135,4 +142,5 @@
             <span class="font-label text-label-lg text-light-primary dark:text-dark-primary" x-text="dropLabel()"></span>
         </div>
     </template>
+</div>
 </div>
