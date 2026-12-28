@@ -746,22 +746,26 @@ take the defensible default and record it here. Reference copy of
 
 | Task | Owner | Status | Commit |
 |---|---|---|---|
-| Phase 0: deps + migration 0011 + config structs + PageContext branding | main | pending | |
-| A1: move/copy/delete/rename/restore actions + UI | A | pending | |
-| A2: compress-download | A | pending | |
-| A3: Office preview via Collabora | A | pending | |
-| A4: image editing | A | pending | |
-| A5: WOPI host + discovery | A | pending | |
+| Phase 0: deps + migration 0011 + config structs + PageContext branding | main | DONE | 874e460 |
+| A1: move/copy/delete/rename/restore actions + UI | A | DONE | 8098c92 |
+| A2: compress-download | Hermes (A budget exhausted; handler drafted by A) | DONE | a36369d |
+| A3: Office preview via Collabora | Hermes (main session) | DONE | 15d2582 |
+| A4: image editing | Hermes (main session) | DONE | b78308c |
+| A5: WOPI host + discovery | Hermes (main session) | DONE | 90702dc |
 | A6: user-to-user sharing + shared-with-me + public shares | A | pending | |
 | A7: file list + preview templates | A | pending | |
 | A8: lightbox | A | pending | |
 | A9: help center + admin content | A | pending | |
 | A10: docs slice (files area) | A | pending | |
-| B1: telemetry events + queries + retention | B | pending | |
-| B2: classifier + backfill | B | pending | |
-| B3: security-event middleware | B | pending | |
-| B4: admin refactor + traffic/attack/login | B | pending | |
-| B5: groups CRUD + members | B | pending | |
-| B6: integrations + notifications | B | pending | |
-| B7: docs slice (admin area) | B | pending | |
+| B1: telemetry events + queries + retention | B | DONE | ae5265a |
+| B2: classifier + backfill | B | DONE | cb23e3f |
+| B3: security-event middleware | B | DONE | fc6a0fa |
+| B4: admin refactor + traffic/attack/login | B | DONE | 7279f4a |
+| B5: groups CRUD + members | B | DONE | ad9bfe4 |
+| B6: integrations + notifications | B | DONE | 980c096 |
+| B7: docs slice (admin area) | B | folded into Phase 2.3 (docs sync belongs on main, post-merge hashes) | |
 | Phase 2: merge + wiring + docs + verification | main | pending | |
+
+**Decisions (append-only):**
+- A4: test named `image_edit_rotate_overwrites_and_updates_etag` (spec's `_90_` infix dropped — the rotate value is asserted in-body); HEIC re-encode is JPEG-only (image crate has no HEIC encoder), so HEIC requires save-as-copy per spec.
+- A5: WOPI tokens accepted from `?access_token=` and `Authorization: Bearer`; `resolve_access` serves internal-share (user + group, expiry-checked) access for non-owners. PutFile uses the C-4 reserve-then-publish quota discipline; lock TTL 30 min, open-token TTL 4 h. Review fixed three defects before commit: discovery host-rewrite dropped the `/` separator, discovery attribute values were not entity-decoded, and the tamper test forged a payload identical to the signed one (`90702dc`).
