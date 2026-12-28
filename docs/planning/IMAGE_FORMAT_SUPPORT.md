@@ -47,9 +47,12 @@ ever appear.
 
 ## Easy adds (pure Rust, one crate or feature each)
 
-- **IF-1. ICNS (97 files)** — `icns` crate 0.5 (rust-icns, pure Rust;
+- **IF-1. ICNS (97 files) — DONE `8c39ef8`** — `icns` crate 0.5 (rust-icns, pure Rust;
   extracts the PNG/ICN entries of an icon family). Pick the largest
-  entry for the thumbnail. Trivial.
+  entry for the thumbnail. Trivial. Landed with `icns` 0.5 `pngio`
+  only (all 97 tree files carry legacy RGB24+mask elements, so
+  `jp2io`/hayro-jpeg2000 stays off for binary budget): largest
+  non-mask entry, alpha mask composited; IRL-verified 2026-12-28.
 - **IF-2. PSD/PSB (64 files)** — `ag-psd` 0.3 (pure Rust, from-scratch
   port of the ag-psd TypeScript library; lazy decode; flattened
   composite via `get_composite_image_data`). Small.
@@ -63,17 +66,24 @@ ever appear.
   produces, but zlib-tile files fail to parse; non-Normal blend modes
   composite as Normal; masks/groups not applied; RGB canvases only.
   `craft-xcf` retained as the zlib spec reference if that gap matters.
-- **IF-4. KRA (3 files)** — `.kra` is a zip containing
+- **IF-4. KRA (3 files) — DONE `8c39ef8`** — `.kra` is a zip containing
   `mergedimage.png`; unzip + the existing PNG decode (`zip` is already
-  in the dependency tree). Trivial.
+  in the dependency tree). Trivial. Landed via the workspace-promoted
+  `zip` dep (shared with the folder-download path): `mergedimage.png`
+  with `preview.png` fallback, 400 MP recorded-dimension guard before
+  decode; layers/animation ignored by design; IRL-verified 2026-12-28.
 - **IF-5. DNG (2 files)** — `rawloader` 0.37 (pure-Rust LibRaw port,
   **LGPL-2.1** — note for packaging) or `zenraw` 0.3 (pure-Rust
   DNG/RAW, scene-referred f32 output). Small.
-- **IF-6. PPM/PBM/PGM (1 file)** — enable the `pnm` feature on the
-  existing `image` dep. One line.
-- **IF-7. XBM (1 file)** — trivial ASCII parser; no crate needed.
-- **IF-8. SVGZ (6 files)** — gunzip (flate2 is already in the dep tree
-  via `zip`), then the existing resvg path. Trivial.
+- **IF-6. PPM/PBM/PGM (1 file) — DONE `8c39ef8`** — enable the `pnm` feature on the
+  existing `image` dep. One line. Landed as one feature-list entry;
+  IRL-verified 2026-12-28.
+- **IF-7. XBM (1 file) — DONE `8c39ef8`** — trivial ASCII parser; no crate needed. Landed as `crates/jcloud-media/src/xbm.rs` (no crate in the tree decodes XBM): MSB-first packing, set bit = black on white, 400 MP bound; IRL-verified 2026-12-28.
+- **IF-8. SVGZ (6 files) — DONE `8c39ef8`** — gunzip (flate2 is already in the dep tree
+  via `zip`), then the existing resvg path. Trivial. Landed in
+  `src/web/files/thumbs.rs`: gunzip then the existing resvg path;
+  format identified by mime or `.svgz` extension with a gzip-magic
+  re-check; IRL-verified 2026-12-28.
 
 ## Vector / system-tool adds
 
