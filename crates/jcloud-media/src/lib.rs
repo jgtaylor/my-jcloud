@@ -5,8 +5,9 @@
 //!   HEIF fallback), including camera, lens, exposure, GPS and orientation;
 //!   dimensions come from the `image` crate's header-only reader.
 //! - **Decoding**: [`decode_image`] rasterises image bytes for the
-//!   thumbnail/preview endpoints — `image`-crate formats first, then
-//!   HEIF/HEIC via `heic-rs` (the `image` tree carries no HEVC decoder).
+//!   thumbnail/preview endpoints — `image`-crate formats first, then GIMP
+//!   XCF (visible layers flattened via the `xcf` crate) and HEIF/HEIC via
+//!   `heic-rs` (the `image` tree carries no HEVC decoder).
 //! - **Audio**: ID3v2 + ID3v1 (MP3), FLAC STREAMINFO/VORBIS_COMMENT/PICTURE,
 //!   Ogg Vorbis + OpusTags comments, RIFF/WAVE INFO + BEXT chunks.
 //! - **Video/containers**: ISO BMFF (MP4/M4A/MOV) box walk (brands,
@@ -26,6 +27,7 @@ mod exif;
 mod id3;
 mod mp4;
 mod util;
+mod xcf;
 
 pub use util::parse_duration_secs;
 
@@ -60,6 +62,7 @@ const RECOGNIZED_EXTS: &[(&str, &str)] = &[
     ("heic", "image"),
     ("heif", "image"),
     ("dng", "image"),
+    ("xcf", "image"),
     // Video
     ("mkv", "video"),
     ("webm", "video"),
@@ -289,6 +292,9 @@ pub fn cover_art(path: &Path) -> Option<(String, Vec<u8>)> {
 /// Tries the `image` crate's formats first (jpeg/png/gif/webp/bmp/tiff/ico),
 /// then the DNG/TIFF-family IFD1 JPEG preview (RAW members — the `image`
 /// tree carries no RAW decoder, so without this every DNG preview 404'd),
+/// then GIMP XCF (F-2/IF-3: the visible layers flattened onto the canvas —
+/// the `image` tree carries no XCF decoder, so without this every .xcf
+/// preview 404'd),
 /// then falls back to `heic-rs` for HEIF/HEIC still pictures — the
 /// `image` 0.25 tree this repo links carries no HEVC decoder, so iPhone
 /// HEIC photos were undecodable (preview 400s). `None` when no decoder
@@ -315,6 +321,13 @@ pub fn decode_image(data: &[u8]) -> Option<image::DynamicImage> {
     if let Some(jpeg) = exif::tiff_embedded_jpeg(data)
         && let Ok(img) = image::load_from_memory(&jpeg)
     {
+        return Some(img);
+    }
+    // GIMP XCF (F-2/IF-3): the `image` tree carries no XCF decoder, so
+    // GIMP working files 404'd here. Flatten the visible layers onto the
+    // canvas ourselves; the magic check inside keeps non-XCF bytes off the
+    // parse path.
+    if let Some(img) = xcf::decode(data) {
         return Some(img);
     }
     // HEIF/HEIC fallback. Requesting Rgba8 directly avoids a second
@@ -572,5 +585,47 @@ mod tests {
         // The extension fallback must know DNG (mime-less RAW files still
         // classify; `image/x-adobe-dng` already did via the mime prefix).
         assert_eq!(media_kind("IMG_5686.dng", ""), Some("image"));
+    }
+
+    // ---- F-2 / IF-3 (2026-12-28): GIMP XCF previews ----
+    //
+    // GIMP working files (.xcf) 404'd on the preview endpoint: neither the
+    // `image` tree nor heic-rs reads XCF. Fixtures are real files from the
+    // user's tree: a two-layer file written by pre-2.7 GIMP (version
+    // identifier "file") and a single-layer GIMP 2.10-era file (v011).
+
+    #[test]
+    fn decode_image_flattens_two_layer_xcf() {
+        let bytes = std::fs::read(fixture("xcf_two_layers.xcf")).unwrap();
+        let img = decode_image(&bytes).expect("two-layer XCF decodes");
+        assert_eq!((img.width(), img.height()), (330, 476));
+        // The bottom layer is opaque, so the flattened canvas carries
+        // opaque pixels — an all-transparent result would mean nothing
+        // composited.
+        let rgba = img.to_rgba8();
+        assert!(rgba.pixels().any(|p| p[3] == 255));
+    }
+
+    #[test]
+    fn decode_image_decodes_v11_xcf() {
+        let bytes = std::fs::read(fixture("xcf_single_layer.xcf")).unwrap();
+        let img = decode_image(&bytes).expect("v011 XCF decodes");
+        assert_eq!((img.width(), img.height()), (3478, 2082));
+    }
+
+    #[test]
+    fn xcf_classifies_as_image_without_a_mime() {
+        assert_eq!(media_kind("drawing.xcf", ""), Some("image"));
+    }
+
+    #[test]
+    fn decode_image_ignores_non_xcf_bytes() {
+        // The magic check must not misfire on other files, and a truncated
+        // header must answer None rather than panic.
+        assert_eq!(decode_image(b"gimp xcf "), None);
+        assert_eq!(
+            decode_image(b"gimp xcf file\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0"),
+            None
+        );
     }
 }

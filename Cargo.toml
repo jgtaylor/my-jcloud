@@ -30,6 +30,13 @@ image = { version = "0.25", default-features = false, features = [
 # bindings would break the single-binary story), statically linked.
 heic-rs = "0.1.5"
 
+# GIMP XCF decoding for jcloud-media's decode_image (F-2/IF-3): the `image`
+# tree carries no XCF decoder, so GIMP working files 404'd on the preview
+# endpoint. The `xcf` crate (0.4) is pure Rust and parses the RLE tile
+# hierarchy GIMP writes; the compositing and its limits live in
+# crates/jcloud-media/src/xcf.rs.
+xcf = "0.4"
+
 [package]
 name = "my-jcloud"
 version = "0.1.0"
