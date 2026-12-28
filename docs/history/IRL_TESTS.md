@@ -634,3 +634,24 @@ left of the main pane."
     (users.rs and the other group mutation handlers), not just create.
 - Status: recorded, fix pending user go-ahead (including the A policy
   decision).
+
+**F-4 policy decision — A resolved (user, 2026-12-28).** Verbatim: "for
+A) do Accept mixed case, case-fold to lowercase for storage/uniqueness,
+- your recommendation". Implementation notes for when the go-ahead comes:
+
+- Validator (`groups.rs:368-374`): accept `[A-Za-z0-9_-]`, 1-64 chars
+  (length checked on the trimmed input, as today).
+- Storage/uniqueness: case-fold the trimmed name to lowercase before
+  INSERT; the existing `UNIQUE` on `groups.name`
+  (`migrations/0011_webui_overhaul.sql:69`, whose comment already
+  assumes "lowercase slug/display name") then enforces folded uniqueness
+  for free — no schema change. A create of "Family"
+  when "family" exists hits the `is_unique_violation` branch
+  (`groups.rs:135-137`).
+- User-visible name: success flash reports the stored lowercase name
+  ("Group 'family' created."); the duplicate error names the existing
+  group. Both go through the error/success banner path from fix
+  direction B — the duplicate 409 must stop answering raw JSON too.
+- Scope guard: this decision covers group names only; user creation has
+  no equivalent gate (recorded above) and stays as-is unless the user
+  says otherwise.
