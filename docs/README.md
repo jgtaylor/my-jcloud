@@ -26,6 +26,7 @@ docs/
 │   ├── SECURITY_TRIAGE.md       (SEC-ARCH + errors-audit closure log)
 │   ├── AUDIT-2026-12-27-FOLLOWUPS.md (ranked items from 2026-12-27 5-dim audit)
 │   ├── PLUGIN_ARCHITECTURE.md   (PA items: plugin options, CalDAV/CardDAV/editing roadmap)
+│   ├── IMAGE_FORMAT_SUPPORT.md  (IF items: image format coverage + crate paths)
 │   └── implementation-gantt.html (dated roadmap visualization)
 ├── history/                     ← append-only logs & archived completed plans (never rewrite)
 │   ├── PROJECT_STATUS.md        (full dated work log, §2.x entries)
@@ -52,7 +53,7 @@ docs/
 ## Ownership Rules
 
 - **One question per doc.** Merge duplicates and leave a pointer.
-- **Item IDs are stable.** Cross-reference by ID (`M1–M11`, `D1–D31`, `V1–V5`, `CS1–CS9`, `PA-O1–PA-O5`/`PA-1–PA-4`, `P-*`/`C-*`/`S-*`/`O-*`) — never renumber or duplicate prose.
+- **Item IDs are stable.** Cross-reference by ID (`M1–M11`, `D1–D31`, `V1–V5`, `CS1–CS9`, `PA-O1–PA-O5`/`PA-1–PA-4`, `IF-*`, `P-*`/`C-*`/`S-*`/`O-*`) — never renumber or duplicate prose.
 - **`STATUS.md` is a ≤ 100-line snapshot.** Rewrite it wholesale so top and bottom never contradict; put completed narratives in `history/PROJECT_STATUS.md`.
 - **Archive finished plans.** Once an execution plan in `planning/` is `DONE`, move it to `history/plans/` and record the summary + hashes in `history/PROJECT_STATUS.md`.
 - **History is append-only; reviews are immutable.** Never rewrite older history or edit frozen reviews.

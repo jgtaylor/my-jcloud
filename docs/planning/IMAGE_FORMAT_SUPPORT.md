@@ -1,0 +1,129 @@
+# Image Format Support — media-pipeline coverage
+
+> **Status:** PLANNING · backlog; item = one ID (IF-n).
+> **Authoritative for:** which image formats the media pipeline can
+> classify + thumbnail, and the crate/system-tool path for each.
+
+Date: 2026-12-28 · Tree: `4df29ec` · Inventory basis: read-only scan of
+`~/Nextcloud` (nala), 2026-12-28 — 28,665 files, **9,408 images**,
+9,144 (97.2%) already supported today. User direction 2026-12-28:
+support XCF, PSD "and really any other image format I happen to have in
+that tree"; the no-bloat stance is relaxed for image codecs. Exclusions
+per user: SJPG only. AI/EPS/PXM handling per user direction below.
+
+Standing constraints (unchanged): single-binary delivery — all crates
+link statically into `target/release/my-jcloud`; pure-Rust deps
+preferred, system tools only where a format demands them (precedent:
+video thumbnails already shell out to system ffmpeg; the AVIF drop of
+2026-12-19); jcloud-media owns all format knowledge (AGENTS.md
+workspace rule) and keeps its five public items.
+
+## Inventory (2026-12-28, `~/Nextcloud`)
+
+| Bucket | Formats (file counts) | Total |
+| --- | --- | ---: |
+| Supported today | JPEG 8,020 · PNG 602 · SVG 295 (+6 svgz) · HEIC 106 · GIF 77 · BMP 25 · TIFF 7 · ICO 4 · WebP 2 | 9,144 |
+| Easy adds | ICNS 97 · PSD 64 · XCF 3 · KRA 3 · DNG 2 · PPM 1 · XBM 1 | 171 |
+| Vector / system-tool | AI 44 · EPS 1 | 45 |
+| Worth trying | PXM 46 (Pixelmator) | 46 |
+| Excluded | SJPG 2 (LVGL sample assets; user decision 2026-12-28) | 2 |
+
+Ambiguous extensions were verified with `file` + magic bytes before
+classification. Verified **non-images** (do not chase): `.dcm` 7 (KiCad
+symbol libs, *not* DICOM) · `.sfd` 2 (Spine fonts) · `.gbr`/`.drl`/
+`.sla` (KiCad PCB) · `.stl`/`.wings`/`.skp` (3D) · `.dxf`/`.dwg` (CAD)
+· `.sgi` 1 (shell script) · `.or5` 1 (NCEP data) · `.iffe`/`.clp`
+(text/scripts) · `.appicon` 173 (VMware appListCache artefacts) ·
+`.qif` 1 (ambiguous NeXT-era file). 2,462 extension-less files sampled:
+text/zlib/scripts/Mach-O — no images.
+
+## Current support (no work)
+
+`image` 0.25 features `jpeg,png,gif,webp,bmp,tiff,ico` (workspace
+`Cargo.toml`); SVG via `resvg`; HEIC via `heic-rs`. AVIF was dropped
+2026-12-19 (image 0.25 `avif` is encode-only; the decoder needs
+`avif-native` → libdav1d) — see IF-12 to reverse that if AVIF files
+ever appear.
+
+## Easy adds (pure Rust, one crate or feature each)
+
+- **IF-1. ICNS (97 files)** — `icns` crate 0.5 (rust-icns, pure Rust;
+  extracts the PNG/ICN entries of an icon family). Pick the largest
+  entry for the thumbnail. Trivial.
+- **IF-2. PSD/PSB (64 files)** — `ag-psd` 0.3 (pure Rust, from-scratch
+  port of the ag-psd TypeScript library; lazy decode; flattened
+  composite via `get_composite_image_data`). Small.
+- **IF-3. XCF (3 files) — resolves F-2's feasibility question** —
+  `xcf` 0.4 (shivshank/xcf-rs, pure Rust; RGB/RGBA layer + pixel data)
+  or `craft-xcf` (storytold/craft-libs; spec v0–26 incl. GIMP 3.2,
+  RLE/zlib tiles, 16/32-bit int+float) for the fuller format. F-2 stays
+  open until implementation lands. Small.
+- **IF-4. KRA (3 files)** — `.kra` is a zip containing
+  `mergedimage.png`; unzip + the existing PNG decode (`zip` is already
+  in the dependency tree). Trivial.
+- **IF-5. DNG (2 files)** — `rawloader` 0.37 (pure-Rust LibRaw port,
+  **LGPL-2.1** — note for packaging) or `zenraw` 0.3 (pure-Rust
+  DNG/RAW, scene-referred f32 output). Small.
+- **IF-6. PPM/PBM/PGM (1 file)** — enable the `pnm` feature on the
+  existing `image` dep. One line.
+- **IF-7. XBM (1 file)** — trivial ASCII parser; no crate needed.
+- **IF-8. SVGZ (6 files)** — gunzip (flate2 is already in the dep tree
+  via `zip`), then the existing resvg path. Trivial.
+
+## Vector / system-tool adds
+
+- **IF-9. AI — Illustrator (44 files)** — sampled `.ai` files are
+  PDF-compatible ("PDF document, version 1.4"), so a PDF rasterizer
+  covers them. Pure-Rust candidates (user direction 2026-12-28: prefer
+  pure Rust — "surely there's a pure rust PDF Rasterizer"):
+  - `hayro` 0.10 — pure Rust, CPU rendering via vello, Apache-2.0/MIT,
+    1000+ PDF regression corpus. Caveats: MSRV **1.92** vs our declared
+    1.89 (needs an MSRV-bump decision or an older pin), no encrypted-PDF
+    support, blending/isolation incomplete, experimental.
+  - `pdfboss-render` 2.18 — clean-room ISO 32000 engine, safe Rust, no
+    C, claims ~23% faster than C-backed renderers; younger, less
+    battle-tested.
+  Render page 1 at thumbnail size. Medium — blocked on the MSRV
+  decision if hayro.
+- **IF-10. EPS (1 file)** — Ghostscript as a system tool
+  (`gs -sDEVICE=png16m`), user-approved 2026-12-28 ("we can install
+  Ghostscript"); precedent: video thumbnails already use system ffmpeg.
+  Add `ghostscript` to `debian/control` (Depends or Recommends — decide
+  at implementation) + Containerfile. Low value (1 file) — do last or
+  skip.
+
+## Worth trying
+
+- **IF-11. PXM — Pixelmator (46 files)** — magic `PXMT_DOC` (verified);
+  user: image from the macOS app Pixelmator; "I doubt we can decode it,
+  but mark it as a feature worth trying to implement, at least"
+  (2026-12-28). No known Rust decoder. Research task: identify which
+  Pixelmator generation wrote these (classic vs Pro; container vs
+  flattened raster), then decide decode vs metadata-only. Fallback:
+  no thumbnail.
+
+## Available if they show up (not in the tree today)
+
+- **IF-12. AVIF** — reverse the 2026-12-19 drop: `image` `avif-native`
+  → libdav1d (C, statically linkable; single-binary rule holds).
+- **IF-13. JPEG XL** — `jxl-oxide` (pure Rust).
+- **IF-14. EXR** — `openexr` crate.
+- **IF-15. More camera RAW (CR2/NEF/ARW/RAF/ORF)** — the same
+  `rawloader` dep as IF-5 covers them.
+- **IF-16. TGA/DDS/QOI/HDR/PCX** — `image` crate features / small
+  crates; one line each when a file appears.
+
+## Suggested sequencing
+
+1. **Batch 1** (trivial, pure Rust, no decisions): IF-1, IF-3 (=F-2),
+   IF-4, IF-6, IF-7, IF-8 → +110 files.
+2. **Batch 2**: IF-2 (PSD — largest single gap), IF-5 (DNG).
+3. **Batch 3** (judgment calls): IF-9 (AI via hayro — MSRV decision),
+   IF-11 (PXM research), IF-10 (EPS/Ghostscript).
+
+## Definition of done (per item)
+
+Format knowledge lands in `crates/jcloud-media` (decode dispatch +
+`media_kind` classification + thumbnail path); the public-item count
+stays at five; `cargo test --workspace` green; one IRL check that the
+new format thumbnails in the web UI.
