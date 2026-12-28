@@ -14,7 +14,7 @@ mod shares;
 mod thumbs;
 mod upload;
 
-pub use actions::{delete, mkdir, rename};
+pub use actions::{delete, mkdir, move_entry, rename};
 pub use api::{meta_json, tree_json};
 pub use editor::{EDIT_FORM_MAX_BODY, edit_form, edit_save};
 pub(crate) use editor::{TEXTUAL_MIMES, is_textual};
