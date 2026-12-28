@@ -965,3 +965,65 @@ where we're at"), all three findings are implemented and verified:
 - The status table above (F-1/F-2/F-3 OPEN) is the snapshot as of
   `4df29ec`; this record supersedes it. F-5 (Collabora blank editor)
   remains open — fix direction recorded in the user's F-5 entry.
+
+### Image-format Batch 1 implementation + IRL verification (2026-12-28, gate 276/0/1)
+
+Batch 1 of `planning/IMAGE_FORMAT_SUPPORT.md` (user go-ahead 2026-12-28:
+"do Batch 1, then come back") delivered in one code commit `8c39ef8`
+(gate: `cargo test --workspace` **276 passed / 0 failed / 1 ignored** —
+was 269/0/1; clippy `-D warnings` clean; `cargo fmt --check` clean).
+All decoders follow the guard-not-error policy (`None` → 404);
+`RECOGNIZED_EXTS` +7 so `media_kind` classifies them with no further
+change (E16 drift guard satisfied); `jcloud-media` public items stay at
+five. Real-tree fixtures committed under `tests/fixtures/`.
+
+- **IF-1 — ICNS (97 tree files).** New `crates/jcloud-media/src/icns.rs`
+  decodes via `icns` 0.5 with `pngio` only: all 97 tree files carry
+  legacy RGB24+mask elements (`it32`/`t8mk` etc.), so `jp2io`
+  (hayro-jpeg2000) stays off for binary budget. Largest non-mask entry,
+  alpha mask composited. Fixture `app_icon.icns` (vmware
+  `document.icns`, 35,210 B).
+- **IF-4 — KRA (3 tree files).** New `crates/jcloud-media/src/kra.rs`
+  extracts `mergedimage.png` (fallback `preview.png`) from the zip
+  container; `zip` promoted to a workspace dep shared with the
+  folder-download path. 400 MP recorded-dimension guard before decode;
+  layers/animation ignored by design. Fixture `krita_signature.kra`
+  (828,302 B).
+- **IF-6 — PPM/PBM/PGM (1 tree file).** `pnm` feature on the shared
+  `image` dep — one feature-list entry, no new dependency. Fixture
+  `teapot.ppm` (196,623 B).
+- **IF-7 — XBM (1 tree file).** New `crates/jcloud-media/src/xbm.rs`,
+  hand-rolled ASCII parser (no crate in the tree decodes XBM): MSB-first
+  packing, set bit = black on white, 400 MP bound. Fixture `updir.xbm`
+  (479 B).
+- **IF-8 — SVGZ (6 tree files).** `src/web/files/thumbs.rs` gunzips
+  (`flate2`, already in the dep tree) and feeds the existing resvg path;
+  format identified by mime or `.svgz` extension with a gzip-magic
+  re-check; gunzip failure → 404 like any undecodable input. No fixture
+  needed — the tests gzip SVG in code.
+- Tests: +6 `jcloud-media` unit tests (real-tree fixtures, dimensions
+  asserted), +1 `thumbs.rs` unit test (gunzip → resvg → JPEG magic),
+  and the SVGZ half of the existing `svg_and_video_previews` webdav test
+  (PUT `logo.svgz` → preview 200 + JPEG magic).
+- IRL verification (local debug binary, harness scratch `irl-batch1`,
+  proxy_mode header auth): one real-tree file per format uploaded via
+  `POST /files/upload` → 200 each; `GET /files/thumb?file=…&w=256` →
+  200 with JPEG magic `ff d8 ff` for all five:
+  - ICNS `document.icns` (35,210 B) → 2,550 B thumb, ETag
+    `"72f430241fb6e365-1798484636-35210-256"`, cache file written.
+  - KRA `Signature Copy.png.kra` (828,302 B) → 4,214 B thumb, ETag
+    `"6338509bc638d52d-1798484636-828302-256"`, cache file written.
+  - PPM `teapot.ppm` (196,623 B) → 12,838 B thumb, ETag
+    `"2af0e6b39bbed04d-1798484636-196623-256"`.
+  - XBM `updir.xbm` (479 B) → 538 B thumb, ETag
+    `"21f6b5b61e54a964-1798484636-479-256"`.
+  - SVGZ `sankey-glyphs-3.1.0.svgz` (372,717 B) → 14,706 B thumb, ETag
+    `"d328f3686fa0019b-1798484636-372717-256"`.
+  - Harness note: the first run 404'd ICNS/KRA because the harness
+    queried the fixture name while the server stores the multipart
+    filename (`document.icns`, `Signature Copy.png.kra`); re-querying
+    under the stored names returned 200. Harness bug, not a server bug.
+- Batch 1 complete (IF-3 XCF landed earlier at `e4897d4`). Batch 2
+  (IF-2 PSD, IF-5 DNG) and Batch 3 (IF-9 AI MSRV decision, IF-11 PXM
+  research, IF-10 EPS/Ghostscript) remain as planned; 0.1.0-27 packaging
+  still awaits user go-ahead.

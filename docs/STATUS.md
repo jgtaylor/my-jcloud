@@ -1,8 +1,8 @@
 # STATUS — my-jcloud snapshot
 
-> Living snapshot (≤ 100 lines). Last verified: 2026-12-28 · commit `2822677`
-> (web-UI overhaul + admin analytics delivered and deployed as 0.1.0-26 on
-> cloud1; gate 264/0/1 + IRL smoke 33/33). History:
+> Living snapshot (≤ 100 lines). Last verified: 2026-12-28 · commit `8c39ef8`
+> (image-format Batch 1 delivered + IRL-verified, gate 276/0/1; production
+> still 0.1.0-26 `2822677`). History:
 > `history/PROJECT_STATUS.md`, `history/plans/`, `history/reviews/`.
 
 ## Release & production
@@ -26,15 +26,10 @@
   (all rows DONE with hashes). Gate at merge: **207 workspace tests / 0
   failed**, clippy 0 warnings, fmt clean.
 - dav-core queue (15 items, `19f55f8..53163bf`, merged `0e9526b`): re-index
-  batching + single stat + C-3 (`19f55f8`), O-2 single-pass `xml_escape`
-  (`3a5d45f`), chunked quota bypass closed (`3614ee7`), N2 ServeMode
-  (`aeb4a31`), N3 DavTarget/`dispatch_dav` (`8244e8f`), S-2/C-6 mtime 400 +
-  `unsigned_abs` (`a608770`), C-7 `Depth: infinity` bounded 64 (`448493d`),
-  S-3 saturating pagination (`73ed101`), C-10 first-wins + warn (`4893c2c`),
-  P-8 index-served ETag (`71bbb16`), O-6 trashbin cap + `X-OC-Total-Files`
-  (`2716b5c`), symlink seen-set (`7534af5`), O-3 index drops (migration
-  0009, `944415a`), P-10 SEARCH expression index (migration 0010,
-  `6d39844`), photos comment (`6bd48d4`), docs (`53163bf`).
+  batching + single stat, chunked-quota bypass closed, ServeMode/`Depth`
+  bounds, mtime 400s, saturating pagination, first-wins + warn, index ETag,
+  trashbin cap, symlink seen-set, index drops (migration 0009), SEARCH
+  expression index (0010), photos comment — per-item hashes in the tracker.
 - web-api queue (14 commits, `d996ca8..f3e266f`, merged `f6ad3ef`): N1
   StagingOutcome (`d996ca8`), N4 token dedupe (`4ee5ea7`),
   etag_list_matches (`fe5cc61`), S-4 escaping (`9151ae1`), O-8 conditional
@@ -81,6 +76,9 @@
   verified pre-upgrade DB backup.
 - IRL click-through (0.1.0-26): F-1 `5a99925`, F-2 `e4897d4`, F-3 `8ef6798`,
   F-4 `76c82d6`+`14f79d8` delivered (gate 269/0/1); F-5 open; see IRL_TESTS.
+- Image-format Batch 1 `8c39ef8` (IF-1 ICNS, IF-4 KRA, IF-6 PPM/PBM/PGM,
+  IF-7 XBM, IF-8 SVGZ; IF-3 XCF = `e4897d4`): gate 276/0/1, all five
+  IRL-verified (upload 200 + thumb 200 JPEG per format); Batch 2/3 open.
 
 ## Backlog (after the web-UI overhaul)
 
