@@ -61,7 +61,7 @@ pub(crate) async fn reauthenticate(
     pool: &sqlx::SqlitePool,
     config: &AppConfig,
 ) -> Result<UserRow, AppError> {
-    authenticate_ui(req.headers(), pool, config)
+    authenticate_ui(&req, pool, config)
         .await?
         .ok_or_else(|| AppError::Unauthorized("login required".to_string()))
 }

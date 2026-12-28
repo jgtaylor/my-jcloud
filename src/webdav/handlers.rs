@@ -232,7 +232,7 @@ pub async fn photos_collection(
             .and_then(|rest| rest.split('/').next())
             .filter(|s| !s.is_empty())
             .ok_or_else(|| AppError::NotFound("no such photos collection".to_string()))?;
-        let user = authenticate_dav(req.headers(), pool.get_ref(), &config).await?;
+        let user = authenticate_dav(&req, pool.get_ref(), &config).await?;
         if user.username != username {
             return Err(AppError::Forbidden(format!(
                 "path belongs to '{username}' but authenticated as '{}'",
@@ -368,7 +368,7 @@ async fn dispatch_dav(
     // no Authorization header (V5 on-device 2026-12-27: five 401s per
     // clip). Fall back to the signed `nc-token` that endpoint issues for
     // one exact file; header/Basic auth keeps priority when present.
-    let (user, token_file_id) = match authenticate_dav(&headers, pool, config).await {
+    let (user, token_file_id) = match authenticate_dav(&req, pool, config).await {
         Ok(user) => (user, None),
         Err(auth_err) => {
             let now = SystemTime::now()

@@ -65,7 +65,7 @@ pub async fn list_shares(
     config: web::Data<AppConfig>,
     _query: web::Query<ListSharesQuery>,
 ) -> Result<HttpResponse, AppError> {
-    let user = authenticate_dav(req.headers(), pool.get_ref(), &config).await?;
+    let user = authenticate_dav(&req, pool.get_ref(), &config).await?;
     let rows: Vec<ShareRow> = sqlx::query_as(
         "SELECT s.seq, s.token, s.file_id, s.password_hash, s.expires_at, s.created_at, \
          m.rel_path, m.mime_type, m.is_dir \
@@ -97,7 +97,7 @@ pub async fn create_share(
     config: web::Data<AppConfig>,
     form: web::Form<ShareForm>,
 ) -> Result<HttpResponse, AppError> {
-    let user = authenticate_dav(req.headers(), pool.get_ref(), &config).await?;
+    let user = authenticate_dav(&req, pool.get_ref(), &config).await?;
     let share_type: i64 = form
         .share_type
         .as_deref()
@@ -201,7 +201,7 @@ pub async fn update_share(
     id: web::Path<i64>,
     form: web::Form<ShareForm>,
 ) -> Result<HttpResponse, AppError> {
-    let user = authenticate_dav(req.headers(), pool.get_ref(), &config).await?;
+    let user = authenticate_dav(&req, pool.get_ref(), &config).await?;
     let id = id.into_inner();
     // 404 when the share does not exist; the UPDATE below COALESCEs
     // against the stored row, so the fetched value is not reused.
@@ -266,7 +266,7 @@ pub async fn delete_share(
     config: web::Data<AppConfig>,
     id: web::Path<i64>,
 ) -> Result<HttpResponse, AppError> {
-    let user = authenticate_dav(req.headers(), pool.get_ref(), &config).await?;
+    let user = authenticate_dav(&req, pool.get_ref(), &config).await?;
     let id = id.into_inner();
     let result = sqlx::query("DELETE FROM public_shares WHERE user_id = ? AND seq = ?")
         .bind(&user.id)
@@ -292,7 +292,7 @@ pub async fn sharees(
     config: web::Data<AppConfig>,
     query: web::Query<std::collections::HashMap<String, String>>,
 ) -> Result<HttpResponse, AppError> {
-    let user = authenticate_dav(req.headers(), pool.get_ref(), &config).await?;
+    let user = authenticate_dav(&req, pool.get_ref(), &config).await?;
     let search = query.get("search").map(String::as_str).unwrap_or("");
     let share_type = query.get("shareType").map(String::as_str).unwrap_or("0");
     let like = format!("%{}%", search.trim().trim_start_matches('@'));

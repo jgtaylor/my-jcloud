@@ -30,7 +30,7 @@ pub async fn show(
     pool: web::Data<sqlx::SqlitePool>,
     config: web::Data<AppConfig>,
 ) -> HttpResponse {
-    let user = match authenticate_ui(req.headers(), pool.get_ref(), config.get_ref()).await {
+    let user = match authenticate_ui(&req, pool.get_ref(), config.get_ref()).await {
         Ok(Some(user)) => user,
         Ok(None) => {
             let err = AppError::Unauthorized("login required".to_string());

@@ -114,11 +114,16 @@ fn basic_credentials(
 ///    Nextcloud app passwords).
 /// 3. The local-login session cookie issued by `POST /login`
 ///    (`auth::sessions`).
+///
+/// Takes the whole request (not just its headers) so the Basic-auth
+/// failure telemetry recorded below can resolve the client address and
+/// User-Agent with the same trust model the access-log middleware uses.
 pub async fn authenticate_ui(
-    headers: &actix_web::http::header::HeaderMap,
+    req: &HttpRequest,
     pool: &sqlx::SqlitePool,
     config: &AppConfig,
 ) -> Result<Option<users::UserRow>, AppError> {
+    let headers = req.headers();
     // 1. Reverse-proxy identity (Caddy + Authelia), when enabled.
     if config.auth.proxy_mode
         && let Some(remote_user) = header(headers, "Remote-User")
@@ -167,11 +172,16 @@ pub async fn authenticate_ui(
 /// the `app_passwords` table (Nextcloud clients). Fallback (when
 /// `proxy_mode` is enabled): `Remote-User` reverse-proxy headers, useful
 /// for admins and local testing.
+///
+/// Takes the whole request (not just its headers) so the Basic-auth
+/// failure telemetry recorded below can resolve the client address and
+/// User-Agent with the same trust model the access-log middleware uses.
 pub async fn authenticate_dav(
-    headers: &actix_web::http::header::HeaderMap,
+    req: &HttpRequest,
     pool: &sqlx::SqlitePool,
     config: &AppConfig,
 ) -> Result<users::UserRow, AppError> {
+    let headers = req.headers();
     if let Some(value) = headers
         .get("Authorization")
         .and_then(|v| v.to_str().ok())

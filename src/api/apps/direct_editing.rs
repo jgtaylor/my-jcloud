@@ -62,7 +62,7 @@ pub async fn capabilities(
     pool: web::Data<sqlx::SqlitePool>,
     config: web::Data<AppConfig>,
 ) -> Result<HttpResponse, AppError> {
-    authenticate_dav(req.headers(), pool.get_ref(), &config).await?;
+    authenticate_dav(&req, pool.get_ref(), &config).await?;
     // Advertise the `text/*` family plus the structured-text application
     // types the built-in editor accepts (kept in sync with the web UI's
     // `is_textual` set).
@@ -122,7 +122,7 @@ pub async fn open(
     config: web::Data<AppConfig>,
     query: web::Query<OpenQuery>,
 ) -> Result<HttpResponse, AppError> {
-    let user = authenticate_dav(req.headers(), pool.get_ref(), &config).await?;
+    let user = authenticate_dav(&req, pool.get_ref(), &config).await?;
     let editor_id = query.editor_id.as_deref().unwrap_or(EDITOR_ID);
     if editor_id != EDITOR_ID {
         return Err(AppError::NotFound(format!("unknown editor '{editor_id}'")));
@@ -185,7 +185,7 @@ pub async fn create(
     config: web::Data<AppConfig>,
     query: web::Query<CreateQuery>,
 ) -> Result<HttpResponse, AppError> {
-    let user = authenticate_dav(req.headers(), pool.get_ref(), &config).await?;
+    let user = authenticate_dav(&req, pool.get_ref(), &config).await?;
     let editor_id = query.editor_id.as_deref().unwrap_or(EDITOR_ID);
     if editor_id != EDITOR_ID {
         return Err(AppError::NotFound(format!("unknown editor '{editor_id}'")));

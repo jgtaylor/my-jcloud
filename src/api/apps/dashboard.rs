@@ -17,7 +17,7 @@ pub async fn widgets(
     pool: web::Data<sqlx::SqlitePool>,
     config: web::Data<AppConfig>,
 ) -> Result<HttpResponse, AppError> {
-    let _ = authenticate_dav(req.headers(), pool.get_ref(), &config).await?;
+    let _ = authenticate_dav(&req, pool.get_ref(), &config).await?;
     Ok(ocs_response(&req, "", &json!({}), false))
 }
 
@@ -28,6 +28,6 @@ pub async fn widget_items(
     pool: web::Data<sqlx::SqlitePool>,
     config: web::Data<AppConfig>,
 ) -> Result<HttpResponse, AppError> {
-    let _ = authenticate_dav(req.headers(), pool.get_ref(), &config).await?;
+    let _ = authenticate_dav(&req, pool.get_ref(), &config).await?;
     Ok(ocs_response(&req, "", &json!([]), false))
 }

@@ -151,7 +151,7 @@ pub(crate) async fn web_context(
     pool: &sqlx::SqlitePool,
     config: &AppConfig,
 ) -> Result<(UserRow, PathBuf), AppError> {
-    match authenticate_ui(req.headers(), pool, config).await? {
+    match authenticate_ui(&req, pool, config).await? {
         Some(user) => {
             let root = storage::user_root(config, &user.username);
             if !root.exists() {

@@ -17,7 +17,7 @@
 //!   delete (frees quota); `DELETE` on the trashbin root empties it.
 use std::path::PathBuf;
 
-use actix_web::{HttpRequest, HttpResponse, ResponseError, http::header::HeaderMap, web};
+use actix_web::{HttpRequest, HttpResponse, ResponseError, web};
 use chrono::Utc;
 
 use crate::{
@@ -386,8 +386,7 @@ async fn authorize(
     config: &AppConfig,
     username: &str,
 ) -> Result<UserRow, AppError> {
-    let headers: HeaderMap = req.headers().clone();
-    let user = authenticate_dav(&headers, pool, config).await?;
+    let user = authenticate_dav(req, pool, config).await?;
     if user.username != username {
         return Err(AppError::Forbidden(format!(
             "path belongs to '{username}' but authenticated as '{}'",

@@ -33,7 +33,7 @@ pub async fn providers(
     pool: web::Data<sqlx::SqlitePool>,
     config: web::Data<AppConfig>,
 ) -> Result<HttpResponse, AppError> {
-    let _ = authenticate_dav(req.headers(), pool.get_ref(), &config).await?;
+    let _ = authenticate_dav(&req, pool.get_ref(), &config).await?;
     let data_xml = "<provider><id>files</id><name>Files</name><order>1</order></provider>";
     let data_json = json!([{ "id": "files", "name": "Files", "order": 1 }]);
     Ok(ocs_response(&req, data_xml, &data_json, false))
@@ -51,7 +51,7 @@ pub async fn provider_search(
     if path.into_inner() != "files" {
         return Ok(ocs_not_found_response(&req));
     }
-    let user = authenticate_dav(req.headers(), pool.get_ref(), &config).await?;
+    let user = authenticate_dav(&req, pool.get_ref(), &config).await?;
     let limit = query.limit.unwrap_or(20).clamp(1, 100);
     let offset = query
         .cursor

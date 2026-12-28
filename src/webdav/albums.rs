@@ -480,7 +480,7 @@ async fn authed_albums_user(
         .filter(|s| !s.is_empty())
         .ok_or_else(|| AppError::NotFound("no such photos collection".to_string()))?
         .to_string();
-    let user = authenticate_dav(req.headers(), pool, config).await?;
+    let user = authenticate_dav(&req, pool, config).await?;
     if user.username != username {
         return Err(AppError::Forbidden(format!(
             "path belongs to '{username}' but authenticated as '{}'",

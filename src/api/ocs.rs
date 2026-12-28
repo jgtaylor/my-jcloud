@@ -335,7 +335,7 @@ pub async fn ocs_user(
     pool: web::Data<sqlx::SqlitePool>,
     config: web::Data<AppConfig>,
 ) -> Result<HttpResponse, AppError> {
-    let user = authenticate_dav(req.headers(), pool.get_ref(), &config).await?;
+    let user = authenticate_dav(&req, pool.get_ref(), &config).await?;
     Ok(render_user_profile(&req, &user))
 }
 
@@ -431,7 +431,7 @@ pub async fn ocs_user_by_id(
     config: web::Data<AppConfig>,
     target: web::Path<String>,
 ) -> Result<HttpResponse, AppError> {
-    let requester = authenticate_dav(req.headers(), pool.get_ref(), &config).await?;
+    let requester = authenticate_dav(&req, pool.get_ref(), &config).await?;
     let target_username = target.into_inner();
     if !(requester.is_admin() || requester.username == target_username) {
         return Err(AppError::NotFound(format!(

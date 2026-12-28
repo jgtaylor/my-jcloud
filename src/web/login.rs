@@ -78,7 +78,7 @@ pub async fn show(
     query: web::Query<RedirectQuery>,
 ) -> HttpResponse {
     let redirect = sanitize_redirect(&query.redirect).unwrap_or_default();
-    match authenticate_ui(req.headers(), pool.get_ref(), &config).await {
+    match authenticate_ui(&req, pool.get_ref(), &config).await {
         Ok(Some(_)) => HttpResponse::Found()
             .insert_header((
                 "Location",

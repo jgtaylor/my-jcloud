@@ -26,7 +26,7 @@ pub async fn direct(
     config: web::Data<AppConfig>,
     body: web::Bytes,
 ) -> HttpResponse {
-    let user = match authenticate_dav(req.headers(), pool.get_ref(), &config).await {
+    let user = match authenticate_dav(&req, pool.get_ref(), &config).await {
         Ok(user) => user,
         Err(err) => return err.error_response(),
     };
