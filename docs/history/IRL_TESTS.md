@@ -456,6 +456,16 @@ account card shows origin `http://localhost:80…` — direct/tunnelled access
 path). This section records the user's findings as they arrive; **no code
 changes made yet** (per instruction). Findings:
 
+**IRL finding status — as of HEAD `4df29ec` (2026-12-28)**
+
+| Item | Issue | Source | Status |
+|------|-------|--------|--------|
+| F-1 | "All Files" control left of the main pane must go away | user | OPEN |
+| F-2 | `.xcf` (GIMP native) files not decoded | user | OPEN — decode feasibility confirmed (IF-3, Batch 1) |
+| F-3 | Admin "Traffic & Attack Logs": filters/pagination never update the display | user | recorded; fix pending user go-ahead |
+| F-4 | Admin Groups: raw-JSON form errors + unnecessary lowercase gate | user | FIXED — `76c82d6` + remainder `14f79d8` (gate 265/0/1); not yet packaged/deployed |
+| F-5 | Collabora "Open in Collabora" → silently blank editor | user report + agent diagnosis | recorded; fix direction recorded (GET launch + cert plan) |
+
 **F-1 — "All Files" control left of the main pane must go away (OPEN)**
 
 - User: "there's a link on the left of the main pane (All Files) — it needs
@@ -730,3 +740,228 @@ verbatim: "ok - let's normalize it then. you sold me." What shipped:
   pdfboss-render); EPS via Ghostscript (user-approved); PXM (Pixelmator,
   `PXMT_DOC` magic) marked worth-trying; SJPG excluded per user.
 - F-2 stays open pending implementation (IF-3, Batch 1).
+
+### F-5 — Collabora/WOPI: "Open in Collabora" shows a silently blank editor — the launch POST form is incompatible with coolwsd (user report + agent diagnosis, 2026-12-28)
+
+- Build under test: **0.1.0-26** (packaging `2822677`, deployed to cloud1
+  2026-12-28). Production: `https://papertigerautomatons.ch` (VPS Apache →
+  cloud1:8080). Collabora = `collabra` container on `podman2.lan:9980`
+  (coolwsd 26.04.7.1). Admin → Integrations: `collabora_url =
+  https://podman2.lan:9980`, `collabora_public_url` **empty**,
+  `collabora_allow_insecure_tls = true`. Server-side discovery probe
+  succeeds ("Online — 101 apps advertised") — the failure is entirely
+  browser-side.
+- Verbatim report: "nothing there" — opening `Documents/agorophobia.odt`
+  (file id 218812) renders the launch shell, but the editor iframe area
+  stays blank. No error anywhere.
+- **Root cause 1 (measured): the POST launch's response CSP excludes the
+  launch origin.** `templates/file_wopi.html` POSTs `WOPISrc`,
+  `access_token`, `access_token_ttl` as *body fields* to the discovery
+  urlsrc (which ends in `?`). coolwsd builds the response's
+  `frame-ancestors` from the WOPISrc host **only when it can read WOPISrc
+  from the URL query**. Measured directly against coolwsd: POST rendering →
+  `frame-ancestors podman2.lan:*` (launch origin
+  `papertigerautomatons.ch` absent); GET rendering with the same params in
+  the query → `frame-ancestors podman2.lan:* papertigerautomatons.ch:*`.
+  The iframe ancestor is `https://papertigerautomatons.ch` → refused →
+  blank frame. Adding `Origin`/`Referer` headers to the POST does not
+  change the result (both measured). The POST-rendered page also carries
+  the params nowhere else (grep of the rendered HTML: no `WOPISrc`, no
+  file id).
+- **Root cause 2 (measured in `initialization.js`): the editor page reads
+  WOPI params exclusively from `location.search`.**
+  `initiateCoolParams()` builds `window.coolParams` from
+  `window.location.search` only, and the session payload uses
+  `new URLSearchParams(location.search).get("WOPISrc")`. In the POST flow
+  the iframe URL is `cool.html?` with an empty query (fields are in the
+  body), so even if the frame rendered, the editor gets no WOPISrc →
+  malformed WS/session URL. collabra logs corroborate this failure mode in
+  the user's browser during the click-through window (15:25–15:27 UTC):
+  `Client WS Request: Invalid URI`, paired with
+  `WRN … Expected: 0e6f187ae4; Actual URI path with version hash:
+  /browser/`.
+- **The GET flow is proven end-to-end.** In a clean Chromium (cert errors
+  ignored): `GET /browser/<hash>/cool.html?WOPISrc=…&access_token=***&access_token_ttl=…`
+  → page loads ("🐴 Online Editor"), the WS connects (no Invalid URI), and
+  coolwsd issues `GET /wopi/files/218812` CheckFileInfo → VPS Apache →
+  my-jcloud (cloud1 journal: `"COOLWSD HTTP Agent 26.04.7.1"` from
+  192.168.1.2) → 401 **only** because the test token was a dummy (prod
+  signing secret is a per-process ephemeral UUIDv7, `src/wopi/mod.rs`;
+  tokens are stateless HMAC-SHA256, `src/wopi/tokens.rs` — not forgeable
+  offline). The collabra → VPS → cloud1 callback leg is therefore proven
+  working; routing is not the problem.
+- **Fix direction (recorded, NOT implemented — the other agent owns the
+  code):** replace the POST form with a direct GET: append
+  `WOPISrc=<enc>&access_token=***&access_token_ttl=<ttl>`
+  (URL-encoded) to the urlsrc — it already ends in `?` (edit) /
+  `?permission=readonly&` (view), so plain concatenation works for both
+  actions — and set the result as the iframe `src`. This fixes root causes
+  1 and 2 in one stroke (CSP includes the launch origin;
+  `location.search` carries the params). The auto-submit IIFE and hidden
+  inputs in `file_wopi.html` become unnecessary; the iframe
+  `name="wopi_frame"` can stay. Verify with a real user click (the dummy
+  token cannot pass CheckFileInfo).
+- **Second blocker (browser side, NOT fixed by the code change): the
+  Collabora certificate.** The container serves a self-signed cert
+  generated at container startup (`Dummy Authority`, `CN=localhost`, **no
+  SAN extension**; notBefore == container start 15:14 UTC — regenerated on
+  every restart). Chromium/Electron rejects `podman2.lan` even with the CA
+  trusted (CN mismatch, no SAN to fall back on), and any trust expires on
+  container restart. Per-browser exceptions (thisisunsafe / Firefox
+  add-exception) work but are session/profile-scoped; the desktop preview
+  pane's interstitial did not accept the bypass in our attempt. Durable
+  fix: serve Collabora under a hostname with a valid cert (e.g.
+  `collabra.papertigerautomatons.ch` on the VPS, proxying to
+  podman2:9980 **including the WebSocket upgrade**), then set *Public URL*
+  in Admin → Integrations — `rewrite_host` (`src/wopi/mod.rs`) rewrites
+  the urlsrc host for the browser; or mount a stable cert with
+  `SAN=podman2.lan` into the container. Note `collabora_public_url` is
+  currently empty, so browsers hit `podman2.lan:9980` directly.
+- UX note (optional, not required for F-5): the Integrations page reports
+  Collabora "Online" from the server-side discovery probe alone; a
+  browser-side failure (cert/CSP) presents as a silently blank editor with
+  no diagnostic. Surfacing a browser-test hint or a cert warning on the
+  integrations card would make this class self-explanatory.
+- Status: recorded; fix direction recorded; implementation pending (other
+  agent owns the code). Diagnosis measured against production 0.1.0-26 on
+  cloud1/podman2, repo state `4df29ec`, 2026-12-28.
+
+**F-5 (cont.) — durable transport fix: same-origin reverse proxy through
+my-jcloud (design recorded 2026-12-28, post-SSL-off; user proposal,
+verified against the Collabora Online docs).** This supersedes the
+"Second blocker" bullet's durable-fix recommendation (subdomain hostname or
+stable mounted cert): with the proxy below, neither a new certificate nor a
+new hostname is needed.
+
+- **Transport state change since the bullet above (measured 2026-12-28
+  ~18:15 CET).** The collabra container was recreated with
+  `extra_params=--o:ssl.enable=false`, persisted in podman2's
+  `~/.config/systemd/user/container-collabra.service` (survives restarts);
+  production `collabora_url` updated to `http://podman2.lan:9980`
+  (`admin_kv`, 2026-12-28T17:07:52Z; `collabora_public_url` still empty).
+  Plain HTTP on 9980 now answers 200; the TLS handshake fails. The cert
+  blocker is gone — but it is replaced by **mixed content**: an `http://`
+  iframe inside the `https://papertigerautomatons.ch` launch page is
+  blocked by Firefox (Network panel flags the POST to `podman2.lan:9980`
+  "Mixed Block", user screenshot) and by Chromium (injected iframe
+  produces no resource entry; no request reaches collabra or my-jcloud).
+  The old cert was unusable regardless (`CN=localhost`, no `subjectAltName`
+  — verifying with `openssl x509 -noout -ext subjectAltName` on the
+  extracted cert).
+- **Proposal (user):** an actix route (e.g. `/office/{*}`) in my-jcloud
+  that forwards everything the browser sends to podman2 and back. The
+  editor becomes same-origin with the site: everything the browser sees
+  comes from `papertigerautomatons.ch`, never from `podman2.lan` directly.
+- **Docs support** (Collabora Online configuration docs, `coolwsd.xml.in`,
+  and CollaboraOnline/online#10388 — the same Docker-behind-proxy
+  topology):
+  - `--o:net.service_root=/office` — "prefix all the pages, websockets,
+    etc. with this path. This includes the discovery URL." coolwsd natively
+    emits the prefixed URLs; the proxy strips the prefix before forwarding
+    (#10388 pattern: `rewrite ^/collabora/(.*)$ /$1 break`). coolwsd serves
+    the bare paths; the prefix exists only in generated URLs.
+  - `--o:ssl.termination=true` — required once TLS terminates upstream;
+    without it (with `ssl.enable=false`) a deployment report notes "the
+    editor loads and then hangs on an empty page". The container currently
+    has `ssl.enable=false` but **not** `ssl.termination=true`.
+  - `--o:aliasgroup1=https://papertigerautomatons\.ch` — the client-origin
+    allowlist; also enables embedding my-jcloud images into documents and
+    governs which origins coolwsd trusts for framing.
+  - `server_name=papertigerautomatons.ch` — optional if the proxy forwards
+    `Host: papertigerautomatons.ch` ("derived from the request" when empty);
+    explicit is safer.
+  - WebSocket endpoints per the docs: `/cool/ws` (compact, WOPISrc via
+    query — matches the decoded `init.js`: `n + t.host + "/cool/ws?WOPISrc=…"`),
+    `/cool/<hash>/ws` (legacy), `/cool/adminws`.
+- **Design for my-jcloud (code — other agent owns):**
+  - Route `/office/{*}` → strip `/office` → forward to
+    `http://podman2.lan:9980/{*}` with `Host: papertigerautomatons.ch`,
+    streaming responses, **and WebSocket upgrade passthrough** (the fiddly
+    actix part: `actix-http-proxy` or a manual tokio bridge — a plain
+    request handler will not carry the 101).
+  - `collabora_public_url` stays **empty**: with `service_root` +
+    `server_name`, discovery already emits
+    `https://papertigerautomatons.ch/office/…` urlsrc. (`rewrite_host`,
+    `src/wopi/mod.rs:391-404`, keeps only the *authority* of `public_url`,
+    so it could not carry the `/office` path anyway.)
+  - The callback leg is untouched: collabra →
+    `https://papertigerautomatons.ch/wopi/files/<id>` → VPS → my-jcloud.
+  - podman2 side (infra/user decision): extend the unit's `extra_params` →
+    `--o:ssl.enable=false --o:net.service_root=/office
+    --o:ssl.termination=true --o:aliasgroup1=https://papertigerautomatons\.ch`.
+  - VPS: the existing vhost already proxies `papertigerautomatons.ch/*` →
+    cloud1:8080 (proven — the `/wopi/files` callback reached my-jcloud), so
+    `/office/*` should arrive with **zero VPS changes**; verify Apache
+    passes the WebSocket `Upgrade` through to my-jcloud.
+- **What this removes:** the cert class (one LE cert covers everything),
+  mixed content (same origin), `podman2.lan` visibility to the browser,
+  and any per-network/LAN dependency for the editor.
+- **Verify empirically (flagged, not resolved):**
+  1. The bundle builds the WS URL from `window.location.host + "/cool/ws"`
+     and the rendered cool.html carries no `<base>` tag; whether
+     `service_root` also prefixes that URL needs a real-browser check. If
+     it does not, add a `/cool/{*}` proxy route as well (or drop
+     `service_root` and proxy coolwsd's bare `/browser/*` + `/cool/*`
+     paths at the root — same effect, minus the prefix nicety).
+  2. Apache upgrade passthrough on the VPS for `/office/*`.
+- The F-5 GET-launch fix (root causes 1 and 2 above) is **still required**
+  — the POST-form bug is orthogonal to transport; the proxy only makes the
+  transport clean.
+- Status: design recorded; implementation pending (other agent owns the
+  code). Transport state measured against production 0.1.0-26, repo state
+  `4df29ec`, 2026-12-28.
+
+### F-1 / F-2 / F-3 implementation + IRL verification (2026-12-28, gate 269/0/1)
+
+Per the user's 2026-12-28 instruction ("first finish F1-F3, then we'll see
+where we're at"), all three findings are implemented and verified:
+
+- **F-1 — breadcrumb placement — `5a99925`.** Root cause:
+  `_files_tree.html` emitted two root-level elements into the
+  `lg:flex-row` two-pane container in `files.html`, making the breadcrumb
+  a third flex item squeezed to content width to the left of the main
+  pane. Fix: wrap breadcrumb + tree pane in a single `flex flex-col` root
+  inside the partial; `files.html` untouched. IRL verification: the
+  rendered `/files` HTML shows the wrapper immediately before the files
+  breadcrumb, both before `#tree-pane` (byte positions 30937 < 31042 <
+  32550). Trap noted for future checks: `base.html`'s top-bar `<nav>`
+  also carries `aria-label="Breadcrumb"`, so structural assertions must
+  anchor on the files breadcrumb's own classes. Real-browser visual
+  confirmation is outstanding (user click-through).
+- **F-3 — logs-table HTMX target — `8ef6798`.** Root cause: the
+  `/admin/logs/table` fragment root was id-less, so the initial load swap
+  replaced the id-bearing `#logs-table` container and every later
+  `hx-target="#logs-table"` resolution failed with `htmx:targetError`
+  before a fetch. Fix: `id="logs-table"` on the fragment root (mirrors
+  the Collabora `discovery-result` precedent); the existing
+  `hx-trigger="change"` filters now auto-update the table in place. IRL
+  verification: `GET /admin/logs/table` fragment root now carries the id.
+  Interactive confirmation (filter change swaps rows without a full page
+  reload) is the user's click-through.
+- **F-2 — XCF previews — `e4897d4`** (= IF-3, Batch 1). `jcloud-media`
+  gains the `xcf` 0.4 crate (Unlicense; byteorder + derive-error only)
+  and a new `xcf` module. Header pre-checks (magic, RGB colour type,
+  width/height, 400 MP bound) keep non-XCF, grayscale, oversized and
+  GIMP-3.x files (v014+, beyond the crate's known versions — and its
+  `unimplemented!()` panic path) answering `None` → 404. Visible layers
+  flatten bottom-up with alpha-over at their recorded offsets and
+  opacities (`PROP_OFFSETS` / `PROP_OPACITY` / `PROP_FLOAT_OPACITY` /
+  `PROP_VISIBLE`). Limits, documented in the module: RLE tiles only —
+  GIMP writes `comp=1`, so this covers what GIMP produces, but zlib-tile
+  files fail to parse; non-Normal blend modes composite as Normal;
+  masks/groups not applied; RGB canvases only.
+  - Tests: four new `jcloud-media` unit tests — two-layer pre-2.7 fixture
+    (330×476) decodes with opaque pixels; v011 fixture (3478×2082)
+    decodes; `xcf` classifies as image without a mime; non-XCF/truncated
+    bytes answer `None`. Both fixtures are real files from the user's
+    tree (committed under `tests/fixtures/`).
+  - Gate: `cargo test --workspace` **269 passed / 0 failed / 1 ignored**
+    (was 265/0/1); clippy `-D warnings` clean; `cargo fmt --check` clean.
+  - IRL verification (local debug binary, harness scratch `irl-f123`):
+    upload `xcf_two_layers.xcf` → 200; `GET
+    /files/thumb?file=xcf_two_layers.xcf&w=256` → 200 with JPEG magic
+    `ff d8 ff`, ETag `"05d39c8b964f3b15-1798482001-422926-256"`, and a
+    15,004-byte cache file under `users/jgtaylor/thumbs/`.
+- The status table above (F-1/F-2/F-3 OPEN) is the snapshot as of
+  `4df29ec`; this record supersedes it. F-5 (Collabora blank editor)
+  remains open — fix direction recorded in the user's F-5 entry.
