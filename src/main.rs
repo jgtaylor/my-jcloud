@@ -2,7 +2,7 @@
 //! session secret, spawns the background sweeps, and binds the HTTP and SSH
 //! servers.
 use actix_web::{App, HttpServer, web};
-use my_jcloud::{api, auth, config, db, web as ui, webdav, wopi};
+use my_jcloud::{api, auth, config, db, telemetry, web as ui, webdav, wopi};
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
 #[actix_web::main]
@@ -95,12 +95,27 @@ async fn run() -> anyhow::Result<()> {
     // minted by any other worker.
     let wopi_state = wopi::WopiState::new();
 
+    // Traffic/auth telemetry (Phase 2.2, plan task W5): the bounded channel
+    // keeps ingestion off the request path (`try_send` drops on overflow),
+    // the writer batches inserts in the background, and the pruner enforces
+    // the `[admin_logs]` retention policy.
+    let (telemetry_handle, telemetry_rx) = telemetry::TelemetryHandle::channel();
+    let _telemetry_writer = telemetry::spawn_writer(pool.clone(), telemetry_rx);
+    let _telemetry_pruner = telemetry::pruner::spawn_pruner(
+        pool.clone(),
+        config.admin_logs.retention_days,
+        config.admin_logs.max_rows,
+    );
+
     HttpServer::new(move || {
         App::new()
             .app_data(web::Data::new(pool.clone()))
             .app_data(web::Data::new(config.clone()))
             .app_data(web::Data::new(login_throttle.clone()))
             .app_data(web::Data::new(wopi_state.clone()))
+            // The auth choke points (extractor, login, share unlock) look
+            // the handle up here; see `record_basic_auth_failure` et al.
+            .app_data(web::Data::new(telemetry_handle.clone()))
             // Request/access logging (bridged into tracing by LogTracer in
             // main), so every WebDAV/OCS/UI request shows up in the log.
             .wrap(actix_web::middleware::Logger::default())
@@ -116,6 +131,14 @@ async fn run() -> anyhow::Result<()> {
                 actix_web::middleware::DefaultHeaders::new()
                     .add(("X-Content-Type-Options", "nosniff")),
             )
+            // Traffic/auth telemetry (Phase 2.2): outermost wrap, so the
+            // measured latency covers the full middleware pipeline. With
+            // `[admin_logs] enabled = false` the middleware passes every
+            // request through untouched.
+            .wrap(telemetry::middleware::TrafficTelemetry::new(
+                telemetry_handle.clone(),
+                &config,
+            ))
             .service(api::status::healthz)
             .service(api::status::status_php)
             .service(api::avatar::avatar_index_php)
@@ -486,6 +509,66 @@ async fn run() -> anyhow::Result<()> {
             )
             .service(
                 web::resource("/admin/share-delete").route(web::post().to(ui::admin::share_delete)),
+            )
+            // ---- Phase 2.2 (B-track wiring): admin logs, groups,
+            // integrations, notifications (plan tasks B1-B6). Registered
+            // before the catch-all below so the DAV fallback never shadows
+            // them; handler bodies live in `src/web/admin/*`.
+            .service(web::resource("/admin/logs").route(web::get().to(ui::admin::logs::logs_page)))
+            .service(
+                web::resource("/admin/logs/table")
+                    .route(web::get().to(ui::admin::logs::logs_table)),
+            )
+            .service(
+                web::resource("/admin/logs/export")
+                    .route(web::get().to(ui::admin::logs::logs_export)),
+            )
+            .service(
+                web::resource("/admin/groups").route(web::get().to(ui::admin::groups::groups_page)),
+            )
+            .service(
+                web::resource("/admin/groups/create")
+                    .route(web::post().to(ui::admin::groups::create_group)),
+            )
+            .service(
+                web::resource("/admin/groups/delete")
+                    .route(web::post().to(ui::admin::groups::delete_group)),
+            )
+            .service(
+                web::resource("/admin/groups/members")
+                    .route(web::post().to(ui::admin::groups::add_member)),
+            )
+            .service(
+                web::resource("/admin/groups/members/remove")
+                    .route(web::post().to(ui::admin::groups::remove_member)),
+            )
+            .service(
+                web::resource("/admin/integrations")
+                    .route(web::get().to(ui::admin::integrations::integrations_page)),
+            )
+            .service(
+                web::resource("/admin/integrations/collabora")
+                    .route(web::post().to(ui::admin::integrations::save_collabora)),
+            )
+            .service(
+                web::resource("/admin/integrations/collabora/test")
+                    .route(web::post().to(ui::admin::integrations::test_discovery)),
+            )
+            .service(
+                web::resource("/admin/integrations/apps")
+                    .route(web::post().to(ui::admin::integrations::save_app_configs)),
+            )
+            .service(
+                web::resource("/admin/notifications")
+                    .route(web::get().to(ui::admin::notifications::notifications_page)),
+            )
+            .service(
+                web::resource("/admin/notifications/send")
+                    .route(web::post().to(ui::admin::notifications::send_notification)),
+            )
+            .service(
+                web::resource("/admin/notifications/delete")
+                    .route(web::post().to(ui::admin::notifications::delete_notification)),
             )
             // Catch-all: DAV methods on any other path resolve into the
             // authenticated user's files tree, so a client mounted at

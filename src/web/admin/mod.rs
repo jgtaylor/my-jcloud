@@ -89,7 +89,7 @@ async fn require_admin(
     // UI gate: Authelia headers, Basic app passwords, or local session.
     // `None` becomes Unauthorized, which the callers map to a redirect to
     // `/login` (via `ui_auth_error`).
-    let user = authenticate_ui(&req, pool, config)
+    let user = authenticate_ui(req, pool, config)
         .await?
         .ok_or_else(|| AppError::Unauthorized("login required".to_string()))?;
     if user.role != "admin" {

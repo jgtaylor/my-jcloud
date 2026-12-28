@@ -18,6 +18,7 @@ use crate::{
     config::AppConfig,
     error::AppError,
     web::{PageContext, render, ui_auth_error},
+    wopi,
 };
 
 use super::require_admin;
@@ -253,6 +254,7 @@ pub async fn save_collabora(
     form: web::Form<CollaboraForm>,
     pool: web::Data<sqlx::SqlitePool>,
     config: web::Data<AppConfig>,
+    wopi: web::Data<wopi::WopiState>,
 ) -> HttpResponse {
     let admin = match require_admin(&req, pool.get_ref(), &config).await {
         Ok(admin) => admin,
@@ -279,6 +281,11 @@ pub async fn save_collabora(
     if let Err(err) = save_admin_kv(pool.get_ref(), COLLABORA_KEY, &json, &admin.username).await {
         return err.error_response();
     }
+    // Phase 2.2: a saved Collabora configuration must take effect without
+    // waiting for the discovery-cache TTL to expire — force a fresh probe
+    // now. Its return value is intentionally discarded: the next status or
+    // open call reads the refreshed cache.
+    wopi.refresh_now(pool.get_ref(), &config).await;
     render_integrations(
         pool.get_ref(),
         &config,

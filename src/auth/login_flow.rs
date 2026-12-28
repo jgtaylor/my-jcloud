@@ -139,9 +139,7 @@ async fn approve_login_flow(
     // Identity: reverse-proxy headers (Caddy + Authelia) or a local-login
     // session cookie. Without either, bounce to the login page and come back
     // here after sign-in.
-    let user = match crate::auth::extractor::authenticate_ui(&req, pool.get_ref(), &config)
-        .await
-    {
+    let user = match crate::auth::extractor::authenticate_ui(&req, pool.get_ref(), &config).await {
         Ok(Some(user)) => user,
         Ok(None) => {
             let uri = req.uri().to_string();

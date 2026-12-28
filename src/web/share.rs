@@ -9,6 +9,7 @@ use crate::{
     auth::app_passwords,
     config::AppConfig,
     error::AppError,
+    telemetry,
     web::{render, size_display},
     webdav::storage,
 };
@@ -196,6 +197,7 @@ fn share_unlocked(
     body: &[u8],
     token: &str,
     password_hash: &Option<String>,
+    config: &AppConfig,
 ) -> Option<String> {
     let hash = password_hash.as_ref()?;
 
@@ -206,11 +208,24 @@ fn share_unlocked(
 
     // Plaintext unlock (query or form): verify against the Argon2 hash.
     let plain = share_password_supplied(req, body)?;
-    if app_passwords::verify_app_password(&plain, hash) {
-        Some(hash.clone())
-    } else {
-        None
+    let verified = app_passwords::verify_app_password(&plain, hash);
+    // Telemetry (Phase 2.2): an explicit plaintext unlock is a share_unlock
+    // auth event, recorded as success or failure. Cookie-bearer continuations
+    // above are deliberately not recorded — re-recording them would emit one
+    // row per page view of an already-unlocked share. The username column
+    // carries the share token (shares have no user identity), and `detail`
+    // never includes the password itself.
+    if let Some(handle) = req.app_data::<web::Data<telemetry::TelemetryHandle>>() {
+        handle.record_auth_now(
+            &telemetry::client_ip(req, config.auth.proxy_mode),
+            token,
+            "share_unlock",
+            if verified { "success" } else { "failure" },
+            "share password attempt",
+            &telemetry::user_agent(req),
+        );
     }
+    verified.then(|| hash.clone())
 }
 
 /// One directory level of the shared tree as listing rows. Directories first,
@@ -295,7 +310,7 @@ pub async fn show(
     let is_dir = std::fs::metadata(&root)
         .map(|m| m.is_dir())
         .unwrap_or(false);
-    let unlocked = share_unlocked(&req, &body, &token, &password_hash);
+    let unlocked = share_unlocked(&req, &body, &token, &password_hash, config.get_ref());
 
     if is_dir {
         if password_hash.is_some() && unlocked.is_none() {
@@ -410,7 +425,9 @@ pub async fn children(
     }
 
     let root = storage::user_root(&config, &owner).join(&rel_path);
-    if password_hash.is_some() && share_unlocked(&req, &[], &token, &password_hash).is_none() {
+    if password_hash.is_some()
+        && share_unlocked(&req, &[], &token, &password_hash, config.get_ref()).is_none()
+    {
         // Locked: answer with a message fragment rather than a bare 403
         // that would leave an empty expanded folder in the page.
         return render(ShareEntriesTemplate {
@@ -492,7 +509,9 @@ pub async fn download(
     if share_expired(&expires_at) {
         return AppError::Gone("this share link has expired".to_string()).error_response();
     }
-    if password_hash.is_some() && share_unlocked(&req, &body, &token, &password_hash).is_none() {
+    if password_hash.is_some()
+        && share_unlocked(&req, &body, &token, &password_hash, config.get_ref()).is_none()
+    {
         return AppError::Forbidden("this share is password protected".to_string())
             .error_response();
     }
@@ -650,7 +669,9 @@ pub async fn download_zip(
     if share_expired(&expires_at) {
         return AppError::Gone("this share link has expired".to_string()).error_response();
     }
-    if password_hash.is_some() && share_unlocked(&req, &[], &token, &password_hash).is_none() {
+    if password_hash.is_some()
+        && share_unlocked(&req, &[], &token, &password_hash, config.get_ref()).is_none()
+    {
         return AppError::Forbidden("this share is password protected".to_string())
             .error_response();
     }

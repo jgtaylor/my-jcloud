@@ -1387,6 +1387,7 @@ async fn admin_integrations_save_collabora_and_app_configs() {
         actix_web::App::new()
             .app_data(actix_web::web::Data::new(pool.clone()))
             .app_data(actix_web::web::Data::new(config.clone()))
+            .app_data(actix_web::web::Data::new(my_jcloud::wopi::WopiState::new()))
             .route(
                 "/admin/integrations",
                 actix_web::web::get().to(my_jcloud::web::admin::integrations::integrations_page),

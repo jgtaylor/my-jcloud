@@ -24,7 +24,7 @@ use crate::auth::users::now_utc;
 use crate::config::AppConfig;
 
 /// Maximum stored User-Agent length (longer values are cut).
-const MAX_USER_AGENT: usize = 256;
+pub(crate) const MAX_USER_AGENT: usize = 256;
 
 /// Middleware factory: configure once with the telemetry handle and the app
 /// config, then `.wrap()` it onto the actix `App`.
@@ -32,16 +32,22 @@ const MAX_USER_AGENT: usize = 256;
 pub struct TrafficTelemetry {
     handle: TelemetryHandle,
     proxy_mode: bool,
+    enabled: bool,
 }
 
 impl TrafficTelemetry {
     /// Build the middleware from a telemetry handle and the loaded app
-    /// config (only `auth.proxy_mode` is read, at construction time).
+    /// config (`auth.proxy_mode` and `admin_logs.enabled`, both read at
+    /// construction time). With `admin_logs.enabled = false` the middleware
+    /// is registered but passes every request through untouched — the flag's
+    /// own doc comment promises the whole middleware is off, not just its
+    /// database writes.
     #[must_use]
     pub fn new(handle: TelemetryHandle, config: &AppConfig) -> Self {
         Self {
             handle,
             proxy_mode: config.auth.proxy_mode,
+            enabled: config.admin_logs.enabled,
         }
     }
 }
@@ -62,6 +68,7 @@ where
             service,
             handle: self.handle.clone(),
             proxy_mode: self.proxy_mode,
+            enabled: self.enabled,
         }))
     }
 }
@@ -71,6 +78,7 @@ pub struct TrafficTelemetryMiddleware<S> {
     service: S,
     handle: TelemetryHandle,
     proxy_mode: bool,
+    enabled: bool,
 }
 
 impl<S, B> Service<ServiceRequest> for TrafficTelemetryMiddleware<S>
@@ -87,6 +95,13 @@ where
     }
 
     fn call(&self, req: ServiceRequest) -> Self::Future {
+        // Disabled by `[admin_logs] enabled = false`: no captures, no
+        // classification, no queueing — the request simply flows through.
+        if !self.enabled {
+            let fut = self.service.call(req);
+            return Box::pin(fut);
+        }
+
         let start = Instant::now();
         let handle = self.handle.clone();
 

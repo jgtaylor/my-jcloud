@@ -119,6 +119,63 @@ impl TelemetryHandle {
     pub fn record_auth(&self, event: AuthEvent) -> bool {
         self.try_send(TelemetryMsg::Auth(event))
     }
+
+    /// Convenience: enqueue an authentication event stamped with the current
+    /// UTC time. Same drop-on-full semantics as [`TelemetryHandle::record_auth`].
+    pub fn record_auth_now(
+        &self,
+        ip: &str,
+        username: &str,
+        channel: &str,
+        outcome: &str,
+        detail: &str,
+        user_agent: &str,
+    ) -> bool {
+        self.record_auth(AuthEvent {
+            ts: crate::auth::users::now_utc(),
+            ip: ip.to_string(),
+            username: username.to_string(),
+            channel: channel.to_string(),
+            outcome: outcome.to_string(),
+            detail: detail.to_string(),
+            user_agent: user_agent.to_string(),
+        })
+    }
+}
+
+/// Best-effort client address for auth-event rows, following the same trust
+/// model as the access-log middleware: the leftmost `X-Forwarded-For` entry
+/// when `proxy_mode` is on (Caddy + Authelia inject it), else the TCP peer,
+/// else `"unknown"`.
+#[must_use]
+pub fn client_ip(req: &actix_web::HttpRequest, proxy_mode: bool) -> String {
+    if proxy_mode
+        && let Some(value) = req
+            .headers()
+            .get("x-forwarded-for")
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.split(',').next())
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+    {
+        return value.to_string();
+    }
+    req.peer_addr()
+        .map(|addr| addr.ip().to_string())
+        .unwrap_or_else(|| "unknown".to_string())
+}
+
+/// User-Agent header for auth-event rows, truncated to the middleware's
+/// [`middleware::MAX_USER_AGENT`] cap (empty when absent).
+#[must_use]
+pub fn user_agent(req: &actix_web::HttpRequest) -> String {
+    req.headers()
+        .get("user-agent")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("")
+        .chars()
+        .take(middleware::MAX_USER_AGENT)
+        .collect()
 }
 
 const INSERT_ACCESS: &str = "INSERT INTO http_access_log \

@@ -17,6 +17,7 @@ use crate::{
     auth::{extractor::authenticate_ui, passwords, rate_limit, sessions, users},
     config::AppConfig,
     error::AppError,
+    telemetry,
 };
 
 #[derive(Template)]
@@ -209,8 +210,30 @@ pub async fn submit(
     // verification, so a locked key cannot be probed with good passwords
     // either (see the module docs in `auth::rate_limit`).
     let client_ip = client_ip(&req);
+
+    // Telemetry (Phase 2.2): web-login outcomes are recorded at the three
+    // choke points below (rate_limited / success / failure). The handle is
+    // optional app_data, so harnesses that register no telemetry record
+    // nothing; a full channel drops the row rather than blocking the
+    // request. `detail` never carries the password.
+    let telemetry_handle = req
+        .app_data::<web::Data<telemetry::TelemetryHandle>>()
+        .map(|data| data.get_ref().clone());
+    let telemetry_ip = telemetry::client_ip(&req, config.auth.proxy_mode);
+    let telemetry_ua = telemetry::user_agent(&req);
+
     if let Some(retry_after) = throttle.retry_after(client_ip, &username) {
         let minutes = retry_after.as_secs().div_ceil(60).max(1);
+        if let Some(handle) = &telemetry_handle {
+            handle.record_auth_now(
+                &telemetry_ip,
+                &username,
+                "web_login",
+                "rate_limited",
+                "login throttled",
+                &telemetry_ua,
+            );
+        }
         return render_login(
             format!("Too many failed attempts. Try again in {minutes} minute(s)."),
             redirect,
@@ -285,10 +308,30 @@ pub async fn submit(
     match result {
         Ok(user) => {
             throttle.record_success(client_ip, &username);
+            if let Some(handle) = &telemetry_handle {
+                handle.record_auth_now(
+                    &telemetry_ip,
+                    &username,
+                    "web_login",
+                    "success",
+                    "",
+                    &telemetry_ua,
+                );
+            }
             issued_session_response(&user, &config, &target)
         }
         Err(AppError::Unauthorized(_)) => {
             throttle.record_failure(client_ip, &username);
+            if let Some(handle) = &telemetry_handle {
+                handle.record_auth_now(
+                    &telemetry_ip,
+                    &username,
+                    "web_login",
+                    "failure",
+                    "invalid credentials",
+                    &telemetry_ua,
+                );
+            }
             // triage E8: a DB failure degrades the hint — fail open (show it)
             // but log, so the degrade is visible instead of silent.
             let bootstrap = match users::any_password_configured(pool).await {

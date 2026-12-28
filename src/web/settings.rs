@@ -39,7 +39,7 @@ async fn authenticate_settings(
     pool: &sqlx::SqlitePool,
     config: &AppConfig,
 ) -> Result<users::UserRow, AppError> {
-    authenticate_ui(&req, pool, config)
+    authenticate_ui(req, pool, config)
         .await?
         .ok_or_else(|| AppError::Unauthorized("login required".to_string()))
 }

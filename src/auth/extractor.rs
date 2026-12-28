@@ -5,7 +5,7 @@ use futures_util::future::BoxFuture;
 
 use actix_web::{FromRequest, HttpRequest, web};
 
-use crate::{auth::users, config::AppConfig, error::AppError};
+use crate::{auth::users, config::AppConfig, error::AppError, telemetry};
 
 /// Extractor for browser/admin-UI identity (Caddy + Authelia header auth).
 ///
@@ -103,6 +103,36 @@ fn basic_credentials(
     Ok(Some((username, password)))
 }
 
+/// Record a failed Basic-auth verification into the telemetry queue when the
+/// app registered a [`telemetry::TelemetryHandle`] (production registers one
+/// in `main.rs`; test harnesses that do not simply record nothing). Telemetry
+/// must never fail the auth path itself, so a full or absent channel is
+/// silently ignored.
+///
+/// `channel` attributes the failure to the surface that received it:
+/// `"web_login"` for the UI extractor's Basic-auth fallback and
+/// `"webdav_basic"` for the WebDAV extractor, so the auth-events table can
+/// separate browser-side from sync-client-side failures.
+fn record_basic_auth_failure(
+    req: &HttpRequest,
+    username: &str,
+    channel: &str,
+    detail: &str,
+    config: &AppConfig,
+) {
+    let Some(handle) = req.app_data::<web::Data<telemetry::TelemetryHandle>>() else {
+        return;
+    };
+    handle.record_auth_now(
+        &telemetry::client_ip(req, config.auth.proxy_mode),
+        username,
+        channel,
+        "failure",
+        detail,
+        &telemetry::user_agent(req),
+    );
+}
+
 /// Resolve the identity behind a browser-UI request.
 ///
 /// The web UI must work with or without Authelia, so channels are tried in
@@ -154,8 +184,18 @@ pub async fn authenticate_ui(
             &password,
             config.auth.session_secret.trim(),
         )
-        .await?;
-        return Ok(Some(user));
+        .await;
+        // Telemetry (Phase 2.2): a wrong password is a failed UI auth
+        // attempt. Malformed-header errors from `basic_credentials` above
+        // are deliberately not recorded — they are scanner noise the
+        // access-log `attack_tag` already covers.
+        match user {
+            Ok(user) => return Ok(Some(user)),
+            Err(err) => {
+                record_basic_auth_failure(req, &username, "web_login", &err.to_string(), config);
+                return Err(err);
+            }
+        }
     }
 
     // 3. Local-login session cookie.
@@ -204,8 +244,18 @@ pub async fn authenticate_dav(
             password,
             config.auth.session_secret.trim(),
         )
-        .await?;
-        return Ok(user);
+        .await;
+        // Telemetry (Phase 2.2): a wrong app password is a failed WebDAV
+        // auth attempt. Malformed-header errors above are deliberately not
+        // recorded — they are scanner noise the access-log `attack_tag`
+        // already covers.
+        match user {
+            Ok(user) => return Ok(user),
+            Err(err) => {
+                record_basic_auth_failure(req, &username, "webdav_basic", &err.to_string(), config);
+                return Err(err);
+            }
+        }
     }
 
     if config.auth.proxy_mode {
