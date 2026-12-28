@@ -1,0 +1,140 @@
+{% extends "base.html" %}
+
+{% block title %}Integrations — my-jcloud{% endblock %}
+
+{% block breadcrumb %}
+<nav aria-label="Breadcrumb">
+    <ol class="flex flex-wrap items-center gap-gutter-xs">
+        <li class="inline-flex items-center gap-gutter-xs">
+            <a href="/files?dir=" class="inline-flex items-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low hover:text-light-on-surface dark:hover:text-dark-on-surface transition-colors duration-[100ms] ease-state-change">
+                <span class="material-symbols-outlined text-[18px] text-light-primary dark:text-dark-primary" aria-hidden="true">hard_drive</span>
+                <span class="font-body text-body-sm whitespace-nowrap">All Files</span>
+            </a>
+            <span class="material-symbols-outlined text-[16px] text-light-on-surface-variant dark:text-dark-on-surface-variant" aria-hidden="true">chevron_right</span>
+        </li>
+        <li class="inline-flex items-center gap-gutter-xs">
+            <a href="/admin" class="inline-flex items-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low hover:text-light-on-surface dark:hover:text-dark-on-surface transition-colors duration-[100ms] ease-state-change">
+                <span class="material-symbols-outlined text-[18px] text-light-primary dark:text-dark-primary" aria-hidden="true">admin_panel_settings</span>
+                <span class="font-body text-body-sm whitespace-nowrap">Admin</span>
+            </a>
+            <span class="material-symbols-outlined text-[16px] text-light-on-surface-variant dark:text-dark-on-surface-variant" aria-hidden="true">chevron_right</span>
+        </li>
+        <li aria-current="page" class="inline-flex items-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded bg-light-surface-container-low dark:bg-dark-surface-container-low">
+            <span class="font-label text-label-lg text-light-on-surface dark:text-dark-on-surface whitespace-nowrap">Integrations</span>
+        </li>
+    </ol>
+</nav>
+{% endblock %}
+
+{% block content %}
+{% include "partials/_admin_nav.html" %}
+
+<!-- Page heading -->
+<div class="flex flex-col gap-gutter-xs">
+    <h1 class="font-headline text-headline-lg text-light-on-surface dark:text-dark-on-surface text-balance">Integrations</h1>
+    <p class="font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant text-pretty">Collabora Online gives WOPI editing for Office formats; the app configs tune the built-in editor, archive downloads, and public share expiry. Settings here override <code>config.toml</code> and take effect immediately.</p>
+</div>
+
+{% if !message.is_empty() %}
+<div id="integrations-message" role="status" class="rounded border border-light-primary dark:border-dark-primary bg-light-secondary-container dark:bg-dark-secondary-container px-gutter-lg py-gutter-md flex items-center gap-gutter-sm">
+    <span class="material-symbols-outlined text-[18px] text-light-on-secondary-container dark:text-dark-on-secondary-container" aria-hidden="true">check_circle</span>
+    <span class="font-body text-body-md text-light-on-secondary-container dark:text-dark-on-secondary-container">{{ message }}</span>
+</div>
+{% endif %}
+
+<!-- Collabora Online / WOPI -->
+<section aria-label="Collabora Online" class="rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest p-gutter-lg flex flex-col gap-gutter-md">
+    <div class="flex items-center justify-between gap-gutter-md">
+        <h2 class="font-headline text-headline-sm text-light-on-surface dark:text-dark-on-surface">Collabora Online (WOPI)</h2>
+        {% if status_label == "Online" %}
+        <span id="collabora-status" role="status" class="inline-flex items-center gap-gutter-xs rounded bg-light-secondary-container dark:bg-dark-secondary-container px-gutter-md py-gutter-xs font-label text-label-md text-light-on-secondary-container dark:text-dark-on-secondary-container">
+            <span class="material-symbols-outlined text-[16px]" aria-hidden="true">cloud_done</span>{{ status_label }} — {{ status_detail }}
+        </span>
+        {% else if status_label == "Offline" %}
+        <span id="collabora-status" role="status" class="inline-flex items-center gap-gutter-xs rounded bg-light-error-container dark:bg-dark-error-container px-gutter-md py-gutter-xs font-label text-label-md text-light-on-error-container dark:text-dark-on-error-container">
+            <span class="material-symbols-outlined text-[16px]" aria-hidden="true">cloud_off</span>{{ status_label }} — {{ status_detail }}
+        </span>
+        {% else %}
+        <span id="collabora-status" role="status" class="inline-flex items-center gap-gutter-xs rounded bg-light-surface-container-high dark:bg-dark-surface-container-high px-gutter-md py-gutter-xs font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">
+            <span class="material-symbols-outlined text-[16px]" aria-hidden="true">help</span>{{ status_label }}
+        </span>
+        {% endif %}
+    </div>
+    <form method="post" action="/admin/integrations/collabora" class="flex flex-col gap-gutter-md">
+        <label class="flex flex-col gap-gutter-xs">
+            <span class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Collabora server URL</span>
+            <input type="url" name="collabora_url" value="{{ settings.collabora_url }}" placeholder="https://collabora.example.com" class="rounded border border-light-outline dark:border-dark-outline bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest px-gutter-md py-gutter-sm font-body text-body-md text-light-on-surface dark:text-dark-on-surface">
+            <span class="font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Base URL of the Collabora CODE server. Discovery is probed at <code>/hosting/discovery</code>.</span>
+        </label>
+        <label class="flex flex-col gap-gutter-xs">
+            <span class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Public URL (optional)</span>
+            <input type="url" name="collabora_public_url" value="{{ settings.collabora_public_url }}" class="rounded border border-light-outline dark:border-dark-outline bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest px-gutter-md py-gutter-sm font-body text-body-md text-light-on-surface dark:text-dark-on-surface">
+            <span class="font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">URL clients should reach Collabora on; defaults to the server URL when empty.</span>
+        </label>
+        <label class="inline-flex items-center gap-gutter-sm">
+            <input type="checkbox" name="collabora_wopi_enabled" value="true" {% if settings.collabora_wopi_enabled %}checked{% endif %} class="rounded border border-light-outline dark:border-dark-outline">
+            <span class="font-body text-body-md text-light-on-surface dark:text-dark-on-surface">Enable WOPI editing</span>
+        </label>
+        <label class="inline-flex items-center gap-gutter-sm">
+            <input type="checkbox" name="collabora_allow_insecure_tls" value="true" {% if settings.collabora_allow_insecure_tls %}checked{% endif %} class="rounded border border-light-outline dark:border-dark-outline">
+            <span class="font-body text-body-md text-light-on-surface dark:text-dark-on-surface">Allow insecure TLS (self-signed certificates)</span>
+        </label>
+        <div class="flex items-center gap-gutter-md">
+            <button type="submit" class="inline-flex items-center gap-gutter-xs rounded bg-light-primary dark:bg-dark-primary px-gutter-lg py-gutter-sm font-label text-label-lg text-light-on-primary dark:text-dark-on-primary hover:opacity-90 transition-opacity duration-[100ms] ease-state-change">
+                <span class="material-symbols-outlined text-[18px]" aria-hidden="true">save</span>
+                Save Collabora settings
+            </button>
+            <button type="button" hx-post="/admin/integrations/collabora/test" hx-target="#discovery-result" hx-swap="outerHTML" class="inline-flex items-center gap-gutter-xs rounded border border-light-outline dark:border-dark-outline px-gutter-lg py-gutter-sm font-label text-label-lg text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low transition-colors duration-[100ms] ease-state-change">
+                <span class="material-symbols-outlined text-[18px]" aria-hidden="true">wifi_tethering</span>
+                Test Discovery Now
+            </button>
+        </div>
+        <div id="discovery-result"></div>
+    </form>
+    <details class="rounded border border-light-outline-variant dark:border-dark-outline-variant px-gutter-md py-gutter-sm">
+        <summary class="cursor-pointer font-label text-label-md text-light-on-surface dark:text-dark-on-surface">Quick setup guide</summary>
+        <div class="mt-gutter-sm flex flex-col gap-gutter-sm font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+            <p>Run Collabora CODE with Podman:</p>
+            <pre class="overflow-x-auto rounded bg-light-surface-container dark:bg-dark-surface-container px-gutter-md py-gutter-sm"><code>podman run -d --name collabora -e username=admin -e password=CHANGE_ME -p 9980:9980 collabora/code</code></pre>
+            <p>Proxy it with Caddy (WOPI discovery + static assets):</p>
+            <pre class="overflow-x-auto rounded bg-light-surface-container dark:bg-dark-surface-container px-gutter-md py-gutter-sm"><code>collabora.example.com {
+    reverse_proxy /hosting/* localhost:9980
+    reverse_proxy /browser/* localhost:9980
+}</code></pre>
+            <p>Full walkthrough: <a href="/help#collabora" class="underline">/help#collabora</a>.</p>
+        </div>
+    </details>
+</section>
+
+<!-- App & web-UI configs -->
+<section aria-label="App and web UI configs" class="rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest p-gutter-lg flex flex-col gap-gutter-md">
+    <h2 class="font-headline text-headline-sm text-light-on-surface dark:text-dark-on-surface">App &amp; Web UI Configs</h2>
+    <form method="post" action="/admin/integrations/apps" class="flex flex-col gap-gutter-md">
+        <label class="flex flex-col gap-gutter-xs">
+            <span class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Image editor max megapixels</span>
+            <input type="number" name="image_editor_max_mp" min="1" max="100" value="{{ app_cfg.image_editor_max_mp }}" required class="rounded border border-light-outline dark:border-dark-outline bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest px-gutter-md py-gutter-sm font-body text-body-md text-light-on-surface dark:text-dark-on-surface w-40">
+        </label>
+        <label class="inline-flex items-center gap-gutter-sm">
+            <input type="checkbox" name="archive_compression" value="true" {% if app_cfg.archive_compression %}checked{% endif %} class="rounded border border-light-outline dark:border-dark-outline">
+            <span class="font-body text-body-md text-light-on-surface dark:text-dark-on-surface">Compress archive downloads (zip)</span>
+        </label>
+        <label class="flex flex-col gap-gutter-xs">
+            <span class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Default public share expiry (days)</span>
+            <input type="number" name="share_expiry_days" min="0" max="3650" value="{{ app_cfg.share_expiry_days }}" required class="rounded border border-light-outline dark:border-dark-outline bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest px-gutter-md py-gutter-sm font-body text-body-md text-light-on-surface dark:text-dark-on-surface w-40">
+            <span class="font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">0 disables expiry for new public shares.</span>
+        </label>
+        <div>
+            <button type="submit" class="inline-flex items-center gap-gutter-xs rounded bg-light-primary dark:bg-dark-primary px-gutter-lg py-gutter-sm font-label text-label-lg text-light-on-primary dark:text-dark-on-primary hover:opacity-90 transition-opacity duration-[100ms] ease-state-change">
+                <span class="material-symbols-outlined text-[18px]" aria-hidden="true">save</span>
+                Save app configs
+            </button>
+        </div>
+    </form>
+    <div class="rounded border border-light-outline-variant dark:border-dark-outline-variant px-gutter-md py-gutter-sm font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+        <p class="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">Branding (read-only, from <code>config.toml</code>)</p>
+        <p>App name: <strong>{{ branding_app_name }}</strong> — {{ branding_tagline }}</p>
+        <p>Repository: <a href="{{ branding_github_url }}" class="underline">{{ branding_github_url }}</a></p>
+        <p>External URL: {{ external_url }}</p>
+    </div>
+</section>
+{% endblock %}

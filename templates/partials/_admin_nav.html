@@ -1,0 +1,48 @@
+{#- Admin section tabs (plan task B4). Included from admin.html and
+    admin_logs.html; the active tab is selected via the `admin_tab` context
+    field, which every admin template sets. Groups / Integrations /
+    Notifications become live links when their B5/B6 pages land. -#}
+<nav aria-label="Admin sections" class="mb-gutter-lg">
+    <ul class="flex flex-wrap items-center gap-gutter-sm text-body-sm font-medium">
+        <li>
+            <a href="/admin"
+               {% if admin_tab == "users" %}aria-current="page" {% endif %}
+               class="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-sm rounded transition-colors duration-[100ms] ease-state-change {% if admin_tab == "users" %}bg-light-secondary-container dark:bg-dark-secondary-container text-light-on-secondary-container dark:text-dark-on-secondary-container{% else %}text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low hover:text-light-on-surface dark:hover:text-dark-on-surface{% endif %}">
+                <span class="material-symbols-outlined text-[18px]" aria-hidden="true">groups</span>
+                <span class="whitespace-nowrap">Users &amp; Shares</span>
+            </a>
+        </li>
+        <li>
+            <a href="/admin/logs"
+               {% if admin_tab == "logs" %}aria-current="page" {% endif %}
+               class="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-sm rounded transition-colors duration-[100ms] ease-state-change {% if admin_tab == "logs" %}bg-light-secondary-container dark:bg-dark-secondary-container text-light-on-secondary-container dark:text-dark-on-secondary-container{% else %}text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low hover:text-light-on-surface dark:hover:text-dark-on-surface{% endif %}">
+                <span class="material-symbols-outlined text-[18px]" aria-hidden="true">monitoring</span>
+                <span class="whitespace-nowrap">Traffic &amp; Attack Logs</span>
+            </a>
+        </li>
+        <li>
+            <a href="/admin/groups"
+               {% if admin_tab == "groups" %}aria-current="page" {% endif %}
+               class="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-sm rounded transition-colors duration-[100ms] ease-state-change {% if admin_tab == "groups" %}bg-light-secondary-container dark:bg-dark-secondary-container text-light-on-secondary-container dark:text-dark-on-secondary-container{% else %}text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low hover:text-light-on-surface dark:hover:text-dark-on-surface{% endif %}">
+                <span class="material-symbols-outlined text-[18px]" aria-hidden="true">diversity_3</span>
+                <span class="whitespace-nowrap">Groups</span>
+            </a>
+        </li>
+        <li>
+            <a href="/admin/integrations"
+               {% if admin_tab == "integrations" %}aria-current="page" {% endif %}
+               class="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-sm rounded transition-colors duration-[100ms] ease-state-change {% if admin_tab == "integrations" %}bg-light-secondary-container dark:bg-dark-secondary-container text-light-on-secondary-container dark:text-dark-on-secondary-container{% else %}text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low hover:text-light-on-surface dark:hover:text-dark-on-surface{% endif %}">
+                <span class="material-symbols-outlined text-[18px]" aria-hidden="true">extension</span>
+                <span class="whitespace-nowrap">Integrations &amp; Apps</span>
+            </a>
+        </li>
+        <li>
+            <a href="/admin/notifications"
+               {% if admin_tab == "notifications" %}aria-current="page" {% endif %}
+               class="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-sm rounded transition-colors duration-[100ms] ease-state-change {% if admin_tab == "notifications" %}bg-light-secondary-container dark:bg-dark-secondary-container text-light-on-secondary-container dark:text-dark-on-secondary-container{% else %}text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low hover:text-light-on-surface dark:hover:text-dark-on-surface{% endif %}">
+                <span class="material-symbols-outlined text-[18px]" aria-hidden="true">notifications</span>
+                <span class="whitespace-nowrap">Notifications</span>
+            </a>
+        </li>
+    </ul>
+</nav>

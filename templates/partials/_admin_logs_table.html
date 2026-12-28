@@ -1,0 +1,84 @@
+{#- HTMX fragment: one page of the request log table (plan task B4).
+    Rendered by GET /admin/logs/table and swapped into #logs-table. -#}
+<div class="flex flex-col gap-gutter-md" aria-label="Request log table">
+    <div class="w-full overflow-x-auto rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest">
+        {% if rows.is_empty() %}
+        <p class="px-gutter-lg py-gutter-md font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">No requests match the current filters.</p>
+        {% else %}
+        <table class="w-full text-left border-collapse">
+            <caption class="sr-only">Request log, page {{ page }} of {{ page_count }} ({{ matched }} matched rows)</caption>
+            <thead>
+                <tr class="bg-light-surface-container-low dark:bg-dark-surface-container-low">
+                    <th scope="col" class="px-gutter-lg py-gutter-md whitespace-nowrap"><span class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Time</span></th>
+                    <th scope="col" class="px-gutter-lg py-gutter-md whitespace-nowrap"><span class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">IP</span></th>
+                    <th scope="col" class="px-gutter-lg py-gutter-md whitespace-nowrap"><span class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Method</span></th>
+                    <th scope="col" class="px-gutter-lg py-gutter-md whitespace-nowrap"><span class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Path</span></th>
+                    <th scope="col" class="px-gutter-lg py-gutter-md whitespace-nowrap"><span class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Status</span></th>
+                    <th scope="col" class="px-gutter-lg py-gutter-md whitespace-nowrap"><span class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Latency</span></th>
+                    <th scope="col" class="px-gutter-lg py-gutter-md whitespace-nowrap"><span class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Bytes</span></th>
+                    <th scope="col" class="px-gutter-lg py-gutter-md whitespace-nowrap"><span class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Class</span></th>
+                    <th scope="col" class="px-gutter-lg py-gutter-md whitespace-nowrap"><span class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Tag</span></th>
+                    <th scope="col" class="px-gutter-lg py-gutter-md whitespace-nowrap"><span class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">User</span></th>
+                    <th scope="col" class="px-gutter-lg py-gutter-md whitespace-nowrap"><span class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Source</span></th>
+                </tr>
+            </thead>
+            <tbody class="divide-y divide-light-outline-variant dark:divide-dark-outline-variant">
+                {% for r in rows %}
+                <tr class="hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low transition-colors duration-[100ms] ease-state-change">
+                    <td class="px-gutter-lg py-gutter-md whitespace-nowrap"><span class="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">{{ r.ts }}</span></td>
+                    <td class="px-gutter-lg py-gutter-md whitespace-nowrap"><span class="font-mono text-mono-sm text-light-on-surface dark:text-dark-on-surface">{{ r.ip }}</span></td>
+                    <td class="px-gutter-lg py-gutter-md whitespace-nowrap"><span class="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">{{ r.method }}</span></td>
+                    <td class="px-gutter-lg py-gutter-md">
+                        <span class="block max-w-[24rem] overflow-hidden text-ellipsis whitespace-nowrap font-mono text-mono-sm text-light-on-surface dark:text-dark-on-surface" title="{{ r.path }}">{{ r.path }}</span>
+                    </td>
+                    <td class="px-gutter-lg py-gutter-md whitespace-nowrap">
+                        {% if r.status >= 400 %}
+                        <span class="font-mono text-mono-sm tabular-nums text-light-error dark:text-dark-error">{{ r.status }}</span>
+                        {% else %}
+                        <span class="font-mono text-mono-sm tabular-nums text-light-on-surface dark:text-dark-on-surface">{{ r.status }}</span>
+                        {% endif %}
+                    </td>
+                    <td class="px-gutter-lg py-gutter-md whitespace-nowrap"><span class="font-mono text-mono-sm tabular-nums text-light-on-surface-variant dark:text-dark-on-surface-variant">{{ r.latency_ms }} ms</span></td>
+                    <td class="px-gutter-lg py-gutter-md whitespace-nowrap"><span class="font-mono text-mono-sm tabular-nums text-light-on-surface-variant dark:text-dark-on-surface-variant">{{ r.bytes_sent }}</span></td>
+                    <td class="px-gutter-lg py-gutter-md whitespace-nowrap"><span class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">{{ r.traffic_class }}</span></td>
+                    <td class="px-gutter-lg py-gutter-md whitespace-nowrap">
+                        {% if !r.attack_tag.is_empty() %}
+                        <span class="inline-flex items-center px-gutter-sm py-gutter-xs rounded-sm bg-light-error-container dark:bg-dark-error-container text-light-on-error-container dark:text-dark-on-error-container">
+                            <span class="font-label text-label-md">{{ r.attack_tag }}</span>
+                        </span>
+                        {% endif %}
+                    </td>
+                    <td class="px-gutter-lg py-gutter-md whitespace-nowrap"><span class="font-body text-body-sm text-light-on-surface dark:text-dark-on-surface">{{ r.username }}</span></td>
+                    <td class="px-gutter-lg py-gutter-md whitespace-nowrap"><span class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">{{ r.source }}</span></td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+        {% endif %}
+    </div>
+    <nav aria-label="Request log pagination" class="flex items-center justify-between gap-gutter-md">
+        {% if page > 1 %}
+        <a href="/admin/logs/table?source={{ source }}&window={{ window }}{% if !class.is_empty() %}&class={{ class }}{% endif %}{% if !tag.is_empty() %}&tag={{ tag }}{% endif %}{% if !status.is_empty() %}&status={{ status }}{% endif %}{% if !q.is_empty() %}&q={{ q }}{% endif %}&page={{ page - 1 }}"
+           hx-get="/admin/logs/table?source={{ source }}&window={{ window }}{% if !class.is_empty() %}&class={{ class }}{% endif %}{% if !tag.is_empty() %}&tag={{ tag }}{% endif %}{% if !status.is_empty() %}&status={{ status }}{% endif %}{% if !q.is_empty() %}&q={{ q }}{% endif %}&page={{ page - 1 }}"
+           hx-target="#logs-table" hx-swap="outerHTML"
+           class="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-high transition-colors duration-[100ms] ease-state-change">
+            <span class="material-symbols-outlined text-[18px]" aria-hidden="true">chevron_left</span>
+            <span class="font-label text-label-md whitespace-nowrap">Previous</span>
+        </a>
+        {% else %}
+        <span aria-hidden="true"></span>
+        {% endif %}
+        <span class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Page {{ page }} of {{ page_count }} · {{ matched }} matched rows</span>
+        {% if page < page_count %}
+        <a href="/admin/logs/table?source={{ source }}&window={{ window }}{% if !class.is_empty() %}&class={{ class }}{% endif %}{% if !tag.is_empty() %}&tag={{ tag }}{% endif %}{% if !status.is_empty() %}&status={{ status }}{% endif %}{% if !q.is_empty() %}&q={{ q }}{% endif %}&page={{ page + 1 }}"
+           hx-get="/admin/logs/table?source={{ source }}&window={{ window }}{% if !class.is_empty() %}&class={{ class }}{% endif %}{% if !tag.is_empty() %}&tag={{ tag }}{% endif %}{% if !status.is_empty() %}&status={{ status }}{% endif %}{% if !q.is_empty() %}&q={{ q }}{% endif %}&page={{ page + 1 }}"
+           hx-target="#logs-table" hx-swap="outerHTML"
+           class="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-high transition-colors duration-[100ms] ease-state-change">
+            <span class="font-label text-label-md whitespace-nowrap">Next</span>
+            <span class="material-symbols-outlined text-[18px]" aria-hidden="true">chevron_right</span>
+        </a>
+        {% else %}
+        <span aria-hidden="true"></span>
+        {% endif %}
+    </nav>
+</div>
