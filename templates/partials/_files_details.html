@@ -1,0 +1,129 @@
+<!-- Details pane partial (A8): the right-hand inspector for the selected
+     entry. Fills the pane height (the old max-h-[calc(62vh+88px)] cap is
+     gone — the A8 shell scrolls panes internally).
+
+     The Preview button opens the pop-out lightbox instead of navigating to
+     a separate preview page (A8 spec: no preview page links inside the
+     tree UI); a Share… button opens the unified share modal (internal
+     users/groups + public links). -->
+<aside class="w-full lg:w-[360px] shrink-0 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest p-gutter-lg flex flex-col gap-gutter-lg overflow-y-auto" aria-label="Details">
+    <h2 class="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">Details</h2>
+
+    <template x-if="!details && !detailsError">
+        <div class="flex flex-col items-center gap-gutter-sm py-gutter-xl text-center">
+            <span class="material-symbols-outlined text-[28px] text-light-on-surface-variant dark:text-dark-on-surface-variant" aria-hidden="true">touch_app</span>
+            <p class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Select a file in the tree to see its details, shares and metadata.</p>
+        </div>
+    </template>
+    <template x-if="detailsError">
+        <p class="font-body text-body-md text-light-error dark:text-dark-error" role="alert" x-text="detailsError"></p>
+    </template>
+
+    <template x-if="details">
+        <div class="flex flex-col gap-gutter-lg">
+            <!-- Identity -->
+            <div class="flex items-center gap-gutter-md">
+                <span class="material-symbols-outlined text-[26px]" :class="iconOf(details).cls" :style="iconOf(details).fill ? `font-variation-settings: 'FILL' 1` : ''" aria-hidden="true" x-text="iconOf(details).icon"></span>
+                <div class="min-w-0">
+                    <p class="font-title text-title-md truncate" x-text="details.name" :title="details.rel"></p>
+                    <p class="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate" x-text="details.rel"></p>
+                </div>
+            </div>
+
+            <!-- Thumbnail: server-side (D26) for images and audio with
+                 cover art; hidden when the endpoint has nothing to show. -->
+            <template x-if="details.media_kind === 'image' || details.media_kind === 'audio'">
+                <div class="flex justify-center">
+                    <img :src="'/files/thumb?file=' + encodeURIComponent(details.rel) + '&w=240'"
+                         alt="Preview thumbnail" loading="lazy"
+                         @error="$el.style.display = 'none'"
+                         class="max-h-[180px] max-w-full rounded-md object-contain border border-light-outline-variant dark:border-dark-outline-variant">
+                </div>
+            </template>
+
+            <!-- Metadata -->
+            <dl class="flex flex-col gap-gutter-sm">
+                <div class="flex items-baseline justify-between gap-gutter-md">
+                    <dt class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Type</dt>
+                    <dd class="font-body text-body-sm text-light-on-surface dark:text-dark-on-surface truncate" :title="details.mime" x-text="details.mime"></dd>
+                </div>
+                <div class="flex items-baseline justify-between gap-gutter-md">
+                    <dt class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Size</dt>
+                    <dd class="font-mono text-mono-sm tabular-nums text-light-on-surface dark:text-dark-on-surface" x-text="details.size_display + ' (' + details.size + ' bytes)'"></dd>
+                </div>
+                <div class="flex items-baseline justify-between gap-gutter-md">
+                    <dt class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Modified</dt>
+                    <dd class="font-body text-body-sm text-light-on-surface dark:text-dark-on-surface" :title="details.mtime_iso" x-text="fmtTime(details.mtime)"></dd>
+                </div>
+                <div class="flex items-baseline justify-between gap-gutter-md">
+                    <dt class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Permissions</dt>
+                    <dd class="font-mono text-mono-sm tabular-nums text-light-on-surface dark:text-dark-on-surface" x-text="details.mode"></dd>
+                </div>
+                <template x-if="details.indexed">
+                    <div class="flex items-baseline justify-between gap-gutter-md">
+                        <dt class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">ETag</dt>
+                        <dd class="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate max-w-[200px]" :title="details.etag" x-text="details.etag"></dd>
+                    </div>
+                </template>
+            </dl>
+
+            <!-- Actions -->
+            <div class="flex flex-wrap gap-gutter-sm">
+                <button type="button" @click="downloadSelected()" class="inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-gutter-xs rounded border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low font-label text-label-md transition-colors duration-[100ms] ease-state-change">
+                    <span class="material-symbols-outlined text-[16px]" aria-hidden="true">download</span>Download
+                </button>
+                <button type="button" @click="openShareDialog(details)" class="inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-gutter-xs rounded border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low font-label text-label-md transition-colors duration-[100ms] ease-state-change">
+                    <span class="material-symbols-outlined text-[16px]" aria-hidden="true">share</span>Share…
+                </button>
+                <button type="button" x-show="details.editable && !details.too_large" @click="editSelected()" :title="details.too_large ? 'File is too large to edit — download it instead' : ''" class="inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-gutter-xs rounded border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low font-label text-label-md transition-colors duration-[100ms] ease-state-change">
+                    <span class="material-symbols-outlined text-[16px]" aria-hidden="true">edit</span>Edit
+                </button>
+                <button type="button" @click="openLightbox(details)" title="Open the pop-out lightbox" class="inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-gutter-xs rounded border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low font-label text-label-md transition-colors duration-[100ms] ease-state-change">
+                    <span class="material-symbols-outlined text-[16px]" aria-hidden="true">play_circle</span>Preview
+                </button>
+                <button type="button" @click="deleteSelected()" class="inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-gutter-xs rounded border border-light-outline-variant dark:border-dark-outline-variant text-light-error dark:text-dark-error hover:bg-light-error-container dark:hover:bg-dark-error-container font-label text-label-md transition-colors duration-[100ms] ease-state-change">
+                    <span class="material-symbols-outlined text-[16px]" aria-hidden="true">delete</span>Delete
+                </button>
+            </div>
+
+            <!-- Public links (external shares) -->
+            <div class="flex flex-col gap-gutter-sm">
+                <div class="flex items-center justify-between gap-gutter-sm">
+                    <h3 class="font-label text-label-lg text-light-on-surface dark:text-dark-on-surface">
+                        Public links <span class="tabular-nums" x-text="details.shares.length"></span>
+                    </h3>
+                    <button type="button" @click="openShareDialog(details)" class="inline-flex items-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded text-light-primary dark:text-dark-primary hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low font-label text-label-md transition-colors duration-[100ms] ease-state-change">
+                        <span class="material-symbols-outlined text-[16px]" aria-hidden="true">add_link</span>Manage shares
+                    </button>
+                </div>
+                <template x-if="details.shares.length === 0">
+                    <p class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">No public share links yet.</p>
+                </template>
+                <template x-for="share in details.shares" :key="share.token">
+                    <div class="rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low p-gutter-md flex flex-col gap-gutter-xs">
+                        <div class="flex items-center gap-gutter-xs">
+                            <a :href="share.url" target="_blank" rel="noopener" class="font-mono text-mono-sm text-light-primary dark:text-dark-primary underline truncate flex-1 min-w-0" :title="share.url" x-text="share.url"></a>
+                            <button type="button" @click="copyLink(share.url)" aria-label="Copy link" title="Copy link" class="inline-flex items-center justify-center w-7 h-7 rounded text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high transition-colors duration-[100ms] ease-state-change">
+                                <span class="material-symbols-outlined text-[16px]" aria-hidden="true">content_copy</span>
+                            </button>
+                            <button type="button" @click="revokeShare(share)" aria-label="Revoke link" title="Revoke link" class="inline-flex items-center justify-center w-7 h-7 rounded text-light-error dark:text-dark-error hover:bg-light-error-container dark:hover:bg-dark-error-container transition-colors duration-[100ms] ease-state-change">
+                                <span class="material-symbols-outlined text-[16px]" aria-hidden="true">link_off</span>
+                            </button>
+                        </div>
+                        <div class="flex flex-wrap items-center gap-gutter-sm font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                            <template x-if="share.password_protected">
+                                <span class="inline-flex items-center gap-gutter-xs">
+                                    <span class="material-symbols-outlined text-[14px]" aria-hidden="true">lock</span>password
+                                </span>
+                            </template>
+                            <template x-if="share.expires_at">
+                                <span x-text="'Expires ' + fmtDate(share.expires_at)"></span>
+                            </template>
+                            <span class="tabular-nums" x-text="share.download_count + ' download' + (share.download_count === 1 ? '' : 's')"></span>
+                        </div>
+                    </div>
+                </template>
+            </div>
+        </div>
+    </template>
+</aside>

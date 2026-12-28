@@ -2,10 +2,9 @@
 {% block title %}Files — my-jcloud{% endblock %}
 
 {% block main_class %}
-{# A7: full-viewport workspace — the files page fills the pane instead of
-   the centered reading column. The tree page manages its own scrolling;
-   the section-level overflow-y-auto below is the interim safety net until
-   A8 restructures the two panes to fill the height. #}
+{# A7/A8: full-viewport workspace — the files page fills the pane. The
+   tree and details panes scroll internally (A8); the section below only
+   manages the vertical split. #}
 <main class="flex-1 min-h-0 flex flex-col overflow-hidden p-gutter-md">
 {% endblock %}
 
@@ -21,336 +20,23 @@
 {% endblock %}
 
 {% block content %}
-<section x-data="filesTree()" x-init="startTree('{{ initial_dir }}')" @keydown.escape.window="onEscape()" class="flex-1 min-h-0 flex flex-col gap-gutter-lg overflow-y-auto">
-    <!-- Page heading & toolbar -->
-    <div class="flex flex-col md:flex-row md:items-center md:justify-between gap-gutter-lg">
-        <div class="flex flex-col gap-gutter-xs">
-            <h1 class="font-headline text-headline-lg text-light-on-surface dark:text-dark-on-surface text-balance">All Files</h1>
-            <p class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                <span id="item-count" class="tabular-nums" x-text="visibleCountOf()"></span> items shown — drag files <em>or whole folders</em> onto a folder (or this panel) to upload
-            </p>
-        </div>
-        <div class="flex flex-wrap items-center gap-gutter-md">
-            <button id="mkdir-btn" type="button" @click="toolbarMkdir()" class="inline-flex items-center justify-center gap-gutter-sm px-gutter-lg py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-light-primary dark:focus-visible:outline-dark-primary transition-colors duration-[100ms] ease-state-change">
-                <span class="material-symbols-outlined text-[18px] text-light-on-surface-variant dark:text-dark-on-surface-variant" aria-hidden="true">create_new_folder</span>
-                <span class="font-label text-label-lg whitespace-nowrap">New Folder</span>
-            </button>
-        </div>
-    </div>
-
-    <!-- Search / filter bar (filters the loaded tree) -->
-    <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-gutter-md">
-        <form role="search" onsubmit="event.preventDefault()" class="relative flex items-center w-full sm:max-w-sm">
-            <span class="material-symbols-outlined text-[18px] text-light-on-surface-variant dark:text-dark-on-surface-variant absolute left-3 pointer-events-none" aria-hidden="true">search</span>
-            <input id="file-search-input" type="search" aria-label="Filter loaded files and folders" placeholder="Filter loaded folders by name..." x-model="filter" @input="rebuild()"
-                   class="w-full pl-9 pr-3 py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest text-body-md font-body text-light-on-surface dark:text-dark-on-surface placeholder:text-light-on-surface-variant dark:placeholder:text-dark-on-surface-variant focus:border-light-primary dark:focus:border-light-primary focus:ring-1 focus:ring-light-primary dark:focus:ring-dark-primary focus:outline-none transition-colors duration-[100ms] ease-state-change">
-        </form>
-        <span class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant hidden sm:inline">Tip: right-click a file for actions</span>
-    </div>
-
-    <!-- Upload progress -->
-    <template x-if="upload">
-        <div class="rounded-md border border-light-primary dark:border-dark-primary bg-light-secondary-container dark:bg-dark-secondary-container p-gutter-lg flex items-center gap-gutter-md" role="status">
-            <span class="material-symbols-outlined text-[20px] text-light-on-secondary-container dark:text-dark-on-secondary-container animate-spin" aria-hidden="true">progress_activity</span>
-            <div class="flex-1 flex flex-col gap-gutter-xs min-w-0">
-                <span class="font-label text-label-lg text-light-on-secondary-container dark:text-dark-on-secondary-container truncate" x-text="upload.label"></span>
-                <div class="w-full h-2 rounded-full bg-light-surface-container-highest dark:bg-dark-surface-container-highest overflow-hidden">
-                    <div class="h-full rounded-full bg-light-primary dark:bg-dark-primary transition-all duration-[150ms]" :style="`width: ${uploadPercent()}%`"></div>
-                </div>
-            </div>
-            <span class="font-mono text-mono-sm tabular-nums text-light-on-secondary-container dark:text-dark-on-secondary-container" x-text="uploadPercent() + '%'"></span>
-        </div>
-    </template>
+{# A8 restructure: the page is one fixed-height section; the toolbar, the
+   two panes (tree + details), the context menu, the share modal and the
+   move dialog live in templates/partials/_files_*.html. Every x-* binding
+   below reads the filesTree() Alpine component defined in the scripts
+   block. #}
+<section x-data="filesTree()" x-init="startTree('{{ initial_dir }}')" @keydown.escape.window="onEscape()" class="flex-1 min-h-0 flex flex-col gap-gutter-lg overflow-hidden">
+    {% include "partials/_files_toolbar.html" %}
 
     <!-- Two panes: tree (left) + details (right) -->
-    <div class="flex flex-col lg:flex-row gap-gutter-lg items-stretch">
-        <!-- Tree pane -->
-        <div id="tree-pane" x-ref="treePane"
-             class="relative flex-1 min-w-0 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest p-gutter-md flex flex-col gap-gutter-sm min-h-[420px]"
-             :class="dropActive ? 'border-light-primary dark:border-dark-primary' : ''"
-             @dragenter.prevent="dragEnter($event)"
-             @dragover.prevent="dragOver($event)"
-             @dragleave.prevent="dragLeave($event)"
-             @drop.prevent="dropFiles($event)"
-             @click="closeMenu()">
-            <div class="flex items-center gap-gutter-xs font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                <span class="material-symbols-outlined text-[16px]" aria-hidden="true">drive_folder_upload</span>
-                <span>Drop files or folders here to upload to the root — or onto a folder.</span>
-            </div>
-
-            <div role="tree" aria-label="File tree" class="flex flex-col gap-1 overflow-y-auto max-h-[62vh] min-h-[200px]">
-                <template x-if="loadingRoot && !rootLoaded">
-                    <p class="px-gutter-sm py-gutter-sm font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Loading files…</p>
-                </template>
-
-                <template x-for="node in visibleNodes" :key="node.rel">
-                    <div class="tree-row group flex items-center gap-gutter-sm rounded px-gutter-sm py-gutter-xs select-none transition-colors duration-[100ms] ease-state-change"
-                         :class="rowClass(node)"
-                         :style="`padding-left: ${8 + node.depth * 16}px`"
-                         role="treeitem"
-                         :data-rel="node.rel"
-                         :aria-expanded="node.is_dir ? String(node.expanded) : null"
-                         :aria-selected="node.rel === selectedRel ? 'true' : 'false'"
-                         @click="rowClick(node)"
-                         @contextmenu.prevent="openMenu($event, node)"
-                         @dragover="rowDragOver($event, node)"
-                         @drop="rowDrop($event, node)">
-                        <span class="material-symbols-outlined text-[16px] shrink-0 text-light-on-surface-variant dark:text-dark-on-surface-variant transition-transform duration-[120ms]"
-                              :style="node.is_dir ? `transform: rotate(${node.expanded ? 90 : 0}deg)` : 'visibility: hidden'"
-                              aria-hidden="true">chevron_right</span>
-                        <span class="material-symbols-outlined text-[18px] shrink-0"
-                              :class="iconOf(node).cls"
-                              :style="iconOf(node).fill ? `font-variation-settings: 'FILL' 1` : ''"
-                              aria-hidden="true"
-                              x-text="iconOf(node).icon"></span>
-                        <template x-if="node.media_kind === 'image'">
-                            <img :src="'/files/thumb?file=' + encodeURIComponent(node.rel) + '&w=36'"
-                                 :alt="node.name" loading="lazy"
-                                 @error="thumbFallback($event, node.rel)"
-                                 class="w-[18px] h-[18px] shrink-0 rounded-sm object-cover border border-light-outline-variant dark:border-dark-outline-variant">
-                        </template>
-                        <span class="font-label text-label-lg truncate flex-1" x-text="node.name" :title="node.rel"></span>
-                        <span class="font-mono text-mono-sm tabular-nums text-light-on-surface-variant dark:text-dark-on-surface-variant shrink-0" x-text="node.is_dir ? '' : node.size_display"></span>
-                        <template x-if="node.share_count > 0">
-                            <span class="material-symbols-outlined text-[16px] shrink-0 text-light-primary dark:text-dark-primary" title="Has public share links" aria-hidden="true">link</span>
-                        </template>
-                    </div>
-                </template>
-            </div>
-
-            <template x-if="!rootLoaded && !loadingRoot && rootError">
-                <p class="px-gutter-sm py-gutter-md font-body text-body-md text-light-error dark:text-dark-error" role="alert">
-                    <span x-text="rootError"></span>
-                    <button type="button" @click="loadDir('').catch(() => {})" class="ml-gutter-sm underline font-label text-label-md">Retry</button>
-                </p>
-            </template>
-            <template x-if="rootLoaded && entries[''].length === 0">
-                <p class="px-gutter-sm py-gutter-md font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                    This folder is empty — drag files or folders anywhere in this panel to upload them.
-                </p>
-            </template>
-
-            <!-- Drop overlay -->
-            <template x-if="dropActive">
-                <div class="pointer-events-none absolute inset-0 z-10 rounded-md border-2 border-dashed border-light-primary dark:border-dark-primary flex items-center justify-center bg-light-surface/75 dark:bg-dark-surface/75">
-                    <span class="font-label text-label-lg text-light-primary dark:text-dark-primary" x-text="dropLabel()"></span>
-                </div>
-            </template>
-        </div>
-
-        <!-- Detail pane -->
-        <aside class="w-full lg:w-[360px] shrink-0 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest p-gutter-lg flex flex-col gap-gutter-lg overflow-y-auto max-h-[calc(62vh+88px)]" aria-label="Details">
-            <h2 class="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">Details</h2>
-
-            <template x-if="!details && !detailsError">
-                <div class="flex flex-col items-center gap-gutter-sm py-gutter-xl text-center">
-                    <span class="material-symbols-outlined text-[28px] text-light-on-surface-variant dark:text-dark-on-surface-variant" aria-hidden="true">touch_app</span>
-                    <p class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Select a file in the tree to see its details, shares and metadata.</p>
-                </div>
-            </template>
-            <template x-if="detailsError">
-                <p class="font-body text-body-md text-light-error dark:text-dark-error" role="alert" x-text="detailsError"></p>
-            </template>
-
-            <template x-if="details">
-                <div class="flex flex-col gap-gutter-lg">
-                    <!-- Identity -->
-                    <div class="flex items-center gap-gutter-md">
-                        <span class="material-symbols-outlined text-[26px]" :class="iconOf(details).cls" :style="iconOf(details).fill ? `font-variation-settings: 'FILL' 1` : ''" aria-hidden="true" x-text="iconOf(details).icon"></span>
-                        <div class="min-w-0">
-                            <p class="font-title text-title-md truncate" x-text="details.name" :title="details.rel"></p>
-                            <p class="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate" x-text="details.rel"></p>
-                        </div>
-                    </div>
-
-                    <!-- Thumbnail: server-side (D26) for images and audio with
-                         cover art; hidden when the endpoint has nothing to show. -->
-                    <template x-if="details.media_kind === 'image' || details.media_kind === 'audio'">
-                        <div class="flex justify-center">
-                            <img :src="'/files/thumb?file=' + encodeURIComponent(details.rel) + '&w=240'"
-                                 alt="Preview thumbnail" loading="lazy"
-                                 @error="$el.style.display = 'none'"
-                                 class="max-h-[180px] max-w-full rounded-md object-contain border border-light-outline-variant dark:border-dark-outline-variant">
-                        </div>
-                    </template>
-
-                    <!-- Metadata -->
-                    <dl class="flex flex-col gap-gutter-sm">
-                        <div class="flex items-baseline justify-between gap-gutter-md">
-                            <dt class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Type</dt>
-                            <dd class="font-body text-body-sm text-light-on-surface dark:text-dark-on-surface truncate" :title="details.mime" x-text="details.mime"></dd>
-                        </div>
-                        <div class="flex items-baseline justify-between gap-gutter-md">
-                            <dt class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Size</dt>
-                            <dd class="font-mono text-mono-sm tabular-nums text-light-on-surface dark:text-dark-on-surface" x-text="details.size_display + ' (' + details.size + ' bytes)'"></dd>
-                        </div>
-                        <div class="flex items-baseline justify-between gap-gutter-md">
-                            <dt class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Modified</dt>
-                            <dd class="font-body text-body-sm text-light-on-surface dark:text-dark-on-surface" :title="details.mtime_iso" x-text="fmtTime(details.mtime)"></dd>
-                        </div>
-                        <div class="flex items-baseline justify-between gap-gutter-md">
-                            <dt class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Permissions</dt>
-                            <dd class="font-mono text-mono-sm tabular-nums text-light-on-surface dark:text-dark-on-surface" x-text="details.mode"></dd>
-                        </div>
-                        <template x-if="details.indexed">
-                            <div class="flex items-baseline justify-between gap-gutter-md">
-                                <dt class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">ETag</dt>
-                                <dd class="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate max-w-[200px]" :title="details.etag" x-text="details.etag"></dd>
-                            </div>
-                        </template>
-                    </dl>
-
-                    <!-- Actions -->
-                    <div class="flex flex-wrap gap-gutter-sm">
-                        <button type="button" @click="downloadSelected()" class="inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-gutter-xs rounded border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low font-label text-label-md transition-colors duration-[100ms] ease-state-change">
-                            <span class="material-symbols-outlined text-[16px]" aria-hidden="true">download</span>Download
-                        </button>
-                        <button type="button" x-show="details.editable && !details.too_large" @click="editSelected()" :title="details.too_large ? 'File is too large to edit — download it instead' : ''" class="inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-gutter-xs rounded border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low font-label text-label-md transition-colors duration-[100ms] ease-state-change">
-                            <span class="material-symbols-outlined text-[16px]" aria-hidden="true">edit</span>Edit
-                        </button>
-                        <button type="button" x-show="details.media_kind" @click="editSelected()" title="Open the media preview" class="inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-gutter-xs rounded border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low font-label text-label-md transition-colors duration-[100ms] ease-state-change">
-                            <span class="material-symbols-outlined text-[16px]" aria-hidden="true">play_circle</span>Preview
-                        </button>
-                        <button type="button" @click="deleteSelected()" class="inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-gutter-xs rounded border border-light-outline-variant dark:border-dark-outline-variant text-light-error dark:text-dark-error hover:bg-light-error-container dark:hover:bg-dark-error-container font-label text-label-md transition-colors duration-[100ms] ease-state-change">
-                            <span class="material-symbols-outlined text-[16px]" aria-hidden="true">delete</span>Delete
-                        </button>
-                    </div>
-
-                    <!-- Shares -->
-                    <div class="flex flex-col gap-gutter-sm">
-                        <div class="flex items-center justify-between gap-gutter-sm">
-                            <h3 class="font-label text-label-lg text-light-on-surface dark:text-dark-on-surface">
-                                Public links <span class="tabular-nums" x-text="details.shares.length"></span>
-                            </h3>
-                            <button type="button" @click="openShareDialog(details)" class="inline-flex items-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded text-light-primary dark:text-dark-primary hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low font-label text-label-md transition-colors duration-[100ms] ease-state-change">
-                                <span class="material-symbols-outlined text-[16px]" aria-hidden="true">add_link</span>New link
-                            </button>
-                        </div>
-                        <template x-if="details.shares.length === 0">
-                            <p class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">No public share links yet.</p>
-                        </template>
-                        <template x-for="share in details.shares" :key="share.token">
-                            <div class="rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low p-gutter-md flex flex-col gap-gutter-xs">
-                                <div class="flex items-center gap-gutter-xs">
-                                    <a :href="share.url" target="_blank" rel="noopener" class="font-mono text-mono-sm text-light-primary dark:text-dark-primary underline truncate flex-1 min-w-0" :title="share.url" x-text="share.url"></a>
-                                    <button type="button" @click="copyLink(share.url)" aria-label="Copy link" title="Copy link" class="inline-flex items-center justify-center w-7 h-7 rounded text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high transition-colors duration-[100ms] ease-state-change">
-                                        <span class="material-symbols-outlined text-[16px]" aria-hidden="true">content_copy</span>
-                                    </button>
-                                    <button type="button" @click="revokeShare(share)" aria-label="Revoke link" title="Revoke link" class="inline-flex items-center justify-center w-7 h-7 rounded text-light-error dark:text-dark-error hover:bg-light-error-container dark:hover:bg-dark-error-container transition-colors duration-[100ms] ease-state-change">
-                                        <span class="material-symbols-outlined text-[16px]" aria-hidden="true">link_off</span>
-                                    </button>
-                                </div>
-                                <div class="flex flex-wrap items-center gap-gutter-sm font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                                    <template x-if="share.password_protected">
-                                        <span class="inline-flex items-center gap-gutter-xs">
-                                            <span class="material-symbols-outlined text-[14px]" aria-hidden="true">lock</span>password
-                                        </span>
-                                    </template>
-                                    <template x-if="share.expires_at">
-                                        <span x-text="'Expires ' + fmtDate(share.expires_at)"></span>
-                                    </template>
-                                    <span class="tabular-nums" x-text="share.download_count + ' download' + (share.download_count === 1 ? '' : 's')"></span>
-                                </div>
-                            </div>
-                        </template>
-                    </div>
-                </div>
-            </template>
-        </aside>
+    <div class="flex flex-col lg:flex-row gap-gutter-lg items-stretch flex-1 min-h-0">
+        {% include "partials/_files_tree.html" %}
+        {% include "partials/_files_details.html" %}
     </div>
 
-    <!-- Context menu -->
-    <template x-if="menu.open">
-        <div class="fixed z-50 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest shadow-lg py-gutter-xs flex flex-col min-w-[190px]"
-             :style="`left: ${menu.x}px; top: ${menu.y}px`"
-             role="menu"
-             @click.stop
-             @contextmenu.prevent.stop>
-            <template x-if="menu.target && menu.target.is_dir">
-                <div class="px-gutter-md py-gutter-xs font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate" x-text="menu.target.name"></div>
-            </template>
-            <template x-if="menu.target && !menu.target.is_dir">
-                <div class="px-gutter-md py-gutter-xs font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate" x-text="menu.target.name"></div>
-            </template>
-            <template x-if="menu.target">
-                <button type="button" role="menuitem" x-show="!menu.target.is_dir" @click="menuDownload()" class="flex items-center gap-gutter-sm px-gutter-md py-gutter-sm text-left font-label text-label-lg text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low transition-colors duration-[100ms] ease-state-change">
-                    <span class="material-symbols-outlined text-[18px]" aria-hidden="true">download</span>Download
-                </button>
-            </template>
-            <template x-if="menu.target">
-                <button type="button" role="menuitem" x-show="!menu.target.is_dir" @click="menuEdit()" class="flex items-center gap-gutter-sm px-gutter-md py-gutter-sm text-left font-label text-label-lg text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low transition-colors duration-[100ms] ease-state-change">
-                    <span class="material-symbols-outlined text-[18px]" aria-hidden="true" x-text="menu.target.media_kind ? 'play_circle' : 'edit'"></span>
-                    <span x-text="menu.target.media_kind ? 'Preview' : 'Edit'"></span>
-                </button>
-            </template>
-            <template x-if="menu.target">
-                <button type="button" role="menuitem" @click="menuShare()" class="flex items-center gap-gutter-sm px-gutter-md py-gutter-sm text-left font-label text-label-lg text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low transition-colors duration-[100ms] ease-state-change">
-                    <span class="material-symbols-outlined text-[18px]" aria-hidden="true">share</span>Share…
-                </button>
-            </template>
-            <template x-if="menu.target">
-                <button type="button" role="menuitem" @click="menuRename()" class="flex items-center gap-gutter-sm px-gutter-md py-gutter-sm text-left font-label text-label-lg text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-high transition-colors duration-[100ms] ease-state-change">
-                    <span class="material-symbols-outlined text-[18px]" aria-hidden="true">drive_file_rename_outline</span>Rename…
-                </button>
-            </template>
-            <template x-if="menu.target && menu.target.is_dir">
-                <button type="button" role="menuitem" @click="menuMkdir()" class="flex items-center gap-gutter-sm px-gutter-md py-gutter-sm text-left font-label text-label-lg text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low transition-colors duration-[100ms] ease-state-change">
-                    <span class="material-symbols-outlined text-[18px]" aria-hidden="true">create_new_folder</span>New folder here…
-                </button>
-            </template>
-            <template x-if="menu.target">
-                <button type="button" role="menuitem" @click="menuDelete()" class="flex items-center gap-gutter-sm px-gutter-md py-gutter-sm text-left font-label text-label-lg text-light-error dark:text-dark-error hover:bg-light-error-container dark:hover:bg-dark-error-container transition-colors duration-[100ms] ease-state-change">
-                    <span class="material-symbols-outlined text-[18px]" aria-hidden="true">delete</span>Delete
-                </button>
-            </template>
-        </div>
-    </template>
-
-    <!-- Share dialog -->
-    <template x-if="shareDialog.open">
-        <div class="fixed inset-0 z-50 flex items-center justify-center bg-light-inverse-surface/40 dark:bg-dark-surface-dim/60 p-gutter-xl" @click.self="closeShareDialog()" role="dialog" aria-modal="true" aria-label="Create share link">
-            <div class="w-full max-w-md rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest p-gutter-lg flex flex-col gap-gutter-lg">
-                <div class="flex items-center gap-gutter-sm">
-                    <span class="material-symbols-outlined text-[20px] text-light-primary dark:text-dark-primary" aria-hidden="true">link</span>
-                    <h3 class="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">Create share link</h3>
-                </div>
-                <p class="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate" x-text="shareDialog.rel"></p>
-                <template x-if="shareDialog.token">
-                    <div class="flex flex-col gap-gutter-sm">
-                        <div class="rounded-md border border-light-primary dark:border-dark-primary bg-light-secondary-container dark:bg-dark-secondary-container p-gutter-md flex items-center gap-gutter-sm">
-                            <a :href="shareDialog.token" target="_blank" rel="noopener" class="font-mono text-mono-sm text-light-on-secondary-container dark:text-dark-on-secondary-container underline truncate flex-1 min-w-0" x-text="shareDialog.token"></a>
-                            <button type="button" @click="copyLink(shareDialog.token)" class="font-label text-label-md text-light-on-secondary-container dark:text-dark-on-secondary-container underline whitespace-nowrap">Copy</button>
-                        </div>
-                        <button type="button" @click="closeShareDialog()" class="self-end px-gutter-lg py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant font-label text-label-lg text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low transition-colors duration-[100ms] ease-state-change">Done</button>
-                    </div>
-                </template>
-                <template x-if="!shareDialog.token">
-                    <div class="flex flex-col gap-gutter-md">
-                        <template x-if="shareDialog.error">
-                            <p class="font-body text-body-sm text-light-error dark:text-dark-error" role="alert" x-text="shareDialog.error"></p>
-                        </template>
-                        <div class="flex flex-col gap-gutter-xs">
-                            <label for="share-password" class="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">Password <span class="font-normal text-light-on-surface-variant dark:text-dark-on-surface-variant">(optional)</span></label>
-                            <input type="password" id="share-password" x-model="shareDialog.password" placeholder="Set a password..."
-                                   class="w-full px-gutter-md py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest text-body-md font-body text-light-on-surface dark:text-dark-on-surface placeholder:text-light-on-surface-variant dark:placeholder:text-dark-on-surface-variant focus:border-light-primary dark:focus:border-dark-primary focus:ring-1 focus:ring-light-primary dark:focus:ring-dark-primary focus:outline-none">
-                        </div>
-                        <div class="flex flex-col gap-gutter-xs">
-                            <label for="share-expires" class="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">Expiry <span class="font-normal text-light-on-surface-variant dark:text-dark-on-surface-variant">(optional)</span></label>
-                            <input type="date" id="share-expires" x-model="shareDialog.expires"
-                                   class="w-full px-gutter-md py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest font-mono text-mono-sm tabular-nums text-light-on-surface dark:text-dark-on-surface focus:border-light-primary dark:focus:border-dark-primary focus:ring-1 focus:ring-light-primary dark:focus:ring-dark-primary focus:outline-none">
-                        </div>
-                        <div class="flex items-center justify-end gap-gutter-sm">
-                            <button type="button" @click="closeShareDialog()" class="px-gutter-lg py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant font-label text-label-lg text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low transition-colors duration-[100ms] ease-state-change">Cancel</button>
-                            <button type="button" @click="submitShare()" :disabled="shareDialog.busy" class="inline-flex items-center justify-center gap-gutter-sm px-gutter-lg py-gutter-sm rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary hover:opacity-90 disabled:opacity-60 font-label text-label-lg transition-opacity duration-[100ms] ease-state-change">
-                                <span class="material-symbols-outlined text-[18px]" aria-hidden="true">link</span>
-                                <span x-text="shareDialog.busy ? 'Creating…' : 'Create Link'" class="whitespace-nowrap"></span>
-                            </button>
-                        </div>
-                    </div>
-                </template>
-            </div>
-        </div>
-    </template>
+    {% include "partials/_files_context_menu.html" %}
+    {% include "partials/_files_share_modal.html" %}
+    {% include "partials/_files_modals.html" %}
 
     <!-- Toast -->
     <template x-if="toast">
@@ -370,6 +56,15 @@
     function hasFiles(event) {
         var types = event.dataTransfer && event.dataTransfer.types;
         return !!types && Array.prototype.indexOf.call(types, 'Files') !== -1;
+    }
+
+    // A8 drag-to-move: true when a drag carries an internal jcloud row.
+    // Rows set the private MIME type 'application/x-jcloud-rel' on
+    // dragstart (rowDragStart); drop handlers use this to tell an internal
+    // move apart from an OS file drop, which keeps using the upload path.
+    function hasInternal(event) {
+        var types = event.dataTransfer && event.dataTransfer.types;
+        return !!types && Array.prototype.indexOf.call(types, 'application/x-jcloud-rel') !== -1;
     }
 
     // Reads every child entry of a directory entry (readEntries returns
@@ -458,6 +153,14 @@
             loadingRoot: false,
             selectedRel: null,
             filter: '',
+            // A8: user-facing browsing root — the tree shows the children
+            // of `currentRoot`; double-click, breadcrumb and the ".." row
+            // move it; the URL syncs to ?dir=<currentRoot>. '' = root.
+            currentRoot: '',
+            // A8 drag-to-move: rel of the row being dragged (set on
+            // dragstart, cleared on dragend/drop). null = not an internal
+            // drag (e.g. an OS file drag).
+            dragRel: null,
 
             // Details
             details: null,
@@ -466,8 +169,17 @@
             // Context menu
             menu: { open: false, x: 0, y: 0, target: null },
 
-            // Share dialog
-            shareDialog: { open: false, rel: '', password: '', expires: '', busy: false, error: '', token: '' },
+            // Share dialog (A8: unified internal + external modal)
+            shareDialog: {
+                open: false, rel: '', tab: 'internal',
+                targets: { users: [], groups: [] },
+                internal: [], external: [],
+                targetId: '', permission: 'read', expires: '', password: '',
+                busy: false, error: '', token: '',
+            },
+
+            // Move dialog (A8)
+            moveDialog: { open: false, src: '', dest: '', busy: false, error: '' },
 
             // Upload state
             upload: null,         // { dir, label, loaded, total }
@@ -484,13 +196,14 @@
             // selection two rows ("skipping" one file).
             startTree(initialDir) {
                 var self = this;
+                this.currentRoot = String(initialDir || '').replace(/^\/+|\/+$/g, '');
                 this.loadingRoot = true;
                 this.loadDir('').catch(function (err) {
                     self.rootError = err.message || 'could not load the file tree';
                 }).finally(function () {
                     self.loadingRoot = false;
                 });
-                if (initialDir) this.expandTo(initialDir);
+                if (this.currentRoot) this.expandTo(this.currentRoot);
                 document.addEventListener('click', function () { self.closeMenu(); });
                 document.addEventListener('keydown', function (e) { self.treeKeydown(e); });
             },
@@ -498,15 +211,17 @@
             // ----- keyboard tree navigation -----
             // Arrow keys move the selection through the visible tree (they act
             // once any row has been clicked); ArrowRight descends into
-            // directories, ArrowLeft goes up to the parent row. Home/End jump
-            // to the first/last row; Enter opens like a click. Typing in
-            // inputs and open dialogs keep the keys for themselves.
+            // directories, ArrowLeft goes up to the parent row (and chdirs up
+            // one folder at the top of the current one — A8). Home/End jump
+            // to the first/last row; Enter acts like a double click (A8:
+            // folders chdir, files select + load details). Typing in inputs
+            // and open dialogs keep the keys for themselves.
             treeKeydown(e) {
                 var t = e.target;
                 var tag = t && t.tagName ? t.tagName.toUpperCase() : '';
                 if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT'
                     || (t && t.isContentEditable)) return;
-                if (this.menu.open || this.shareDialog.open) return;
+                if (this.menu.open || this.shareDialog.open || this.moveDialog.open) return;
                 var nodes = this.visibleNodes;
                 if (nodes.length === 0) return;
                 var self = this;
@@ -560,9 +275,7 @@
                     case 'ArrowRight':
                         if (!row) { selectRow(nodes[0]); break; }
                         if (row.is_dir) {
-                            var expanded = row.rel === ''
-                                ? self.expanded[''] !== false
-                                : !!self.expanded[row.rel];
+                            var expanded = !!self.expanded[row.rel];
                             if (!expanded) {
                                 self.toggleDir(row.rel).then(function () {
                                     var kid = firstChildOf(row);
@@ -575,16 +288,23 @@
                         }
                         break;
                     case 'ArrowLeft':
-                        if (!row || row.rel === '') break;
+                        if (!row) break;
                         var slash = row.rel.lastIndexOf('/');
                         var parentRel = slash === -1 ? '' : row.rel.slice(0, slash);
+                        var found = false;
                         for (var k = 0; k < nodes.length; k++) {
-                            if (nodes[k].rel === parentRel) { selectRow(nodes[k]); break; }
+                            if (nodes[k].rel === parentRel) { selectRow(nodes[k]); found = true; break; }
+                        }
+                        // A8: the synthetic "All Files" row is gone, so at
+                        // the top of the current folder ArrowLeft chdirs up
+                        // one folder instead of selecting a parent row.
+                        if (!found && this.currentRoot !== '' && parentRel === this.currentRoot) {
+                            self.chdirTo(self.parentOf(this.currentRoot));
                         }
                         break;
                     case 'Enter':
                         if (!row) { selectRow(nodes[0]); break; }
-                        if (row.is_dir) self.toggleDir(row.rel);
+                        if (row.is_dir) self.chdirTo(row.rel);
                         else self.selectFile(row.rel);
                         break;
                     default:
@@ -662,16 +382,69 @@
                 return null;
             },
 
+            // ----- A8 browsing state (currentRoot / breadcrumb / ..) -----
+            // Breadcrumb crumbs for currentRoot: [{ rel, name }] per path
+            // segment, used by the crumb bar and its move drop targets.
+            breadcrumbSegments() {
+                if (!this.currentRoot) return [];
+                var segments = this.currentRoot.split('/');
+                var out = [];
+                for (var i = 0; i < segments.length; i++) {
+                    out.push({ rel: segments.slice(0, i + 1).join('/'), name: segments[i] });
+                }
+                return out;
+            },
+
+            // Parent directory of a rel path ('' for top-level entries).
+            parentOf(rel) {
+                var idx = String(rel || '').lastIndexOf('/');
+                return idx === -1 ? '' : rel.slice(0, idx);
+            },
+
+            // True when the folder currently being browsed is loaded and
+            // empty (drives the empty-state message).
+            isEmptyDir() {
+                var kids = this.entries[this.currentRoot];
+                return this.rootLoaded && kids !== undefined && kids.length === 0;
+            },
+
+            // A8: change the browsing root (double-click, breadcrumb crumb,
+            // ".." row, keyboard). Loads and expands the target folder,
+            // resets selection/details/filter, and syncs the URL to
+            // ?dir=<currentRoot> via history.replaceState (no reload).
+            async chdirTo(rel) {
+                var target = String(rel || '').replace(/^\/+|\/+$/g, '');
+                this.closeMenu();
+                this.selectedRel = null;
+                this.details = null;
+                this.detailsError = '';
+                this.filter = '';
+                await this.expandTo(target);
+                this.currentRoot = target;
+                this.rebuild();
+                var url = target ? '/files?dir=' + encodeURIComponent(target) : '/files';
+                window.history.replaceState(null, '', url);
+            },
+
             // ----- tree loading -----
             async loadDir(rel) {
                 var data = await this.api('/files/tree?dir=' + encodeURIComponent(rel));
                 var self = this;
+                // A6 enriched the tree JSON with preview/editability flags;
+                // the context menu (A8) gates "Edit File"/"Edit Text"/
+                // "Edit Image" on them, so carry them through.
                 this.entries[rel] = data.entries.map(function (e) {
                     return {
                         rel: e.rel, name: e.name, is_dir: e.is_dir,
                         size: e.size, size_display: e.size_display,
                         mtime: e.mtime, share_count: e.share_count,
                         media_kind: e.media_kind,
+                        mime: e.mime,
+                        preview_kind: e.preview_kind,
+                        editable_image: e.editable_image,
+                        editable_text: e.editable_text,
+                        wopi_supported: e.wopi_supported,
+                        wopi_ready: e.wopi_ready,
                     };
                 });
                 this.loaded[rel] = true;
@@ -686,7 +459,8 @@
                 var segments = rel.split('/').filter(Boolean);
                 for (var i = 0; i < segments.length; i++) {
                     var path = segments.slice(0, i + 1).join('/');
-                    try { await this.loadDir(path); } catch (e) { return; }
+                    try { await this.loadDir(path); }
+                    catch (e) { this.rootError = e.message || ('could not load ' + path); return; }
                     this.expanded[path] = true;
                     this.rebuild();
                 }
@@ -708,8 +482,8 @@
                             row.depth = depth;
                             row.expanded = expanded;
                             // Derive the parent directory so actions (delete,
-                            // rename) know where the entry lives — tree nodes
-                            // from /files/tree do not carry it.
+                            // rename, move) know where the entry lives —
+                            // tree nodes from /files/tree do not carry it.
                             var slash = row.rel.lastIndexOf('/');
                             row.parent = slash === -1 ? '' : row.rel.slice(0, slash);
                             rows.push(row);
@@ -719,13 +493,15 @@
                     return rows;
                 }
 
-                var rootExpanded = this.expanded[''] !== false;
-                out.push({
-                    rel: '', name: 'All Files', is_dir: true, synthetic: true,
-                    depth: 0, expanded: rootExpanded, size_display: '', share_count: 0,
-                });
-                if (this.rootLoaded && rootExpanded) {
-                    collect('', 1).forEach(function (row) { out.push(row); });
+                // A8: the tree shows the children of `currentRoot` — the
+                // synthetic "All Files" row is replaced by the breadcrumb
+                // and the ".." row (rendered by _files_tree.html).
+                if (this.rootLoaded) {
+                    if (this.currentRoot === '') {
+                        collect('', 1).forEach(function (row) { out.push(row); });
+                    } else if (this.loaded[this.currentRoot]) {
+                        collect(this.currentRoot, 1).forEach(function (row) { out.push(row); });
+                    }
                 }
                 this.visibleNodes = out;
             },
@@ -735,20 +511,50 @@
                     try { await this.loadDir(rel); }
                     catch (err) { this.rootError = err.message; return; }
                 }
-                if (rel === '') {
-                    this.expanded[''] = !(this.expanded[''] !== false);
-                } else {
-                    this.expanded[rel] = !this.expanded[rel];
-                }
+                this.expanded[rel] = !this.expanded[rel];
                 this.rebuild();
             },
 
+            // Single click selects (A8): folders select and clear the
+            // details pane; files load it. Expansion is the chevron's job
+            // (chevronClick); chdir is double-click's (rowDblClick).
             rowClick(node) {
+                this.selectedRel = node.rel;
                 if (node.is_dir) {
-                    this.toggleDir(node.rel);
+                    this.details = null;
+                    this.detailsError = '';
                 } else {
                     this.selectFile(node.rel);
                 }
+            },
+
+            // Double click: folders change the browsing root; files open
+            // the pop-out lightbox (openLightbox).
+            rowDblClick(node) {
+                if (node.is_dir) this.chdirTo(node.rel);
+                else this.openLightbox(node);
+            },
+
+            // The chevron toggles inline expansion without selecting the
+            // row (click.stop keeps it out of rowClick).
+            chevronClick(node) {
+                if (!node.is_dir) return;
+                this.toggleDir(node.rel);
+            },
+
+            // Icon/thumbnail click opens the lightbox (A8 spec: single
+            // click on the icon or thumbnail opens the Pop-Out Lightbox).
+            iconClick(node) {
+                this.openLightbox(node);
+            },
+
+            // A8 hook for the A9 Pop-Out Lightbox: until the in-page
+            // lightbox layer lands, pop the entry out in a new tab with an
+            // inline disposition so the browser renders it natively
+            // (images, video, audio, PDF). A9 replaces this with the
+            // overlay layer from the plan.
+            openLightbox(node) {
+                window.open('/files/download?file=' + encodeURIComponent(node.rel) + '&inline=1', '_blank');
             },
 
             rowClass(node) {
@@ -847,14 +653,47 @@
                 this.menu.target = node;
                 var x = event.clientX;
                 var y = event.clientY;
-                var w = 200;
-                var h = 44 + 4 * 38;
+                // Estimate first (the menu is not mounted yet); the
+                // $nextTick pass below remeasures with the real box and
+                // corrects the clamp — A8 spec wants viewport clamping,
+                // not a fixed guess.
+                var w = 240;
+                var h = this.menuHeightEstimate(node);
                 if (x + w > window.innerWidth) x = Math.max(8, window.innerWidth - w - 8);
                 if (y + h > window.innerHeight) y = Math.max(8, window.innerHeight - h - 8);
                 this.menu.x = x;
                 this.menu.y = y;
                 this.menu.open = true;
                 event.stopPropagation();
+                var self = this;
+                this.$nextTick(function () {
+                    var el = self.$refs.contextMenu;
+                    if (!el) return;
+                    var rect = el.getBoundingClientRect();
+                    var nx = x;
+                    var ny = y;
+                    if (x + rect.width > window.innerWidth) nx = Math.max(8, window.innerWidth - rect.width - 8);
+                    if (y + rect.height > window.innerHeight) ny = Math.max(8, window.innerHeight - rect.height - 8);
+                    if (nx !== x || ny !== y) {
+                        self.menu.x = nx;
+                        self.menu.y = ny;
+                    }
+                });
+            },
+
+            // Row count used for the initial viewport clamp only (the
+            // $nextTick remeasure in openMenu corrects it). x-show items
+            // count even when hidden — an overestimate is harmless.
+            menuHeightEstimate(node) {
+                var items = 4; // name header + Share + Move + Rename + Delete
+                if (node.is_dir) {
+                    items += 3; // Open as Root, New Subfolder, Compress
+                } else {
+                    items += 4; // Preview, Edit File, Download, Compress
+                    if (node.editable_text) items += 1;
+                    if (node.editable_image) items += 1;
+                }
+                return 28 + items * 38;
             },
 
             closeMenu() { this.menu.open = false; },
@@ -862,18 +701,47 @@
             onEscape() {
                 if (this.menu.open) { this.closeMenu(); return; }
                 if (this.shareDialog.open) { this.closeShareDialog(); return; }
+                if (this.moveDialog.open) { this.closeMoveDialog(); return; }
             },
 
+            // ----- context-menu actions (A8 item set) -----
+            menuOpenAsRoot() { var t = this.menu.target; this.closeMenu(); if (t && t.is_dir) this.chdirTo(t.rel); },
+            menuNewSubfolder() { var t = this.menu.target; this.closeMenu(); if (t && t.is_dir) this.promptMkdirIn(t.rel); },
+            menuPreview() { var t = this.menu.target; this.closeMenu(); if (t) this.openLightbox(t); },
+            // Office entries only (the partial x-shows it on
+            // wopi_supported); greyed out unless Collabora is ready.
+            menuEditFile() { var t = this.menu.target; this.closeMenu(); if (t && t.wopi_ready) window.location.href = '/files/wopi/open?file=' + encodeURIComponent(t.rel); },
+            menuEditText() { var t = this.menu.target; this.closeMenu(); if (t) window.location.href = '/files/edit?file=' + encodeURIComponent(t.rel); },
+            menuEditImage() { var t = this.menu.target; this.closeMenu(); if (t) this.openLightbox(t); },
             menuDownload() { var t = this.menu.target; this.closeMenu(); if (t) window.location.href = '/files/download?file=' + encodeURIComponent(t.rel); },
-            menuEdit() { var t = this.menu.target; this.closeMenu(); if (t) window.location.href = '/files/edit?file=' + encodeURIComponent(t.rel); },
-            menuShare() { var t = this.menu.target; this.closeMenu(); if (t) this.openShareDialog({ rel: t.rel, name: t.name }); },
-            menuMkdir() { var t = this.menu.target; this.closeMenu(); if (t && t.is_dir) this.promptMkdirIn(t.rel); },
+            // The server picks the format: file -> <name>.gz,
+            // directory -> <name>.tar.gz (see compress.rs).
+            menuCompress() {
+                var t = this.menu.target;
+                this.closeMenu();
+                if (!t) return;
+                var self = this;
+                this.api('/files/compress', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ path: t.rel }),
+                }).then(function () {
+                    self.showToast('Compressed "' + t.name + '"');
+                    return self.reloadPath(t.parent || '', true);
+                }).catch(function (err) {
+                    self.showToast(err.message, true);
+                });
+            },
+            menuShare() { var t = this.menu.target; this.closeMenu(); if (t) this.openShareDialog(t); },
             menuRename() { var t = this.menu.target; this.closeMenu(); if (t) this.promptRename(t); },
+            menuMove() { var t = this.menu.target; this.closeMenu(); if (t) this.openMoveDialog(t); },
             menuDelete() { var t = this.menu.target; this.closeMenu(); if (t) this.deleteEntry(t); },
 
             // ----- new folder -----
             toolbarMkdir() {
-                var dir = '';
+                // A8: default the new folder to the folder being browsed
+                // (currentRoot), not always the files root.
+                var dir = this.currentRoot || '';
                 if (this.selectedRel) {
                     var node = this.findNode(this.selectedRel);
                     if (node) dir = node.is_dir ? node.rel : (function () {
@@ -926,16 +794,170 @@
                 });
             },
 
-            // ----- shares -----
+            // ----- move (A8) -----
+            // A drop target is invalid for the row being dragged when it IS
+            // the row or sits inside it (moving a folder into itself).
+            // Same-directory drops are allowed — the server reports them as
+            // unchanged.
+            isInvalidMoveTarget(rel) {
+                if (!this.dragRel) return false;
+                return rel === this.dragRel || rel.indexOf(this.dragRel + '/') === 0;
+            },
+
+            // Single move implementation for both the DnD path and the move
+            // dialog: POST /files/move { src, dest_dir }. Blocks self /
+            // descendant drops up front (the server rejects them too), then
+            // reloads source and destination directories. Returns true on
+            // success (including the server's no-op "unchanged" answer).
+            async moveEntry(src, destDir) {
+                var dest = String(destDir || '').replace(/^\/+|\/+$/g, '');
+                if (!src) return false;
+                if (src === dest) return true; // no-op: already there
+                if (dest.indexOf(src + '/') === 0) {
+                    this.showToast('Cannot move "' + src + '" into itself', true);
+                    return false;
+                }
+                try {
+                    var res = await this.api('/files/move', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ src: src, dest_dir: dest }),
+                    });
+                    if (res && res.unchanged) {
+                        this.showToast('"' + src + '" is already in "' + (dest || 'All Files (root)') + '"');
+                    } else {
+                        this.showToast('Moved "' + src + '" to "' + (dest || 'All Files (root)') + '"');
+                    }
+                    if (this.selectedRel === src ||
+                        (this.selectedRel && this.selectedRel.indexOf(src + '/') === 0)) {
+                        this.selectedRel = null;
+                        this.details = null;
+                    }
+                    await this.reloadPath(this.parentOf(src));
+                    await this.reloadPath(dest, true);
+                    return true;
+                } catch (err) {
+                    this.showToast(err.message, true);
+                    return false;
+                }
+            },
+
+            openMoveDialog(node) {
+                this.moveDialog = {
+                    open: true, src: node.rel,
+                    dest: node.parent || this.currentRoot || '',
+                    busy: false, error: '',
+                };
+            },
+
+            closeMoveDialog() { this.moveDialog.open = false; },
+
+            // Every directory already loaded in the tree — datalist
+            // suggestions for the move dialog's destination field.
+            moveDirOptions() {
+                var out = [];
+                var self = this;
+                Object.keys(this.entries).forEach(function (rel) {
+                    (self.entries[rel] || []).forEach(function (n) {
+                        if (n.is_dir && out.indexOf(n.rel) === -1) out.push(n.rel);
+                    });
+                });
+                return out;
+            },
+
+            async submitMove() {
+                var m = this.moveDialog;
+                m.busy = true;
+                m.error = '';
+                var ok = await this.moveEntry(m.src, m.dest);
+                m.busy = false;
+                if (ok) m.open = false;
+                else m.error = 'Move failed — see the notification';
+            },
+
+            // ----- shares (A8: unified internal + external modal) -----
             openShareDialog(details) {
                 this.shareDialog = {
-                    open: true, rel: details.rel, password: '', expires: '',
+                    open: true, rel: details.rel, tab: 'internal',
+                    targets: { users: [], groups: [] },
+                    internal: [], external: [],
+                    targetId: '', permission: 'read', expires: '', password: '',
                     busy: false, error: '', token: '',
                 };
+                this.loadShareData();
             },
 
             closeShareDialog() { this.shareDialog.open = false; },
 
+            // Fetch the share-target list + existing shares for the dialog's
+            // entry (A6 endpoints). Called on open and after mutations.
+            async loadShareData() {
+                var d = this.shareDialog;
+                d.busy = true;
+                d.error = '';
+                try {
+                    var targets = await this.api('/files/share-targets');
+                    var shares = await this.api('/files/shares-for?file=' + encodeURIComponent(d.rel));
+                    d.targets = targets || { users: [], groups: [] };
+                    d.internal = (shares && shares.internal) || [];
+                    d.external = (shares && shares.external) || [];
+                } catch (err) {
+                    d.error = err.message;
+                }
+                d.busy = false;
+            },
+
+            // The select carries "user:<id>" / "group:<id>"; split it into
+            // the form fields POST /files/share-internal expects.
+            async submitInternalShare() {
+                var d = this.shareDialog;
+                var colon = d.targetId.indexOf(':');
+                if (colon === -1) { d.error = 'Choose a user or group first'; return; }
+                d.busy = true;
+                d.error = '';
+                try {
+                    await this.api('/files/share-internal', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                        body: 'file=' + encodeURIComponent(d.rel) +
+                              '&target_type=' + encodeURIComponent(d.targetId.slice(0, colon)) +
+                              '&target_id=' + encodeURIComponent(d.targetId.slice(colon + 1)) +
+                              '&permission=' + encodeURIComponent(d.permission) +
+                              '&expires=' + encodeURIComponent(d.expires),
+                    });
+                    this.showToast('Internal share created');
+                    d.targetId = '';
+                    d.permission = 'read';
+                    d.expires = '';
+                    await this.loadShareData();
+                    if (this.details && this.details.rel === d.rel) {
+                        await this.selectFile(d.rel);
+                    }
+                } catch (err) {
+                    d.error = err.message;
+                }
+                d.busy = false;
+            },
+
+            async revokeInternalShare(share) {
+                var d = this.shareDialog;
+                try {
+                    await this.api('/files/share-internal/revoke', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                        body: 'share_id=' + encodeURIComponent(share.id),
+                    });
+                    this.showToast('Internal share removed');
+                    await this.loadShareData();
+                    if (this.details && this.details.rel === d.rel) {
+                        await this.selectFile(d.rel);
+                    }
+                } catch (err) {
+                    this.showToast(err.message, true);
+                }
+            },
+
+            // ----- external (public link) shares -----
             async submitShare() {
                 var d = this.shareDialog;
                 d.busy = true;
@@ -951,6 +973,7 @@
                     d.token = res.url || res.token;
                     d.busy = false;
                     this.showToast('Share link created');
+                    await this.loadShareData();
                     if (this.details && this.details.rel === d.rel) {
                         await this.selectFile(d.rel);
                     }
@@ -973,6 +996,9 @@
                     });
                     this.showToast('Share link revoked');
                     if (rel) await this.selectFile(rel);
+                    if (this.shareDialog.open && this.shareDialog.rel === rel) {
+                        await this.loadShareData();
+                    }
                     await this.reloadPath(parent);
                 } catch (err) {
                     this.showToast(err.message, true);
@@ -988,13 +1014,17 @@
                 }
             },
 
-            // ----- drag & drop upload -----
+            // ----- drag & drop (A8: internal move + OS upload) -----
             dragEnter(event) {
-                if (hasFiles(event)) this.dropActive = true;
+                if (hasFiles(event) || hasInternal(event)) this.dropActive = true;
             },
 
             dragOver(event) {
-                if (hasFiles(event)) this.dropTarget = '';
+                if (hasFiles(event)) { this.dropTarget = ''; return; }
+                // Internal move over the pane background: the current folder
+                // is the destination (rows and crumbs claim their own drops
+                // by stopping propagation).
+                if (hasInternal(event)) this.dropTarget = this.currentRoot;
             },
 
             dragLeave(event) {
@@ -1005,16 +1035,77 @@
                 this.dropTarget = null;
             },
 
+            // Breadcrumb crumb / ".." row as move targets (A8). An internal
+            // drop moves the dragged row to `rel`; an OS file drop uploads
+            // into `rel`.
+            crumbDragOver(event, rel) {
+                if (!hasInternal(event)) return; // OS drag → bubbles to pane
+                this.dropTarget = rel;
+                event.stopPropagation();
+            },
+
+            crumbDragLeave(event) {
+                var related = event.relatedTarget;
+                var el = event.currentTarget;
+                if (related && el && el.contains(related)) return;
+                if (hasInternal(event)) this.dropTarget = null;
+            },
+
+            crumbDrop(event, rel) {
+                event.preventDefault();
+                event.stopPropagation();
+                if (hasInternal(event)) {
+                    this.moveEntry(this.dragRel, rel);
+                    return;
+                }
+                if (hasFiles(event)) {
+                    this.dropTarget = rel;
+                    this.dropFiles(event);
+                }
+            },
+
+            // A8 drag-to-move: rows carry their rel path in a private MIME
+            // type so drop handlers can tell internal moves from OS file
+            // drops. text/plain keeps some engines happy about drag
+            // initiation.
+            rowDragStart(event, node) {
+                this.dragRel = node.rel;
+                event.dataTransfer.setData('application/x-jcloud-rel', node.rel);
+                event.dataTransfer.setData('text/plain', node.name);
+                event.dataTransfer.effectAllowed = 'move';
+            },
+
+            rowDragEnd() {
+                this.dragRel = null;
+                this.dropActive = false;
+                this.dropTarget = null;
+            },
+
             rowDragOver(event, node) {
                 event.preventDefault();
-                if (!hasFiles(event) || !node.is_dir) return; // bubble → pane (root)
+                if (hasInternal(event)) {
+                    // Only folder rows accept moves; self/descendant
+                    // targets bubble to the pane instead.
+                    if (!node.is_dir || this.isInvalidMoveTarget(node.rel)) return;
+                    this.dropTarget = node.rel;
+                    event.stopPropagation();
+                    return;
+                }
+                if (!hasFiles(event) || !node.is_dir) return; // bubble → pane
                 this.dropTarget = node.rel;
                 event.stopPropagation();
             },
 
             rowDrop(event, node) {
                 event.preventDefault();
-                if (!hasFiles(event) || !node.is_dir) return; // bubble → pane (root)
+                if (hasInternal(event)) {
+                    if (!node.is_dir || this.isInvalidMoveTarget(node.rel)) return; // bubble → pane
+                    this.dropTarget = node.rel;
+                    event.stopPropagation();
+                    this.moveEntry(this.dragRel, node.rel);
+                    return;
+                }
+                if (!hasFiles(event) || !node.is_dir) return; // bubble → pane
                 this.dropTarget = node.rel;
                 event.stopPropagation();
                 this.dropFiles(event);
@@ -1024,6 +1115,15 @@
                 this.dropActive = false;
                 var target = this.dropTarget || '';
                 this.dropTarget = null;
+                // Internal move dropped on the pane background: move into
+                // the current folder (dragOver set dropTarget = currentRoot;
+                // the fallback covers a null target).
+                if (hasInternal(event)) {
+                    var src = this.dragRel;
+                    this.dragRel = null;
+                    if (src) this.moveEntry(src, target || this.currentRoot);
+                    return;
+                }
                 if (!hasFiles(event)) return;
                 var self = this;
                 this.collectDropped(event).then(function (items) {
@@ -1071,6 +1171,14 @@
             },
 
             dropLabel() {
+                if (this.dragRel) {
+                    // Internal move (A8): describe the destination.
+                    if (this.dropTarget === null) {
+                        return 'Release to cancel — drop onto a folder, ".." or a crumb';
+                    }
+                    return 'Move "' + this.dragRel + '" to ' +
+                        (this.dropTarget === '' ? 'All Files (root)' : '"' + this.dropTarget + '"');
+                }
                 if (this.dropTarget) {
                     return 'Drop files or folders to upload into "' + this.dropTarget + '"';
                 }

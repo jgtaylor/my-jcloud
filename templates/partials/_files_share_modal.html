@@ -1,0 +1,199 @@
+<!-- Share-modal partial (A8): one modal for both share types.
+
+     Tab 1 "People & groups" (internal): shares an entry with another user
+     or a group via the A6 endpoints —
+       GET  /files/share-targets            (who can be targeted)
+       GET  /files/shares-for?file=<rel>   (existing internal shares)
+       POST /files/share-internal          (create; form-encoded)
+       POST /files/share-internal/revoke   (remove; form-encoded share_id)
+     Tab 2 "Public link" (external): the pre-A8 public-link form —
+       POST /files/share (password + optional expiry), revoke via
+       POST /files/share-delete.
+
+     State lives in filesTree()'s `shareDialog` (see files.html); the
+     tab switch only toggles shareDialog.tab. -->
+<template x-if="shareDialog.open">
+    <div class="fixed inset-0 z-50 flex items-center justify-center p-gutter-lg" role="dialog" aria-modal="true" aria-label="Share entry">
+        <div class="absolute inset-0 bg-light-inverse-surface/40 dark:bg-dark-surface-dim/60" @click="closeShareDialog()"></div>
+        <div id="share-modal" class="relative w-full max-w-lg rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest p-gutter-xl flex flex-col gap-gutter-lg shadow-lg max-h-[85vh] overflow-y-auto">
+            <div class="flex items-start justify-between gap-gutter-md">
+                <div class="min-w-0">
+                    <h2 class="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">Share</h2>
+                    <p class="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate" x-text="shareDialog.rel"></p>
+                </div>
+                <button type="button" @click="closeShareDialog()" aria-label="Close share dialog" class="inline-flex items-center justify-center w-8 h-8 rounded text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-high transition-colors duration-[100ms] ease-state-change">
+                    <span class="material-symbols-outlined text-[18px]" aria-hidden="true">close</span>
+                </button>
+            </div>
+
+            <!-- Tab switcher -->
+            <div class="flex items-center gap-gutter-xs border-b border-light-outline-variant dark:border-dark-outline-variant" role="tablist">
+                <button type="button" id="share-tab-internal" role="tab"
+                        :aria-selected="shareDialog.tab === 'internal' ? 'true' : 'false'"
+                        @click="shareDialog.tab = 'internal'"
+                        class="px-gutter-md py-gutter-sm font-label text-label-lg border-b-2 -mb-px transition-colors duration-[100ms] ease-state-change"
+                        :class="shareDialog.tab === 'internal'
+                            ? 'border-light-primary dark:border-dark-primary text-light-on-surface dark:text-dark-on-surface'
+                            : 'border-transparent text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface'">
+                    People &amp; groups
+                </button>
+                <button type="button" id="share-tab-external" role="tab"
+                        :aria-selected="shareDialog.tab === 'external' ? 'true' : 'false'"
+                        @click="shareDialog.tab = 'external'"
+                        class="px-gutter-md py-gutter-sm font-label text-label-lg border-b-2 -mb-px transition-colors duration-[100ms] ease-state-change"
+                        :class="shareDialog.tab === 'external'
+                            ? 'border-light-primary dark:border-dark-primary text-light-on-surface dark:text-dark-on-surface'
+                            : 'border-transparent text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface'">
+                    Public link
+                </button>
+            </div>
+
+            <template x-if="shareDialog.error">
+                <p class="font-body text-body-sm text-light-error dark:text-dark-error" role="alert" x-text="shareDialog.error"></p>
+            </template>
+            <template x-if="shareDialog.busy && !shareDialog.error">
+                <p class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant" role="status">Working...</p>
+            </template>
+
+            <!-- ===== internal: People & groups ===== -->
+            <template x-if="shareDialog.tab === 'internal'">
+                <div class="flex flex-col gap-gutter-lg">
+                    <!-- Create a new internal share -->
+                    <form class="flex flex-col gap-gutter-md" @submit.prevent="submitInternalShare()">
+                        <div class="flex flex-col gap-gutter-xs">
+                            <label for="internal-share-target" class="font-label text-label-lg text-light-on-surface dark:text-dark-on-surface">Share with</label>
+                            <select id="internal-share-target" x-model="shareDialog.targetId" required
+                                    class="w-full px-gutter-md py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest font-body text-body-md text-light-on-surface dark:text-dark-on-surface focus:border-light-primary dark:focus:border-light-primary focus:outline-none">
+                                <option value="" disabled>Select a user or group...</option>
+                                <optgroup label="Users">
+                                    <template x-for="u in shareDialog.targets.users" :key="'u' + u.id">
+                                        <option :value="'user:' + u.id" x-text="u.display_name + ' (@' + u.username + ')'"></option>
+                                    </template>
+                                </optgroup>
+                                <optgroup label="Groups">
+                                    <template x-for="g in shareDialog.targets.groups" :key="'g' + g.id">
+                                        <option :value="'group:' + g.id" x-text="g.name + ' (' + g.member_count + (g.member_count === 1 ? ' member' : ' members') + ')'"></option>
+                                    </template>
+                                </optgroup>
+                            </select>
+                        </div>
+                        <div class="flex flex-col gap-gutter-xs">
+                            <span class="font-label text-label-lg text-light-on-surface dark:text-dark-on-surface">Permission</span>
+                            <div class="flex items-center gap-gutter-lg">
+                                <label class="flex items-center gap-gutter-xs font-body text-body-md text-light-on-surface dark:text-dark-on-surface">
+                                    <input type="radio" id="internal-share-permission-read" name="internal-share-permission" value="read" x-model="shareDialog.permission">
+                                    Read
+                                </label>
+                                <label class="flex items-center gap-gutter-xs font-body text-body-md text-light-on-surface dark:text-dark-on-surface">
+                                    <input type="radio" id="internal-share-permission-write" name="internal-share-permission" value="write" x-model="shareDialog.permission">
+                                    Read &amp; write
+                                </label>
+                            </div>
+                        </div>
+                        <div class="flex flex-col gap-gutter-xs">
+                            <label for="internal-share-expires" class="font-label text-label-lg text-light-on-surface dark:text-dark-on-surface">Expires (optional)</label>
+                            <input type="date" id="internal-share-expires" x-model="shareDialog.expires"
+                                   class="px-gutter-md py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest font-body text-body-md text-light-on-surface dark:text-dark-on-surface focus:border-light-primary dark:focus:border-light-primary focus:outline-none">
+                        </div>
+                        <button type="submit" id="internal-share-submit" :disabled="shareDialog.busy || !shareDialog.targetId"
+                                class="inline-flex items-center justify-center gap-gutter-sm px-gutter-lg py-gutter-sm rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary hover:opacity-90 disabled:opacity-60 font-label text-label-lg transition-opacity duration-[100ms] ease-state-change self-start">
+                            <span class="material-symbols-outlined text-[18px]" aria-hidden="true">person_add</span>
+                            <span x-text="shareDialog.busy ? 'Sharing...' : 'Share'"></span>
+                        </button>
+                    </form>
+
+                    <!-- Existing internal shares -->
+                    <div class="flex flex-col gap-gutter-sm">
+                        <h3 class="font-label text-label-lg text-light-on-surface dark:text-dark-on-surface">
+                            Internal shares <span class="tabular-nums" x-text="shareDialog.internal.length"></span>
+                        </h3>
+                        <template x-if="shareDialog.internal.length === 0">
+                            <p class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Not shared with anyone yet.</p>
+                        </template>
+                        <template x-for="share in shareDialog.internal" :key="share.id">
+                            <div class="rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low p-gutter-md flex items-center gap-gutter-md">
+                                <div class="flex-1 min-w-0 flex flex-col gap-gutter-xs">
+                                    <span class="font-body text-body-md text-light-on-surface dark:text-dark-on-surface truncate" x-text="share.target_name"></span>
+                                    <span class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                                        <span x-text="share.permission === 'write' ? 'Read &amp; write' : 'Read only'"></span>
+                                        <template x-if="share.expires_at">
+                                            <span x-text="' · expires ' + fmtDate(share.expires_at)"></span>
+                                        </template>
+                                    </span>
+                                </div>
+                                <button type="button" @click="revokeInternalShare(share)" aria-label="Remove internal share" title="Remove internal share"
+                                        class="inline-flex items-center justify-center w-7 h-7 rounded text-light-error dark:text-dark-error hover:bg-light-error-container dark:hover:bg-dark-error-container transition-colors duration-[100ms] ease-state-change">
+                                    <span class="material-symbols-outlined text-[16px]" aria-hidden="true">person_remove</span>
+                                </button>
+                            </div>
+                        </template>
+                    </div>
+                </div>
+            </template>
+
+            <!-- ===== external: Public link ===== -->
+            <template x-if="shareDialog.tab === 'external'">
+                <div class="flex flex-col gap-gutter-lg">
+                    <template x-if="shareDialog.token">
+                        <div class="rounded-md border border-light-primary dark:border-dark-primary bg-light-secondary-container dark:bg-dark-secondary-container p-gutter-md flex flex-col gap-gutter-sm">
+                            <span class="font-label text-label-lg text-light-on-secondary-container dark:text-dark-on-secondary-container">Link created — send it securely:</span>
+                            <div class="flex items-center gap-gutter-sm">
+                                <a :href="shareDialog.token" target="_blank" rel="noopener" class="font-mono text-mono-sm text-light-on-secondary-container dark:text-dark-on-secondary-container underline truncate flex-1 min-w-0" x-text="shareDialog.token"></a>
+                                <button type="button" @click="copyLink(shareDialog.token)" class="font-label text-label-md text-light-on-secondary-container dark:text-dark-on-secondary-container underline whitespace-nowrap">Copy</button>
+                            </div>
+                        </div>
+                    </template>
+                    <template x-if="!shareDialog.token">
+                        <form class="flex flex-col gap-gutter-md" @submit.prevent="submitShare()">
+                            <div class="flex flex-col gap-gutter-xs">
+                                <label for="share-password" class="font-label text-label-lg text-light-on-surface dark:text-dark-on-surface">Password (optional)</label>
+                                <input type="password" id="share-password" x-model="shareDialog.password" placeholder="Set a password..."
+                                       class="px-gutter-md py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest font-body text-body-md text-light-on-surface dark:text-dark-on-surface focus:border-light-primary dark:focus:border-light-primary focus:outline-none">
+                            </div>
+                            <div class="flex flex-col gap-gutter-xs">
+                                <label for="share-expires" class="font-label text-label-lg text-light-on-surface dark:text-dark-on-surface">Expires (optional)</label>
+                                <input type="date" id="share-expires" x-model="shareDialog.expires"
+                                       class="px-gutter-md py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest font-body text-body-md text-light-on-surface dark:text-dark-on-surface focus:border-light-primary dark:focus:border-light-primary focus:outline-none">
+                            </div>
+                            <button type="button" @click="submitShare()" :disabled="shareDialog.busy"
+                                    class="inline-flex items-center justify-center gap-gutter-sm px-gutter-lg py-gutter-sm rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary hover:opacity-90 disabled:opacity-60 font-label text-label-lg transition-opacity duration-[100ms] ease-state-change self-start">
+                                <span class="material-symbols-outlined text-[18px]" aria-hidden="true">link</span>
+                                <span x-text="shareDialog.busy ? 'Creating...' : 'Create Link'"></span>
+                            </button>
+                        </form>
+                    </template>
+
+                    <!-- Existing public links -->
+                    <div class="flex flex-col gap-gutter-sm">
+                        <h3 class="font-label text-label-lg text-light-on-surface dark:text-dark-on-surface">
+                            Public links <span class="tabular-nums" x-text="shareDialog.external.length"></span>
+                        </h3>
+                        <template x-if="shareDialog.external.length === 0">
+                            <p class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">No public share links yet.</p>
+                        </template>
+                        <template x-for="share in shareDialog.external" :key="share.token">
+                            <div class="rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low p-gutter-md flex items-center gap-gutter-md">
+                                <div class="flex-1 min-w-0 flex flex-col gap-gutter-xs">
+                                    <a :href="share.url" target="_blank" rel="noopener" class="font-mono text-mono-sm text-light-primary dark:text-dark-primary underline truncate" :title="share.url" x-text="share.url"></a>
+                                    <span class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                                        <template x-if="share.password_protected">
+                                            <span>password · </span>
+                                        </template>
+                                        <template x-if="share.expires_at">
+                                            <span>expires <span x-text="fmtDate(share.expires_at)"></span> · </span>
+                                        </template>
+                                        <span class="tabular-nums" x-text="share.download_count + ' download' + (share.download_count === 1 ? '' : 's')"></span>
+                                    </span>
+                                </div>
+                                <button type="button" @click="revokeShare(share)" aria-label="Revoke link" title="Revoke link"
+                                        class="inline-flex items-center justify-center w-7 h-7 rounded text-light-error dark:text-dark-error hover:bg-light-error-container dark:hover:bg-dark-error-container transition-colors duration-[100ms] ease-state-change">
+                                    <span class="material-symbols-outlined text-[16px]" aria-hidden="true">link_off</span>
+                                </button>
+                            </div>
+                        </template>
+                    </div>
+                </div>
+            </template>
+        </div>
+    </div>
+</template>

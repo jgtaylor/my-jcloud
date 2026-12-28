@@ -1,0 +1,87 @@
+<!-- Context-menu partial (A8). Rendered from filesTree()'s `menu` state
+     (openMenu() in files.html positions it and clamps it into the
+     viewport after mount — see the $nextTick remeasure there).
+
+     Item set follows the A8 spec:
+       directory -> Open as Root, New Subfolder, Compress to .tar.gz,
+                    Share..., Rename..., Move..., Delete
+       file      -> Preview, Edit File (office; greyed out with a tooltip
+                    when wopi_ready is false), Edit Text (editable_text),
+                    Edit Image (editable_image), Download, Compress to
+                    .gz, Share..., Rename..., Move..., Delete
+
+     `menu.target` is a tree row (rel/name/is_dir/...); every handler
+     lives on filesTree() in files.html. -->
+<template x-if="menu.open">
+    <div id="files-context-menu" x-ref="contextMenu"
+         class="fixed z-50 min-w-[220px] rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest shadow-lg py-gutter-xs flex flex-col"
+         role="menu"
+         :style="`left: ${menu.x}px; top: ${menu.y}px`"
+         @click="closeMenu()"
+         @contextmenu.prevent.stop="openMenu($event, menu.target)">
+        <div class="px-gutter-md py-gutter-xs font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate" x-text="menu.target.name" :title="menu.target.rel"></div>
+
+        <!-- ===== directories ===== -->
+        <template x-if="menu.target.is_dir">
+            <div class="contents">
+                <button type="button" role="menuitem" @click="menuOpenAsRoot()" class="flex items-center gap-gutter-sm px-gutter-md py-gutter-sm text-left font-label text-label-lg text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low transition-colors duration-[100ms] ease-state-change">
+                    <span class="material-symbols-outlined text-[18px]" aria-hidden="true">folder_open</span>Open as Root
+                </button>
+                <button type="button" role="menuitem" @click="menuNewSubfolder()" class="flex items-center gap-gutter-sm px-gutter-md py-gutter-sm text-left font-label text-label-lg text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low transition-colors duration-[100ms] ease-state-change">
+                    <span class="material-symbols-outlined text-[18px]" aria-hidden="true">create_new_folder</span>New Subfolder...
+                </button>
+                <button type="button" role="menuitem" @click="menuCompress()" class="flex items-center gap-gutter-sm px-gutter-md py-gutter-sm text-left font-label text-label-lg text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low transition-colors duration-[100ms] ease-state-change">
+                    <span class="material-symbols-outlined text-[18px]" aria-hidden="true">archive</span>Compress to .tar.gz
+                </button>
+            </div>
+        </template>
+
+        <!-- ===== files ===== -->
+        <template x-if="!menu.target.is_dir">
+            <div class="contents">
+                <button type="button" role="menuitem" @click="menuPreview()" class="flex items-center gap-gutter-sm px-gutter-md py-gutter-sm text-left font-label text-label-lg text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low transition-colors duration-[100ms] ease-state-change">
+                    <span class="material-symbols-outlined text-[18px]" aria-hidden="true">visibility</span>Preview
+                </button>
+                <!-- Edit File (Collabora/WOPI): always offered for office
+                     entries; greyed out with a tooltip when Collabora is
+                     not currently ready. -->
+                <button type="button" role="menuitem"
+                        x-show="menu.target.wopi_supported"
+                        @click="menuEditFile()"
+                        :disabled="!menu.target.wopi_ready"
+                        :title="menu.target.wopi_ready ? '' : 'Collabora Online is not configured or currently offline'"
+                        class="flex items-center gap-gutter-sm px-gutter-md py-gutter-sm text-left font-label text-label-lg text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low transition-colors duration-[100ms] ease-state-change"
+                        :class="menu.target.wopi_ready ? '' : 'opacity-45 cursor-not-allowed'">
+                    <span class="material-symbols-outlined text-[18px]" aria-hidden="true">edit_note</span>Edit File
+                </button>
+                <button type="button" role="menuitem" x-show="menu.target.editable_text" @click="menuEditText()" class="flex items-center gap-gutter-sm px-gutter-md py-gutter-sm text-left font-label text-label-lg text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low transition-colors duration-[100ms] ease-state-change">
+                    <span class="material-symbols-outlined text-[18px]" aria-hidden="true">description</span>Edit Text
+                </button>
+                <button type="button" role="menuitem" x-show="menu.target.editable_image" @click="menuEditImage()" class="flex items-center gap-gutter-sm px-gutter-md py-gutter-sm text-left font-label text-label-lg text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low transition-colors duration-[100ms] ease-state-change">
+                    <span class="material-symbols-outlined text-[18px]" aria-hidden="true">image</span>Edit Image
+                </button>
+                <button type="button" role="menuitem" @click="menuDownload()" class="flex items-center gap-gutter-sm px-gutter-md py-gutter-sm text-left font-label text-label-lg text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low transition-colors duration-[100ms] ease-state-change">
+                    <span class="material-symbols-outlined text-[18px]" aria-hidden="true">download</span>Download
+                </button>
+                <button type="button" role="menuitem" @click="menuCompress()" class="flex items-center gap-gutter-sm px-gutter-md py-gutter-sm text-left font-label text-label-lg text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low transition-colors duration-[100ms] ease-state-change">
+                    <span class="material-symbols-outlined text-[18px]" aria-hidden="true">archive</span>Compress to .gz
+                </button>
+            </div>
+        </template>
+
+        <!-- ===== shared tail ===== -->
+        <button type="button" role="menuitem" @click="menuShare()" class="flex items-center gap-gutter-sm px-gutter-md py-gutter-sm text-left font-label text-label-lg text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low transition-colors duration-[100ms] ease-state-change">
+            <span class="material-symbols-outlined text-[18px]" aria-hidden="true">share</span>Share...
+        </button>
+        <button type="button" role="menuitem" @click="menuMove()" class="flex items-center gap-gutter-sm px-gutter-md py-gutter-sm text-left font-label text-label-lg text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low transition-colors duration-[100ms] ease-state-change">
+            <span class="material-symbols-outlined text-[18px]" aria-hidden="true">drive_file_move</span>Move...
+        </button>
+        <button type="button" role="menuitem" @click="menuRename()" class="flex items-center gap-gutter-sm px-gutter-md py-gutter-sm text-left font-label text-label-lg text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-high transition-colors duration-[100ms] ease-state-change">
+            <span class="material-symbols-outlined text-[18px]" aria-hidden="true">drive_file_rename_outline</span>Rename...
+        </button>
+        <div class="my-gutter-xs border-t border-light-outline-variant dark:border-dark-outline-variant"></div>
+        <button type="button" role="menuitem" @click="menuDelete()" class="flex items-center gap-gutter-sm px-gutter-md py-gutter-sm text-left font-label text-label-lg text-light-error dark:text-dark-error hover:bg-light-error-container dark:hover:bg-dark-error-container transition-colors duration-[100ms] ease-state-change">
+            <span class="material-symbols-outlined text-[18px]" aria-hidden="true">delete</span>Delete
+        </button>
+    </div>
+</template>
