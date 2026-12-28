@@ -1,8 +1,8 @@
 # STATUS — my-jcloud snapshot
 
-> Living snapshot (≤ 100 lines). Last verified: 2026-12-28 · commit `2598bac`
-> (web-UI overhaul A1–A10 delivered on `work/web-files-overhaul`, gate
-> 245/0/1; production unchanged at 0.1.0-25). History:
+> Living snapshot (≤ 100 lines). Last verified: 2026-12-28 · commit `ffae0cb`
+> (web-UI overhaul + admin analytics delivered; gate 264/0/1 + IRL smoke
+> 33/33; production unchanged at 0.1.0-25). History:
 > `history/PROJECT_STATUS.md`, `history/plans/`, `history/reviews/`.
 
 ## Release & production
@@ -56,16 +56,29 @@
   Photos/albums (migration 0008); `nc-token` direct URLs require the file
   to be indexed (C-8, documented in API_SPEC + CLIENT_REFERENCE §10.1).
 
-## Backlog (after batch 2)
+## Web-UI overhaul + admin analytics (2026-12-28) — DONE
 
-- **ACTIVE: web-UI overhaul + admin analytics** —
-  `history/plans/WEBUI-OVERHAUL-2026-12-27-PLAN.md` (FEATURE_TRIAGE W1–W6).
-  Phase 0 + A1–A10 DONE on `work/web-files-overhaul` (`874e460`…`2598bac`;
-  A6 `ca83d96`, A7 `d3c7acd`, A8 `1c6eed4`, A9 `7c271b2`, A10 `2598bac`);
-  B1–B6 DONE on `work/admin-analytics-and-stubs` (`ae5265a`…`980c096`).
-  Remaining: B7 (folded into Phase 2.3), Phase 2 merge of both branches
-  into `main` + reference-docs sync. Gate green at `2598bac`: 245 passed /
-  0 failed / 1 ignored, clippy + fmt clean.
+- Plan + tracker: `history/plans/WEBUI-OVERHAUL-2026-12-27-PLAN.md`
+  (archived `ffae0cb`; every row DONE with hashes).
+- A1–A10 files-UI queue: `874e460`…`2598bac` (A6 `ca83d96`, A7 `d3c7acd`,
+  A8 `1c6eed4`, A9 `7c271b2`, A10 `2598bac`), merged `5ccce22`.
+- B1–B6 admin-analytics queue: `ae5265a`…`980c096`, merged `13a513d`.
+- Phase 2.1: `&HttpRequest` handler refactor `8a25e1b`.
+- Phase 2.2: telemetry wiring — auth-event capture (web login, Basic auth,
+  share unlock), access-log middleware with `[admin_logs]` kill switch,
+  batched writer (`54fee9f`; gate **264/0/1**, clippy 0, fmt clean).
+- Phase 2.3 / B7: reference-docs sync (`ecfc89b`): DATABASE_SCHEMA §4
+  (migration 0011 DDL), CONFIG_AND_PODMAN `[branding]`/`[admin_logs]`/
+  `[integrations]` + §2b Collabora guide, ARCHITECTURE §6–7.
+- IRL smoke (real debug binary + real config, read-only DB assertions,
+  2026-12-28): **33/33** — admin/user UI surfaces, WebDAV round-trip,
+  upload + `/files/meta`, login bootstrap/wrong-password branches,
+  telemetry rows + middleware kill switch.
+- Not yet packaged/deployed: production stays 0.1.0-25; next release
+  candidate pending user go-ahead.
+
+## Backlog (after the web-UI overhaul)
+
 - FEATURE_TRIAGE (ON HOLD per user 2026-12-27): D10, D12-remainder, D13,
   D14, D16 versioning, D17 file drop, D19, D20 feed, D21, D22, D23;
   remaining V5 on-device observations (avatar/search/dashboard).
