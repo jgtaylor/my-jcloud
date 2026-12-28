@@ -655,3 +655,36 @@ A) do Accept mixed case, case-fold to lowercase for storage/uniqueness,
 - Scope guard: this decision covers group names only; user creation has
   no equivalent gate (recorded above) and stays as-is unless the user
   says otherwise.
+
+**F-4 implemented — fix-A + fix-B (2026-12-28, code `76c82d6`).** Go-ahead
+verbatim: "ok - let's normalize it then. you sold me." What shipped:
+
+- Fix A: `valid_group_name` accepts `[A-Za-z0-9_-]` (1-64 chars, trimmed);
+  `create_group` case-folds the name to lowercase before INSERT. The fold
+  is load-bearing: SQLite TEXT comparison is BINARY, so the existing
+  `UNIQUE` on `groups.name` only enforces case-insensitive uniqueness
+  because every stored name is canonical-lowercase. No schema change.
+  The success flash reports the stored lowercase name
+  ("Group 'family' created.").
+- Fix B: all four groups mutation handlers (create/delete/members/remove)
+  re-render the page with an error-styled `#groups-message` banner
+  (`role="alert"`, `border-light-error`/`bg-light-error-container` tokens
+  per the `admin_edit.html:35-40` precedent) on every error path —
+  duplicate name, invalid name, missing ids, not-found, DB failure. The
+  template model gained `message_error` to select the banner variant;
+  the DB-failure fallback is a friendly fixed message, not the raw
+  `AppError::Display`.
+- Not fixed (class remainder): the other 41 form-mutation `error_response()`
+  sites (users 17, integrations 10, notifications 9, logs 4, mod 1) still
+  answer JSON on native-form errors; `users.rs` create/password/token is
+  the next reported-instance candidate. The 4 sites left in `groups.rs`
+  (`groups.rs:72,76,418,422`) are GET page-load data fetches, a separate
+  minor class.
+- Tests: lifecycle test duplicate/invalid/duplicate-membership assertions
+  moved from 409/400 to 200 + error-flash body checks; new
+  `admin_groups_names_are_case_folded_and_unique_case_insensitively`
+  covers the fold, the folded-name flash, and case-variant dedup.
+  Gate: fmt clean, `cargo test --workspace` 265/0/1, clippy `-D warnings`
+  clean.
+- Status: implemented in `76c82d6`; not yet packaged/deployed (next
+  build bump carries it).
