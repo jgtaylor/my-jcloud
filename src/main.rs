@@ -439,6 +439,7 @@ async fn run() -> anyhow::Result<()> {
                     .route(web::get().to(ui::share::download_zip)),
             )
             .service(web::resource("/settings").route(web::get().to(ui::settings::show)))
+            .service(web::resource("/help").route(web::get().to(ui::help::show)))
             .service(
                 web::resource("/settings/app-password")
                     .route(web::post().to(ui::settings::create_app_password)),

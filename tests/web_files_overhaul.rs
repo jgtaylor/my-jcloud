@@ -255,6 +255,7 @@ async fn spawn_server(data_dir: PathBuf) -> TestServer {
                     .route(web::get().to(ui::share::download_zip)),
             )
             .service(web::resource("/settings").route(web::get().to(ui::settings::show)))
+            .service(web::resource("/help").route(web::get().to(ui::help::show)))
             .service(
                 web::resource("/settings/app-password")
                     .route(web::post().to(ui::settings::create_app_password)),
@@ -2318,5 +2319,71 @@ async fn meta_endpoint_exposes_preview_flags_for_lightbox() {
         meta["editable_image"],
         serde_json::json!(false),
         "text not image"
+    );
+}
+
+// ---- A10: help center -------------------------------------------------------
+
+/// `GET /help` renders the anchor-navigable help center inside the app
+/// shell: one anchored section per plan topic (quick reference, tree,
+/// compression, preview/image editor, Collabora/WOPI setup, sharing,
+/// sync clients, admin logs), the filter box, and the client-side
+/// filter registration.
+#[actix_web::test]
+async fn help_page_renders_all_documentation_sections() {
+    let data_dir = temp_data_dir("help-page");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+
+    let (status, body) = http(
+        server.addr,
+        "GET",
+        "/help",
+        &headers("owner", "owner@example.com"),
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200, "help page");
+    let page = String::from_utf8_lossy(&body).to_string();
+
+    // One anchor per plan section.
+    for id in [
+        "quick-reference",
+        "file-tree",
+        "compression",
+        "lightbox",
+        "collabora",
+        "sharing",
+        "sync-clients",
+        "admin-logs",
+    ] {
+        assert!(
+            page.contains(&format!("id=\"{id}\"")),
+            "missing section anchor {id}"
+        );
+    }
+
+    // The plan's TDD checklist keywords: Compress, Lightbox/preview,
+    // Image Editor, Collabora/WOPI setup, Groups & Sharing, Admin Logs.
+    for needle in [
+        "Compress",
+        "preview layer",
+        "Image editor",
+        "Collabora Online",
+        "aliasgroup1",
+        "collabora_wopi_secret",
+        "Shared with Me",
+        "Traffic/Attack Log Analysis",
+    ] {
+        assert!(page.contains(needle), "missing content {needle:?}");
+    }
+
+    // The filter box + its client-side registration.
+    assert!(page.contains("Filter topics"), "filter placeholder");
+    assert!(page.contains("helpFilter"), "filter registration");
+
+    // The sync-clients section interpolates the configured server URL.
+    assert!(
+        page.contains("http://jcloud.test"),
+        "external_url interpolated"
     );
 }

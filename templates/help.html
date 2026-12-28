@@ -1,0 +1,212 @@
+{% extends "base.html" %}
+{% block title %}Help — my-jcloud{% endblock %}
+
+{% block breadcrumb %}
+<nav aria-label="Breadcrumb">
+    <ol class="flex flex-wrap items-center gap-gutter-xs">
+        <li class="inline-flex items-center gap-gutter-xs">
+            <a href="/files?dir=" class="inline-flex items-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low hover:text-light-on-surface dark:hover:text-dark-on-surface transition-colors duration-[100ms] ease-state-change">
+                <span class="material-symbols-outlined text-[18px] text-light-primary dark:text-dark-primary" aria-hidden="true">hard_drive</span>
+                <span class="font-body text-body-sm whitespace-nowrap">All Files</span>
+            </a>
+            <span class="material-symbols-outlined text-[16px] text-light-on-surface-variant dark:text-dark-on-surface-variant" aria-hidden="true">chevron_right</span>
+        </li>
+        <li aria-current="page" class="inline-flex items-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded bg-light-surface-container-low dark:bg-dark-surface-container-low">
+            <span class="material-symbols-outlined text-[18px] text-light-primary dark:text-dark-primary" aria-hidden="true">help</span>
+            <span class="font-label text-label-lg text-light-on-surface dark:text-dark-on-surface whitespace-nowrap">Help</span>
+        </li>
+    </ol>
+</nav>
+{% endblock %}
+
+{% block content %}
+<!-- Page header + filter -->
+<div class="flex flex-col gap-gutter-sm" x-data="helpFilter()">
+    <div class="flex flex-col gap-gutter-xs">
+        <h1 class="font-headline text-headline-lg text-light-on-surface dark:text-dark-on-surface text-balance">Help Center</h1>
+        <p class="font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant text-pretty">Everything about browsing, previewing, editing, sharing and syncing your files — filter the topics below to jump straight to what you need.</p>
+    </div>
+    <div class="relative max-w-md">
+        <span class="material-symbols-outlined absolute left-gutter-md top-1/2 -translate-y-1/2 text-[20px] text-light-on-surface-variant dark:text-dark-on-surface-variant" aria-hidden="true">search</span>
+        <input type="search" x-model="q" @input="apply()" placeholder="Filter topics (e.g. compress, Collabora, iOS)…"
+               aria-label="Filter help topics"
+               class="w-full rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest pl-11 pr-gutter-md py-gutter-sm font-body text-body-md text-light-on-surface dark:text-dark-on-surface placeholder:text-light-on-surface-variant dark:placeholder:text-dark-on-surface-variant focus:outline-none focus:ring-2 focus:ring-light-primary" />
+    </div>
+</div>
+
+<!-- Table of contents -->
+<nav aria-label="Help topics" class="rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest p-gutter-lg">
+    <h2 class="font-title text-title-md text-light-on-surface dark:text-dark-on-surface mb-gutter-sm">On this page</h2>
+    <ol class="flex flex-wrap gap-gutter-sm list-decimal list-inside font-body text-body-sm">
+        <li><a href="#quick-reference" class="text-light-primary dark:text-dark-primary hover:underline">Quick Reference &amp; Keyboard Shortcuts</a></li>
+        <li><a href="#file-tree" class="text-light-primary dark:text-dark-primary hover:underline">File Tree &amp; Drag-and-Drop</a></li>
+        <li><a href="#compression" class="text-light-primary dark:text-dark-primary hover:underline">Compression &amp; Archiving</a></li>
+        <li><a href="#lightbox" class="text-light-primary dark:text-dark-primary hover:underline">Preview Layer &amp; Inline Image Editor</a></li>
+        <li><a href="#collabora" class="text-light-primary dark:text-dark-primary hover:underline">Editing Office Documents with Collabora Online (WOPI)</a></li>
+        <li><a href="#sharing" class="text-light-primary dark:text-dark-primary hover:underline">Groups &amp; Sharing</a></li>
+        <li><a href="#sync-clients" class="text-light-primary dark:text-dark-primary hover:underline">Sync Clients (Desktop, iOS, WebDAV &amp; SSH/Rsync)</a></li>
+        <li><a href="#admin-logs" class="text-light-primary dark:text-dark-primary hover:underline">Admin Console &amp; Traffic/Attack Log Analysis</a></li>
+    </ol>
+</nav>
+
+<main id="help-main" class="flex flex-col gap-gutter-lg">
+
+<!-- 1. Quick reference & keyboard shortcuts -->
+<section id="quick-reference" data-help-topics="quick reference keyboard shortcuts esc arrow enter double-click right-click" aria-labelledby="qr-title"
+         class="rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest p-gutter-xl flex flex-col gap-gutter-md">
+    <h2 id="qr-title" class="font-title text-title-lg text-light-on-surface dark:text-dark-on-surface">Quick Reference &amp; Keyboard Shortcuts</h2>
+    <table class="w-full text-left font-body text-body-sm">
+        <thead>
+            <tr class="text-light-on-surface-variant dark:text-dark-on-surface-variant font-label text-label-md">
+                <th class="py-gutter-xs pr-gutter-lg">Action</th>
+                <th class="py-gutter-xs">Result</th>
+            </tr>
+        </thead>
+        <tbody class="text-light-on-surface dark:text-dark-on-surface">
+            <tr class="border-t border-light-outline-variant dark:border-dark-outline-variant"><td class="py-gutter-sm pr-gutter-lg"><kbd class="rounded bg-light-surface-container-high dark:bg-dark-surface-container-high px-gutter-xs font-mono text-mono-sm">Double-click</kbd> a folder</td><td class="py-gutter-sm">Enter it (becomes the current directory)</td></tr>
+            <tr class="border-t border-light-outline-variant dark:border-dark-outline-variant"><td class="py-gutter-sm pr-gutter-lg"><kbd class="rounded bg-light-surface-container-high dark:bg-dark-surface-container-high px-gutter-xs font-mono text-mono-sm">Click</kbd> the icon/thumbnail of a file</td><td class="py-gutter-sm">Open the in-page preview layer</td></tr>
+            <tr class="border-t border-light-outline-variant dark:border-dark-outline-variant"><td class="py-gutter-sm pr-gutter-lg"><kbd class="rounded bg-light-surface-container-high dark:bg-dark-surface-container-high px-gutter-xs font-mono text-mono-sm">Right-click</kbd> any entry or preview</td><td class="py-gutter-sm">Context menu tailored to the file type</td></tr>
+            <tr class="border-t border-light-outline-variant dark:border-dark-outline-variant"><td class="py-gutter-sm pr-gutter-lg"><kbd class="rounded bg-light-surface-container-high dark:bg-dark-surface-container-high px-gutter-xs font-mono text-mono-sm">Enter</kbd> on a selected file</td><td class="py-gutter-sm">Open the preview layer</td></tr>
+            <tr class="border-t border-light-outline-variant dark:border-dark-outline-variant"><td class="py-gutter-sm pr-gutter-lg"><kbd class="rounded bg-light-surface-container-high dark:bg-dark-surface-container-high px-gutter-xs font-mono text-mono-sm">Esc</kbd></td><td class="py-gutter-sm">Close the image editor first, then the preview, then menus</td></tr>
+            <tr class="border-t border-light-outline-variant dark:border-dark-outline-variant"><td class="py-gutter-sm pr-gutter-lg"><kbd class="rounded bg-light-surface-container-high dark:bg-dark-surface-container-high px-gutter-xs font-mono text-mono-sm">←</kbd> / <kbd class="rounded bg-light-surface-container-high dark:bg-dark-surface-container-high px-gutter-xs font-mono text-mono-sm">→</kbd></td><td class="py-gutter-sm">Step to the previous / next file in the preview layer</td></tr>
+            <tr class="border-t border-light-outline-variant dark:border-dark-outline-variant"><td class="py-gutter-sm pr-gutter-lg"><kbd class="rounded bg-light-surface-container-high dark:bg-dark-surface-container-high px-gutter-xs font-mono text-mono-sm">↑</kbd> / <kbd class="rounded bg-light-surface-container-high dark:bg-dark-surface-container-high px-gutter-xs font-mono text-mono-sm">↓</kbd></td><td class="py-gutter-sm">Move the tree selection</td></tr>
+        </tbody>
+    </table>
+</section>
+
+<!-- 2. File tree & drag-and-drop -->
+<section id="file-tree" data-help-topics="file tree drag drop move upload breadcrumb back parent directory folder" aria-labelledby="ft-title"
+         class="rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest p-gutter-xl flex flex-col gap-gutter-md">
+    <h2 id="ft-title" class="font-title text-title-lg text-light-on-surface dark:text-dark-on-surface">File Tree &amp; Drag-and-Drop</h2>
+    <div class="font-body text-body-md text-light-on-surface dark:text-dark-on-surface flex flex-col gap-gutter-sm">
+        <p><strong>Internal moves:</strong> drag any file or folder onto a folder row, the <code class="rounded bg-light-surface-container-high dark:bg-dark-surface-container-high px-gutter-xs font-mono text-mono-sm">..</code> row, or a breadcrumb entry to move it there. Dropping a folder onto itself or one of its own descendants is rejected by the server.</p>
+        <p><strong>Uploads from your desktop:</strong> drop files from the OS directly onto the tree pane — they upload into the currently open directory through the chunked upload pipeline (the same one the Upload button uses).</p>
+        <p><strong>Going back:</strong> double-clicking a folder enters it and updates the address with <code class="rounded bg-light-surface-container-high dark:bg-dark-surface-container-high px-gutter-xs font-mono text-mono-sm">?dir=</code>; use the <code class="rounded bg-light-surface-container-high dark:bg-dark-surface-container-high px-gutter-xs font-mono text-mono-sm">..</code> row or the breadcrumb to go back up. Your place in the tree survives page refreshes.</p>
+    </div>
+</section>
+
+<!-- 3. Compression & archiving -->
+<section id="compression" data-help-topics="compress compression archive gzip tar gz tar.gz" aria-labelledby="cmp-title"
+         class="rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest p-gutter-xl flex flex-col gap-gutter-md">
+    <h2 id="cmp-title" class="font-title text-title-lg text-light-on-surface dark:text-dark-on-surface">Compression &amp; Archiving</h2>
+    <div class="font-body text-body-md text-light-on-surface dark:text-dark-on-surface flex flex-col gap-gutter-sm">
+        <p><strong>Right-click any file → Compress</strong> creates a gzip archive next to it: <code class="rounded bg-light-surface-container-high dark:bg-dark-surface-container-high px-gutter-xs font-mono text-mono-sm">name.txt</code> becomes <code class="rounded bg-light-surface-container-high dark:bg-dark-surface-container-high px-gutter-xs font-mono text-mono-sm">name.txt.gz</code>.</p>
+        <p><strong>Right-click any folder → Compress</strong> creates a tarball: <code class="rounded bg-light-surface-container-high dark:bg-dark-surface-container-high px-gutter-xs font-mono text-mono-sm">Photos</code> becomes <code class="rounded bg-light-surface-container-high dark:bg-dark-surface-container-high px-gutter-xs font-mono text-mono-sm">Photos.tar.gz</code>.</p>
+        <p>The archive is written into the same directory as the source. If a file with the target name already exists the server answers with a conflict instead of overwriting.</p>
+    </div>
+</section>
+
+<!-- 4. Preview layer & inline image editor -->
+<section id="lightbox" data-help-topics="lightbox preview image editor rotate crop flip brightness contrast grayscale save as copy video audio pdf office snippet" aria-labelledby="lb-title"
+         class="rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest p-gutter-xl flex flex-col gap-gutter-md">
+    <h2 id="lb-title" class="font-title text-title-lg text-light-on-surface dark:text-dark-on-surface">Preview Layer &amp; Inline Image Editor</h2>
+    <div class="font-body text-body-md text-light-on-surface dark:text-dark-on-surface flex flex-col gap-gutter-sm">
+        <p><strong>Previewing:</strong> click a file's icon (or press Enter on it) to open the in-page preview layer. It renders images, video, audio, PDFs, text files and Office documents — each with its own controls. Video and audio never auto-play; press play explicitly. The counter (e.g. <code class="rounded bg-light-surface-container-high dark:bg-dark-surface-container-high px-gutter-xs font-mono text-mono-sm">3 / 12</code>) and the arrow keys step through the other files in the same folder.</p>
+        <p><strong>Right-click inside a preview</strong> for a menu tailored to what you are looking at: quick rotate and the image editor for images, Edit File for Office documents, Open in New Tab for media and PDFs, plus Download, Compress, Share and Delete for everything.</p>
+        <p><strong>Image editor:</strong> "Edit Image" opens the inline editor on top of the preview. Rotate 90°/180°, flip horizontally/vertically, drag a rectangle on the image to crop (the live dimensions are shown in source pixels), adjust brightness and contrast, or toggle grayscale. Every change is previewed instantly.</p>
+        <p><strong>Overwrite vs Save as Copy:</strong> "Apply &amp; Save" overwrites the original by default. Tick <strong>Save as copy</strong> to keep the original and write the edited result to a new file instead — required for formats the server cannot rewrite in place (HEIC photos, for example).</p>
+    </div>
+</section>
+
+<!-- 5. Collabora Online (WOPI) -->
+<section id="collabora" data-help-topics="collabora wopi office documents edit file greyed out collabora online setup podman docker config.toml caddy apache websocket discovery" aria-labelledby="co-title"
+         class="rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest p-gutter-xl flex flex-col gap-gutter-md">
+    <h2 id="co-title" class="font-title text-title-lg text-light-on-surface dark:text-dark-on-surface">Editing Office Documents with Collabora Online (WOPI)</h2>
+    <div class="font-body text-body-md text-light-on-surface dark:text-dark-on-surface flex flex-col gap-gutter-md">
+        <p><strong>Why "Edit File" is greyed out:</strong> Office documents (docx, xlsx, pptx, odt, ods, odp, rtf, csv) are edited through Collabora Online over the WOPI protocol. The Edit File action stays greyed until the server can reach a Collabora instance that is both <em>configured</em> and <em>online</em>. The tooltip on the greyed button says which of the two is missing.</p>
+        <h3 class="font-title text-title-md">Running Collabora Online (CODE)</h3>
+        <p>With Podman (recommended — rootless, matching the server deployment):</p>
+        <pre class="overflow-auto rounded-md bg-light-surface-container-high dark:bg-dark-surface-container-high p-gutter-md font-mono text-mono-sm">podman run -d --name collabora \
+  -e aliasgroup1="https://cloud.example.com:443,https://jcloud.example.com:443" \
+  -e extra_params="--o:ssl.enable=false --o:ssl.termination=true" \
+  -p 9980:9980 collabora/code</pre>
+        <p>With Docker:</p>
+        <pre class="overflow-auto rounded-md bg-light-surface-container-high dark:bg-dark-surface-container-high p-gutter-md font-mono text-mono-sm">docker run -t -d -p 127.0.0.1:9980:9980 \
+  -e aliasgroup1="https://cloud.example.com:443,https://jcloud.example.com:443" \
+  -e extra_params="--o:ssl.enable=false --o:ssl.termination=true" \
+  --restart always collabora/code</pre>
+        <p><code class="rounded bg-light-surface-container-high dark:bg-dark-surface-container-high px-gutter-xs font-mono text-mono-sm">aliasgroup1</code> must list the host names clients use to reach this server (WOPI checks the request origin); <code class="rounded bg-light-surface-container-high dark:bg-dark-surface-container-high px-gutter-xs font-mono text-mono-sm">ssl.enable=false / ssl.termination=true</code> tells Collabora that TLS terminates at the reverse proxy.</p>
+        <h3 class="font-title text-title-md">Server configuration</h3>
+        <pre class="overflow-auto rounded-md bg-light-surface-container-high dark:bg-dark-surface-container-high p-gutter-md font-mono text-mono-sm">[integrations]
+collabora_url = "http://127.0.0.1:9980"          # where the server reaches Collabora
+collabora_public_url = ""                         # optional override for browser-facing URL
+collabora_wopi_enabled = true
+collabora_wopi_secret = "change-me-to-a-long-random-string"</pre>
+        <h3 class="font-title text-title-md">Reverse proxy rules</h3>
+        <p>Caddy (WebSocket upgrade is automatic for the whole site, but route the WOPI paths explicitly):</p>
+        <pre class="overflow-auto rounded-md bg-light-surface-container-high dark:bg-dark-surface-container-high p-gutter-md font-mono text-mono-sm">cloud.example.com {
+    reverse_proxy /cool/* http://127.0.0.1:9980
+    reverse_proxy /lool/* http://127.0.0.1:9980
+    # ... the my-jcloud site itself ...
+}</pre>
+        <p>Apache2 (requires <code class="rounded bg-light-surface-container-high dark:bg-dark-surface-container-high px-gutter-xs font-mono text-mono-sm">mod_proxy_wstunnel</code>):</p>
+        <pre class="overflow-auto rounded-md bg-light-surface-container-high dark:bg-dark-surface-container-high p-gutter-md font-mono text-mono-sm">ProxyPass        /cool http://127.0.0.1:9980/cool retry=0 timeout=300
+ProxyPass        /lool http://127.0.0.1:9980/lool retry=0 timeout=300
+ProxyPassReverse /cool http://127.0.0.1:9980/cool
+ProxyPassReverse /lool http://127.0.0.1:9980/lool</pre>
+        <h3 class="font-title text-title-md">Verifying connectivity</h3>
+        <p>Open <strong>Admin → Integrations</strong> and use <strong>Test Discovery</strong>: it contacts the configured <code class="rounded bg-light-surface-container-high dark:bg-dark-surface-container-high px-gutter-xs font-mono text-mono-sm">collabora_url</code> and reports whether the instance is configured, reachable and online. The files page re-checks this on a timer, so the greyed-out state clears automatically once Collabora comes up.</p>
+    </div>
+</section>
+
+<!-- 6. Groups & sharing -->
+<section id="sharing" data-help-topics="groups sharing share internal external user permission read write shared with me public link password expiry s token" aria-labelledby="sh-title"
+         class="rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest p-gutter-xl flex flex-col gap-gutter-md">
+    <h2 id="sh-title" class="font-title text-title-lg text-light-on-surface dark:text-dark-on-surface">Groups &amp; Sharing</h2>
+    <div class="font-body text-body-md text-light-on-surface dark:text-dark-on-surface flex flex-col gap-gutter-sm">
+        <p><strong>Internal shares:</strong> right-click a file or folder → Share… to share with individual users or whole groups. Choose <strong>Read</strong> (view and download) or <strong>Read &amp; Write</strong> (upload, rename, delete too). Recipients find the entry under <strong>Shared with Me</strong>.</p>
+        <p><strong>Read-only shares and editing:</strong> a shared file opened read-only cannot be edited in place — the owner must grant Read &amp; Write first.</p>
+        <p><strong>External (public) links:</strong> the same Share… dialog creates a public <code class="rounded bg-light-surface-container-high dark:bg-dark-surface-container-high px-gutter-xs font-mono text-mono-sm">/s/{token}</code> link. Optionally protect it with a password and give it an expiry date; after expiry the link answers 410 Gone. Public links can also be downloaded as a zip of the whole folder.</p>
+        <p><strong>Revoking:</strong> owners revoke internal shares from the Share… dialog; public links are revoked with the delete action on the same dialog.</p>
+    </div>
+</section>
+
+<!-- 7. Sync clients -->
+<section id="sync-clients" data-help-topics="sync clients nextcloud desktop ios webdav ssh rsync app password login flow server url" aria-labelledby="sc-title"
+         class="rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest p-gutter-xl flex flex-col gap-gutter-md">
+    <h2 id="sc-title" class="font-title text-title-lg text-light-on-surface dark:text-dark-on-surface">Sync Clients (Desktop, iOS, WebDAV &amp; SSH/Rsync)</h2>
+    <div class="font-body text-body-md text-light-on-surface dark:text-dark-on-surface flex flex-col gap-gutter-sm">
+        <p><strong>Server URL:</strong> <code class="rounded bg-light-surface-container-high dark:bg-dark-surface-container-high px-gutter-xs font-mono text-mono-sm">{{ page.external_url }}</code></p>
+        <p><strong>Nextcloud Desktop:</strong> install the official Nextcloud desktop client, enter the server URL above, and complete the browser login (Nextcloud Login Flow v2). The client receives a per-device App Password automatically — no server-side password handling needed.</p>
+        <p><strong>Nextcloud iOS:</strong> install the official Nextcloud app, connect to the same URL, and log in through the browser flow. Media auto-upload, background sync and E2EE work as with any Nextcloud server.</p>
+        <p><strong>WebDAV:</strong> any WebDAV client can use <code class="rounded bg-light-surface-container-high dark:bg-dark-surface-container-high px-gutter-xs font-mono text-mono-sm">{{ page.external_url }}/remote.php/dav/files/&lt;username&gt;/</code> with your account credentials or an App Password from <a href="/settings" class="text-light-primary dark:text-dark-primary hover:underline">Settings</a>.</p>
+        <p><strong>SSH / rsync:</strong> add your public key under <a href="/settings" class="text-light-primary dark:text-dark-primary hover:underline">Settings → SSH Keys</a>, then sync with <code class="rounded bg-light-surface-container-high dark:bg-dark-surface-container-high px-gutter-xs font-mono text-mono-sm">rsync -e "ssh -p 2222" …</code> against the SSH endpoint.</p>
+    </div>
+</section>
+
+<!-- 8. Admin console & log analysis -->
+<section id="admin-logs" data-help-topics="admin console traffic attack log analysis login reports proxy log files telemetry retention classifier" aria-labelledby="ad-title"
+         class="rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest p-gutter-xl flex flex-col gap-gutter-md">
+    <h2 id="ad-title" class="font-title text-title-lg text-light-on-surface dark:text-dark-on-surface">Admin Console &amp; Traffic/Attack Log Analysis</h2>
+    <div class="font-body text-body-md text-light-on-surface dark:text-dark-on-surface flex flex-col gap-gutter-sm">
+        <p><strong>Traffic classes:</strong> the admin traffic view classifies every HTTP access event (browser, API, WebDAV, sync client, scanner/bot) so normal usage stays separable from probe noise.</p>
+        <p><strong>Attack tags:</strong> suspicious requests are tagged (path traversal, credential stuffing, known exploit patterns, …) and aggregated into attack reports; the tags drive the retention pruning so the database stays bounded.</p>
+        <p><strong>Login reports:</strong> successful and failed logins per user and per auth method (proxy SSO, App Password, session) are recorded as auth events and summarised in the admin console.</p>
+        <p><strong>External proxy logs:</strong> when Authelia/Caddy logs live outside the server, point the admin log-analysis settings at the proxy log files so they are ingested into the same traffic/attack views.</p>
+    </div>
+</section>
+
+</main>
+{% endblock %}
+
+{% block scripts %}
+<script>
+// A10 help filter: hide every section whose topics + text do not match
+// the query. Registered globally because base.html loads Alpine from a
+// CDN tag before this block runs.
+function helpFilter() {
+    return {
+        q: '',
+        apply() {
+            var q = this.q.trim().toLowerCase();
+            var sections = document.querySelectorAll('#help-main > section');
+            for (var i = 0; i < sections.length; i++) {
+                var sec = sections[i];
+                var hay = (sec.getAttribute('data-help-topics') || '') + ' ' + sec.textContent.toLowerCase();
+                sec.classList.toggle('hidden', q !== '' && hay.indexOf(q) === -1);
+            }
+        },
+    };
+}
+</script>
+{% endblock %}
