@@ -10,6 +10,7 @@ use crate::{
     error::AppError,
     web::{size_display, web_context},
     webdav::storage,
+    wopi::WopiState,
 };
 
 use super::{
@@ -25,9 +26,58 @@ struct TreeEntryJson {
     size_display: String,
     mtime: i64,
     share_count: i64,
-    /// `"image"`, `"video"`, `"audio"`, or empty — the tree renders a
+    /// `""` `"image"` `"video"` `"audio"`, or empty — the tree renders a
     /// thumbnail for images and a Preview menu entry for all media.
     media_kind: String,
+    /// A6: server mime-database content type (empty for directories).
+    mime: String,
+    /// A6: `image|video|audio|pdf|office|text|none` — which preview route
+    /// the UI offers for this entry.
+    preview_kind: String,
+    /// A6: the inline image editor can open this entry (image within the
+    /// editor's size cap).
+    editable_image: bool,
+    /// A6: the built-in text editor can open this entry (textual within the
+    /// editor's size cap).
+    editable_text: bool,
+    /// A6: Collabora can open this entry (office extension, A6 spec list).
+    wopi_supported: bool,
+    /// A6: `wopi_supported && Collabora currently online` — false greys the
+    /// "Edit File" action out; `/files/meta` carries the reason.
+    wopi_ready: bool,
+}
+
+/// Office extensions Collabora Online can open via WOPI (A6 spec).
+const WOPI_EXTENSIONS: [&str; 8] = ["docx", "xlsx", "pptx", "odt", "ods", "odp", "rtf", "csv"];
+
+/// True when Collabora could open `name` — extension-based, per the A6 spec.
+pub(super) fn wopi_supported_ext(name: &str) -> bool {
+    name.rsplit_once('.')
+        .map(|(_, ext)| {
+            WOPI_EXTENSIONS
+                .iter()
+                .any(|known| ext.eq_ignore_ascii_case(known))
+        })
+        .unwrap_or(false)
+}
+
+/// Preview classification for the tree/detail UI: media kinds first (from
+/// `jcloud_media`), then PDF, then WOPI-editable office documents, then
+/// plain text — mirroring the menu entries a file row offers.
+pub(super) fn preview_kind_for(name: &str, mime: &str) -> String {
+    if let Some(kind) = media_kind(name, mime) {
+        return kind.to_string();
+    }
+    if mime == "application/pdf" {
+        return "pdf".to_string();
+    }
+    if wopi_supported_ext(name) {
+        return "office".to_string();
+    }
+    if is_textual(name, mime) {
+        return "text".to_string();
+    }
+    "none".to_string()
 }
 
 /// `GET /files/tree?dir=<rel>` — one directory level as JSON for the
@@ -39,6 +89,7 @@ pub async fn tree_json(
     req: HttpRequest,
     pool: web::Data<sqlx::SqlitePool>,
     config: web::Data<AppConfig>,
+    wopi_state: web::Data<WopiState>,
     dir: web::Query<DirQuery>,
 ) -> HttpResponse {
     let dir = dir.dir.clone();
@@ -49,6 +100,14 @@ pub async fn tree_json(
         if !dir_path.is_dir() {
             return Err(AppError::NotFound(format!("'{rel}' is not a directory")));
         }
+
+        // A6: one Collabora health snapshot per request drives the
+        // `wopi_ready` grey-out for every entry. WopiState TTL-caches the
+        // probe, so repeat listings never re-probe Collabora.
+        let wopi_online = wopi_state
+            .status_snapshot(pool.get_ref(), &config)
+            .await
+            .online;
 
         // Level-scoped lookups: one indexed query for this directory's
         // children (the old version loaded every file_id in the user's tree
@@ -128,13 +187,27 @@ pub async fn tree_json(
                 .and_then(|fid| share_counts.get(fid))
                 .copied()
                 .unwrap_or(0);
+            // A6 enrichment: mime + preview classification computed once per
+            // entry; `wopi_ready` greys the edit action out while Collabora
+            // is offline or unconfigured.
+            let mime = if is_dir {
+                String::new()
+            } else {
+                storage::mime_for(&path)
+            };
             let media_kind = if is_dir {
                 String::new()
             } else {
-                media_kind(&name, &storage::mime_for(&path))
-                    .unwrap_or("")
-                    .to_string()
+                media_kind(&name, &mime).unwrap_or("").to_string()
             };
+            let preview_kind = if is_dir {
+                "none".to_string()
+            } else {
+                preview_kind_for(&name, &mime)
+            };
+            let wopi_supported = !is_dir && wopi_supported_ext(&name);
+            let editable_image = !is_dir && preview_kind == "image" && size <= EDIT_MAX_BYTES;
+            let editable_text = !is_dir && is_textual(&name, &mime) && size <= EDIT_MAX_BYTES;
             entries.push(TreeEntryJson {
                 name,
                 rel: child_rel,
@@ -148,6 +221,12 @@ pub async fn tree_json(
                 mtime: meta.as_ref().map(mtime_epoch).unwrap_or(0),
                 share_count,
                 media_kind,
+                mime,
+                preview_kind,
+                editable_image,
+                editable_text,
+                wopi_supported,
+                wopi_ready: wopi_supported && wopi_online,
             });
         }
         entries.sort_by(|a, b| {
@@ -198,15 +277,26 @@ struct MetaJson {
     media_kind: String,
     mode: String,
     shares: Vec<ShareJson>,
+    /// A6: Collabora can open this entry (office extension).
+    wopi_supported: bool,
+    /// A6: `wopi_supported && Collabora online`.
+    wopi_ready: bool,
+    /// A6: why the WOPI edit action is greyed out (`""` when ready).
+    wopi_reason: String,
+    /// A6: active (unexpired) internal shares pointing at this entry.
+    internal_share_count: i64,
+    /// A6: active (unexpired) public link shares pointing at this entry.
+    external_share_count: i64,
 }
 
 /// `GET /files/meta?file=<rel>` — everything the detail pane shows for one
-/// entry: metadata, human-readable size, ETag, permissions mode, and the
-/// public shares attached to it.
+/// entry: metadata, human-readable size, ETag, permissions mode, the
+/// public shares attached to it, and the A6 WOPI editability state.
 pub async fn meta_json(
     req: HttpRequest,
     pool: web::Data<sqlx::SqlitePool>,
     config: web::Data<AppConfig>,
+    wopi_state: web::Data<WopiState>,
     file: web::Query<FileQuery>,
 ) -> HttpResponse {
     let file = file.file.clone();
@@ -251,6 +341,30 @@ pub async fn meta_json(
         let etag = indexed_row.as_ref().map(|(_, e)| e.clone());
         let indexed = indexed_row.is_some();
 
+        // A6: active share counts — unexpired internal shares and unexpired
+        // public links pointing at this entry (both zero when unindexed).
+        let now = crate::auth::users::now_utc();
+        let mut internal_share_count: i64 = 0;
+        let mut external_share_count: i64 = 0;
+        if let Some((file_id, _)) = indexed_row.as_ref() {
+            internal_share_count = sqlx::query_scalar::<_, i64>(
+                "SELECT COUNT(*) FROM internal_shares \
+                 WHERE file_id = ? AND (expires_at IS NULL OR expires_at > ?)",
+            )
+            .bind(*file_id)
+            .bind(&now)
+            .fetch_one(pool.get_ref())
+            .await?;
+            external_share_count = sqlx::query_scalar::<_, i64>(
+                "SELECT COUNT(*) FROM public_shares \
+                 WHERE file_id = ? AND (expires_at IS NULL OR expires_at > ?)",
+            )
+            .bind(*file_id)
+            .bind(&now)
+            .fetch_one(pool.get_ref())
+            .await?;
+        }
+
         let shares: Vec<ShareJson> = match indexed_row {
             Some((file_id, _)) => {
                 let rows: Vec<ShareRow> = sqlx::query_as(
@@ -286,6 +400,19 @@ pub async fn meta_json(
             media_kind(&name, &mime).unwrap_or("").to_string()
         };
 
+        // A6: WOPI editability + the reason shown when the edit action is
+        // greyed out (unconfigured vs. currently offline).
+        let wopi_status = wopi_state.status_snapshot(pool.get_ref(), &config).await;
+        let wopi_supported = !is_dir && wopi_supported_ext(&name);
+        let wopi_ready = wopi_supported && wopi_status.online;
+        let wopi_reason = if !wopi_supported || wopi_ready {
+            String::new()
+        } else if wopi_status.configured {
+            "Collabora Online is currently offline".to_string()
+        } else {
+            "Collabora Online is not configured".to_string()
+        };
+
         Ok(MetaJson {
             name,
             rel: rel.clone(),
@@ -310,6 +437,11 @@ pub async fn meta_json(
             media_kind,
             mode,
             shares,
+            wopi_supported,
+            wopi_ready,
+            wopi_reason,
+            internal_share_count,
+            external_share_count,
         })
     }
     .await;

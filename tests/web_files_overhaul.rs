@@ -220,6 +220,25 @@ async fn spawn_server(data_dir: PathBuf) -> TestServer {
             .service(
                 web::resource("/files/share-delete").route(web::post().to(ui::files::delete_share)),
             )
+            // A6: internal sharing + shared-with-me.
+            .service(
+                web::resource("/files/share-targets")
+                    .route(web::get().to(ui::files::share_targets)),
+            )
+            .service(web::resource("/files/shares-for").route(web::get().to(ui::files::shares_for)))
+            .service(
+                web::resource("/files/share-internal")
+                    .route(web::post().to(ui::files::share_internal)),
+            )
+            .service(
+                web::resource("/files/share-internal/revoke")
+                    .route(web::post().to(ui::files::revoke_internal_share)),
+            )
+            .service(web::resource("/files/shared").route(web::get().to(ui::files::shared_with_me)))
+            .service(
+                web::resource("/files/shared/download")
+                    .route(web::get().to(ui::files::shared_download)),
+            )
             .service(
                 web::resource("/s/{token}")
                     .route(web::get().to(ui::share::show))
@@ -1788,4 +1807,412 @@ async fn wopi_bad_tokens_rejected() {
     )
     .await;
     assert_eq!(status, 401, "no token");
+}
+
+// ---- A6: internal sharing + enriched tree/meta JSON ------------------------
+
+/// Provision a user via header auth (the first `/files` request auto-creates
+/// the account) and return its auth headers.
+async fn provision_user(server: &TestServer, user: &str, email: &str) -> Vec<(String, String)> {
+    let h = headers(user, email);
+    let (status, _) = http(server.addr, "GET", "/files", &h, b"").await;
+    assert_eq!(status, 200, "provision {user}");
+    h
+}
+
+async fn user_id(pool: &sqlx::SqlitePool, username: &str) -> String {
+    sqlx::query_scalar::<_, String>("SELECT id FROM users WHERE username = ?")
+        .bind(username)
+        .fetch_one(pool)
+        .await
+        .unwrap_or_else(|e| panic!("user id for {username}: {e}"))
+}
+
+/// Seed a group with members directly via SQL. Group management UI is B2 on
+/// the B branch; A6 only consumes groups as share targets.
+async fn seed_group(pool: &sqlx::SqlitePool, group_id: &str, name: &str, members: &[&str]) {
+    sqlx::query(
+        "INSERT INTO groups (id, name, description, created_at) \
+         VALUES (?, ?, '', '2026-12-28T00:00:00Z')",
+    )
+    .bind(group_id)
+    .bind(name)
+    .execute(pool)
+    .await
+    .expect("insert group");
+    for member in members {
+        let uid = user_id(pool, member).await;
+        sqlx::query(
+            "INSERT INTO group_members (group_id, user_id, role, added_at) \
+             VALUES (?, ?, 'member', '2026-12-28T00:00:00Z')",
+        )
+        .bind(group_id)
+        .bind(&uid)
+        .execute(pool)
+        .await
+        .expect("insert group member");
+    }
+}
+
+/// The owner's internal shares — one direct to a user, one to a group — are
+/// both visible on the recipients' Shared-with-me pages (the group share
+/// reaches every member), with owner name and permission badge.
+#[actix_web::test]
+async fn internal_share_to_user_and_group_visible_in_shared_with_me() {
+    let data_dir = temp_data_dir("share-visible");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let owner_json = json_headers("owner", "owner@example.com");
+
+    let (uh, ubody) = upload_request("owner", "", "doc.txt", b"shared doc");
+    let (status, _) = http(server.addr, "POST", "/files/upload", &uh, &ubody).await;
+    assert_eq!(status, 200, "upload doc.txt");
+
+    let alice = provision_user(&server, "alice", "alice@example.com").await;
+    let bob = provision_user(&server, "bob", "bob@example.com").await;
+
+    let pool = db::init_pool(&server.data_dir).await.expect("pool");
+    seed_group(&pool, "grp-team", "team", &["alice", "bob"]).await;
+    let alice_id = user_id(&pool, "alice").await;
+
+    // Share targets: every active user except the owner, plus all groups.
+    let (status, body) = http(server.addr, "GET", "/files/share-targets", &owner_json, b"").await;
+    assert_eq!(status, 200, "share-targets");
+    let targets: serde_json::Value = serde_json::from_slice(&body).expect("share-targets json");
+    let usernames: Vec<&str> = targets["users"]
+        .as_array()
+        .expect("users array")
+        .iter()
+        .map(|u| u["username"].as_str().expect("username"))
+        .collect();
+    assert!(usernames.contains(&"alice"), "alice listed: {usernames:?}");
+    assert!(usernames.contains(&"bob"), "bob listed: {usernames:?}");
+    assert!(
+        !usernames.contains(&"owner"),
+        "owner excluded: {usernames:?}"
+    );
+    let team = targets["groups"]
+        .as_array()
+        .expect("groups array")
+        .iter()
+        .find(|g| g["name"] == "team")
+        .expect("team group listed");
+    assert_eq!(team["member_count"], serde_json::json!(2), "member count");
+
+    // Owner shares doc.txt with alice (read) and with the team (write).
+    let (status, body) = http(
+        server.addr,
+        "POST",
+        "/files/share-internal",
+        &headers("owner", "owner@example.com"),
+        &form_body(&[
+            ("file", "doc.txt"),
+            ("target_type", "user"),
+            ("target_id", alice_id.as_str()),
+            ("permission", "read"),
+        ]),
+    )
+    .await;
+    assert_eq!(
+        status,
+        200,
+        "user share: {}",
+        String::from_utf8_lossy(&body)
+    );
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&body).expect("json")["ok"],
+        serde_json::json!(true)
+    );
+    let (status, body) = http(
+        server.addr,
+        "POST",
+        "/files/share-internal",
+        &headers("owner", "owner@example.com"),
+        &form_body(&[
+            ("file", "doc.txt"),
+            ("target_type", "group"),
+            ("target_id", "grp-team"),
+            ("permission", "write"),
+        ]),
+    )
+    .await;
+    assert_eq!(
+        status,
+        200,
+        "group share: {}",
+        String::from_utf8_lossy(&body)
+    );
+
+    // Alice sees both shares (direct + group); bob sees only the group one.
+    let (status, body) = http(server.addr, "GET", "/files/shared", &alice, b"").await;
+    assert_eq!(status, 200, "alice shared-with-me");
+    let page = String::from_utf8_lossy(&body).to_string();
+    assert!(page.contains("doc.txt"), "doc listed: {page}");
+    assert!(page.contains(">owner<"), "owner name shown: {page}");
+    assert!(page.contains(">Read<"), "read badge: {page}");
+    assert!(page.contains("Read &#38; Write"), "write badge: {page}");
+    assert!(page.contains(">team<"), "group name shown: {page}");
+
+    let (status, body) = http(server.addr, "GET", "/files/shared", &bob, b"").await;
+    assert_eq!(status, 200, "bob shared-with-me");
+    let page = String::from_utf8_lossy(&body).to_string();
+    assert!(page.contains("doc.txt"), "doc listed for bob: {page}");
+    assert!(
+        page.contains("Read &#38; Write"),
+        "write badge for bob: {page}"
+    );
+    assert!(
+        !page.contains(">Read<"),
+        "bob has no read-only share: {page}"
+    );
+}
+
+/// Shared-with-me download enforces membership (a stranger gets 404) and
+/// expiry (an expired share returns 410 and leaves the page).
+#[actix_web::test]
+async fn internal_share_download_enforces_membership_and_expiry() {
+    let data_dir = temp_data_dir("share-download");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+
+    let (uh, ubody) = upload_request("owner", "", "secret.txt", b"top secret");
+    let (status, _) = http(server.addr, "POST", "/files/upload", &uh, &ubody).await;
+    assert_eq!(status, 200, "upload secret.txt");
+
+    let alice = provision_user(&server, "alice", "alice@example.com").await;
+    let carol = provision_user(&server, "carol", "carol@example.com").await;
+
+    let pool = db::init_pool(&server.data_dir).await.expect("pool");
+    let alice_id = user_id(&pool, "alice").await;
+
+    let (status, body) = http(
+        server.addr,
+        "POST",
+        "/files/share-internal",
+        &headers("owner", "owner@example.com"),
+        &form_body(&[
+            ("file", "secret.txt"),
+            ("target_type", "user"),
+            ("target_id", alice_id.as_str()),
+            ("permission", "read"),
+        ]),
+    )
+    .await;
+    assert_eq!(status, 200, "share: {}", String::from_utf8_lossy(&body));
+    let share_id = serde_json::from_slice::<serde_json::Value>(&body).expect("json")["id"]
+        .as_str()
+        .expect("share id")
+        .to_string();
+
+    // The target downloads the shared bytes.
+    let url = format!("/files/shared/download?share_id={share_id}");
+    let (status, body) = http(server.addr, "GET", &url, &alice, b"").await;
+    assert_eq!(status, 200, "target download");
+    assert_eq!(&body[..], b"top secret");
+
+    // A stranger gets 404 — the share is invisible to them.
+    let (status, _) = http(server.addr, "GET", &url, &carol, b"").await;
+    assert_eq!(status, 404, "stranger download");
+
+    // Expiry: a past-dated share 410s and leaves the page.
+    let expired = (chrono::Utc::now() - chrono::Duration::days(1))
+        .format("%Y-%m-%dT%H:%M:%SZ")
+        .to_string();
+    sqlx::query("UPDATE internal_shares SET expires_at = ? WHERE id = ?")
+        .bind(&expired)
+        .bind(&share_id)
+        .execute(&pool)
+        .await
+        .expect("expire share");
+    let (status, _) = http(server.addr, "GET", &url, &alice, b"").await;
+    assert_eq!(status, 410, "expired download");
+    let (status, body) = http(server.addr, "GET", "/files/shared", &alice, b"").await;
+    assert_eq!(status, 200, "alice shared-with-me");
+    let page = String::from_utf8_lossy(&body).to_string();
+    assert!(
+        !page.contains("secret.txt"),
+        "expired share off the page: {page}"
+    );
+}
+
+/// Revoking an internal share removes it from the recipient's page and blocks
+/// download; only the owner may revoke.
+#[actix_web::test]
+async fn internal_share_revoke_blocks_access() {
+    let data_dir = temp_data_dir("share-revoke");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+
+    let (uh, ubody) = upload_request("owner", "", "notes.txt", b"private notes");
+    let (status, _) = http(server.addr, "POST", "/files/upload", &uh, &ubody).await;
+    assert_eq!(status, 200, "upload notes.txt");
+
+    let alice = provision_user(&server, "alice", "alice@example.com").await;
+
+    let pool = db::init_pool(&server.data_dir).await.expect("pool");
+    let alice_id = user_id(&pool, "alice").await;
+
+    let (status, body) = http(
+        server.addr,
+        "POST",
+        "/files/share-internal",
+        &headers("owner", "owner@example.com"),
+        &form_body(&[
+            ("file", "notes.txt"),
+            ("target_type", "user"),
+            ("target_id", alice_id.as_str()),
+            ("permission", "read"),
+        ]),
+    )
+    .await;
+    assert_eq!(status, 200, "share: {}", String::from_utf8_lossy(&body));
+    let share_id = serde_json::from_slice::<serde_json::Value>(&body).expect("json")["id"]
+        .as_str()
+        .expect("share id")
+        .to_string();
+
+    let url = format!("/files/shared/download?share_id={share_id}");
+    let (status, body) = http(server.addr, "GET", &url, &alice, b"").await;
+    assert_eq!(status, 200, "download before revoke");
+    assert_eq!(&body[..], b"private notes");
+
+    // Alice cannot revoke the owner's share.
+    let (status, _) = http(
+        server.addr,
+        "POST",
+        "/files/share-internal/revoke",
+        &headers("alice", "alice@example.com"),
+        &form_body(&[("share_id", share_id.as_str())]),
+    )
+    .await;
+    assert_eq!(status, 404, "non-owner revoke");
+
+    // The owner revokes; access disappears.
+    let (status, body) = http(
+        server.addr,
+        "POST",
+        "/files/share-internal/revoke",
+        &headers("owner", "owner@example.com"),
+        &form_body(&[("share_id", share_id.as_str())]),
+    )
+    .await;
+    assert_eq!(
+        status,
+        200,
+        "owner revoke: {}",
+        String::from_utf8_lossy(&body)
+    );
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&body).expect("json")["ok"],
+        serde_json::json!(true)
+    );
+
+    let (status, _) = http(server.addr, "GET", &url, &alice, b"").await;
+    assert_eq!(status, 404, "download after revoke");
+    let (status, body) = http(server.addr, "GET", "/files/shared", &alice, b"").await;
+    assert_eq!(status, 200, "alice shared-with-me");
+    let page = String::from_utf8_lossy(&body).to_string();
+    assert!(
+        !page.contains("notes.txt"),
+        "revoked share off the page: {page}"
+    );
+}
+
+/// The tree JSON flags WOPI-editable entries: office extensions are
+/// `wopi_supported` but greyed out (`wopi_ready: false`) while Collabora is
+/// unconfigured, and the meta endpoint explains the reason and carries the
+/// internal/external share counts.
+#[actix_web::test]
+async fn tree_json_exposes_wopi_supported_and_greyed_out_when_offline() {
+    let data_dir = temp_data_dir("tree-wopi");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let owner_json = json_headers("owner", "owner@example.com");
+
+    let (uh, ubody) = upload_request("owner", "", "report.docx", b"PK fake office doc");
+    let (status, _) = http(server.addr, "POST", "/files/upload", &uh, &ubody).await;
+    assert_eq!(status, 200, "upload report.docx");
+    let (uh, ubody) = upload_request("owner", "", "notes.txt", b"hello");
+    let (status, _) = http(server.addr, "POST", "/files/upload", &uh, &ubody).await;
+    assert_eq!(status, 200, "upload notes.txt");
+
+    let (status, body) = http(server.addr, "GET", "/files/tree?dir=", &owner_json, b"").await;
+    assert_eq!(status, 200, "tree");
+    let value: serde_json::Value = serde_json::from_slice(&body).expect("tree json");
+    let entries = value["entries"].as_array().expect("entries array");
+    let docx = entries
+        .iter()
+        .find(|e| e["name"] == "report.docx")
+        .expect("docx entry");
+    assert_eq!(
+        docx["wopi_supported"],
+        serde_json::json!(true),
+        "docx wopi_supported"
+    );
+    assert_eq!(
+        docx["wopi_ready"],
+        serde_json::json!(false),
+        "greyed out while offline"
+    );
+    assert_eq!(
+        docx["preview_kind"],
+        serde_json::json!("office"),
+        "office preview kind"
+    );
+    assert!(
+        docx["mime"].as_str().is_some_and(|m| !m.is_empty()),
+        "mime present"
+    );
+    let notes = entries
+        .iter()
+        .find(|e| e["name"] == "notes.txt")
+        .expect("notes entry");
+    assert_eq!(
+        notes["preview_kind"],
+        serde_json::json!("text"),
+        "text preview kind"
+    );
+    assert_eq!(
+        notes["editable_text"],
+        serde_json::json!(true),
+        "text editable"
+    );
+    assert_eq!(
+        notes["wopi_supported"],
+        serde_json::json!(false),
+        "txt not wopi"
+    );
+
+    // The meta endpoint explains the grey-out and carries share counts.
+    let (status, body) = http(
+        server.addr,
+        "GET",
+        "/files/meta?file=report.docx",
+        &owner_json,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200, "meta");
+    let meta: serde_json::Value = serde_json::from_slice(&body).expect("meta json");
+    assert_eq!(
+        meta["wopi_supported"],
+        serde_json::json!(true),
+        "meta wopi_supported"
+    );
+    assert_eq!(
+        meta["wopi_ready"],
+        serde_json::json!(false),
+        "meta greyed out"
+    );
+    assert_eq!(
+        meta["wopi_reason"],
+        serde_json::json!("Collabora Online is not configured"),
+        "meta reason"
+    );
+    assert_eq!(
+        meta["internal_share_count"],
+        serde_json::json!(0),
+        "internal count"
+    );
+    assert_eq!(
+        meta["external_share_count"],
+        serde_json::json!(0),
+        "external count"
+    );
 }

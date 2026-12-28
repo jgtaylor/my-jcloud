@@ -113,12 +113,16 @@ async fn spawn_server(data_dir: PathBuf) -> TestServer {
     auth::sessions::ensure_secret(&mut cfg).expect("session secret");
     let pool = db::init_pool(&data_dir).await.expect("init pool");
     let login_throttle = auth::rate_limit::LoginThrottle::default();
+    // A6 enriched /files/tree + /files/meta read the WOPI online state via a
+    // Data<WopiState> extractor, so every harness must register one.
+    let wopi_state = my_jcloud::wopi::WopiState::new();
 
     let server = HttpServer::new(move || {
         App::new()
             .app_data(web::Data::new(pool.clone()))
             .app_data(web::Data::new(cfg.clone()))
             .app_data(web::Data::new(login_throttle.clone()))
+            .app_data(web::Data::new(wopi_state.clone()))
             .service(my_jcloud::api::status::healthz)
             .service(
                 web::resource("/").route(web::get().to(|| async { web::Redirect::to("/files") })),

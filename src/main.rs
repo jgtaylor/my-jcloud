@@ -397,6 +397,25 @@ async fn run() -> anyhow::Result<()> {
             .service(
                 web::resource("/files/share-delete").route(web::post().to(ui::files::delete_share)),
             )
+            // A6: internal (user/group) sharing + Shared-with-me.
+            .service(
+                web::resource("/files/share-targets")
+                    .route(web::get().to(ui::files::share_targets)),
+            )
+            .service(web::resource("/files/shares-for").route(web::get().to(ui::files::shares_for)))
+            .service(
+                web::resource("/files/share-internal")
+                    .route(web::post().to(ui::files::share_internal)),
+            )
+            .service(
+                web::resource("/files/share-internal/revoke")
+                    .route(web::post().to(ui::files::revoke_internal_share)),
+            )
+            .service(web::resource("/files/shared").route(web::get().to(ui::files::shared_with_me)))
+            .service(
+                web::resource("/files/shared/download")
+                    .route(web::get().to(ui::files::shared_download)),
+            )
             // Trashbin management (sidebar under All Files).
             .service(web::resource("/files/trash").route(web::get().to(ui::trashbin::trash)))
             .service(
