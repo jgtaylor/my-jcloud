@@ -752,7 +752,7 @@ take the defensible default and record it here. Reference copy of
 | A3: Office preview via Collabora | Hermes (main session) | DONE | 15d2582 |
 | A4: image editing | Hermes (main session) | DONE | b78308c |
 | A5: WOPI host + discovery | Hermes (main session) | DONE | 90702dc |
-| A6: user-to-user sharing + shared-with-me + public shares | A | pending | |
+| A6: user-to-user sharing + shared-with-me + public shares | Hermes (main session) | DONE | ca83d96 |
 | A7: file list + preview templates | A | pending | |
 | A8: lightbox | A | pending | |
 | A9: help center + admin content | A | pending | |
@@ -769,3 +769,4 @@ take the defensible default and record it here. Reference copy of
 **Decisions (append-only):**
 - A4: test named `image_edit_rotate_overwrites_and_updates_etag` (spec's `_90_` infix dropped — the rotate value is asserted in-body); HEIC re-encode is JPEG-only (image crate has no HEIC encoder), so HEIC requires save-as-copy per spec.
 - A5: WOPI tokens accepted from `?access_token=` and `Authorization: Bearer`; `resolve_access` serves internal-share (user + group, expiry-checked) access for non-owners. PutFile uses the C-4 reserve-then-publish quota discipline; lock TTL 30 min, open-token TTL 4 h. Review fixed three defects before commit: discovery host-rewrite dropped the `/` separator, discovery attribute values were not entity-decoded, and the tamper test forged a payload identical to the signed one (`90702dc`).
+- A6: recipients resolve shared paths inside the OWNER's jail, never their own tree; directories are refused with an actionable error rather than silently served. Share downloads go through the same `serve_file` helper as owner downloads (one ETag/304/disposition/CSP/range implementation, audited once). Expired internal shares answer 410 Gone; non-members 404 (no existence leak). Re-sharing the same file+target updates in place via the `UNIQUE (file_id, target_type, target_id)` constraint. The Collabora status snapshot is taken once per listing request (TTL-cached) so tree/meta enrichment never re-probes Collabora per entry. `wopi_reason` grey-out strings are computed server-side (`"Collabora Online is not configured"` / `"Collabora Online is currently offline"`) so the UI never guesses (`ca83d96`).
