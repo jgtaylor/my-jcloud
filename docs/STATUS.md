@@ -1,21 +1,25 @@
 # STATUS — my-jcloud snapshot
 
-> Living snapshot (≤ 100 lines). Last verified: 2026-12-28 · commit `ffae0cb`
-> (web-UI overhaul + admin analytics delivered; gate 264/0/1 + IRL smoke
-> 33/33; production unchanged at 0.1.0-25). History:
+> Living snapshot (≤ 100 lines). Last verified: 2026-12-28 · commit `2822677`
+> (web-UI overhaul + admin analytics delivered and deployed as 0.1.0-26 on
+> cloud1; gate 264/0/1 + IRL smoke 33/33). History:
 > `history/PROJECT_STATUS.md`, `history/plans/`, `history/reviews/`.
 
 ## Release & production
 
-- **Production (cloud1.lan): 0.1.0-25** — deployed 2026-12-27; service
-  active; wire-verified on the box: `status.php` 200; PROPFIND 207 with
-  38/38 canonical `oc:id`; PUT/GET/DELETE round-trip (quota path);
-  chunked upload MKCOL→PUT→staging PROPFIND→assembly MOVE 201 +
-  `OC-FileID`→GET byte-match; `/logout` POST-only (GET 405); login
-  lockout after 20 failed attempts (15 min).
-- Desktop client (mirall 35.0.7daily) syncing against 0.1.0-25; iOS client
-  compatibility preserved (WebDAV + Photos/albums + OCS v2).
-- Batch 1 shipped as 0.1.0-24; batch 2 is the audit-backlog follow-through.
+- **Production (cloud1.lan): 0.1.0-26** — deployed 2026-12-28 (packaging
+  `2822677`); service active, NRestarts 0, zero panic/error log lines;
+  migration 0011 applied (all eight new tables present); `status.php` 200;
+  login page 200 `text/html` (branded shell); 8080 + 2222 listeners up;
+  pre-upgrade DB backup at `/var/backups/my-jcloud-pre-0.1.0-26/jcloud.db`
+  (integrity ok). Prod `proxy_mode = false`: browser/admin UI uses session
+  login; the direct-header 302-to-`/login` and Basic-only WebDAV are the
+  expected posture. 0.1.0-25 wire verification (2026-12-27): PROPFIND 207
+  38/38 canonical `oc:id`; chunked upload 201 + `OC-FileID` byte-match;
+  login lockout 20/5min.
+- Desktop client (mirall 35.0.7daily) syncing against production (now
+  0.1.0-26); iOS client compatibility preserved (WebDAV + Photos/albums +
+  OCS v2).
 
 ## Hardening batch 2 (2026-12-27) — DONE
 
@@ -74,8 +78,8 @@
   2026-12-28): **33/33** — admin/user UI surfaces, WebDAV round-trip,
   upload + `/files/meta`, login bootstrap/wrong-password branches,
   telemetry rows + middleware kill switch.
-- Not yet packaged/deployed: production stays 0.1.0-25; next release
-  candidate pending user go-ahead.
+- Packaged + deployed: 0.1.0-26 (`2822677`) on cloud1 2026-12-28 with a
+  verified pre-upgrade DB backup.
 
 ## Backlog (after the web-UI overhaul)
 
