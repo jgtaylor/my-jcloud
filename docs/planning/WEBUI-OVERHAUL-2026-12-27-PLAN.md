@@ -755,7 +755,7 @@ take the defensible default and record it here. Reference copy of
 | A6: user-to-user sharing + shared-with-me + public shares | Hermes (main session) | DONE | ca83d96 |
 | A7: partials + full-viewport branded shell | Hermes (main session) | DONE | d3c7acd |
 | A8: full-pane file tree UI (DnD move, chdir, context menu, share modal) | Hermes (main session) | DONE | 1c6eed4 |
-| A9: pop-out lightbox + inline image editor | Hermes (main session) | pending | |
+| A9: pop-out lightbox + inline image editor | Hermes (main session) | DONE | 7c271b2 |
 | A10: help center (GET /help) | Hermes (main session) | pending | |
 | B1: telemetry events + queries + retention | B | DONE | ae5265a |
 | B2: classifier + backfill | B | DONE | cb23e3f |
