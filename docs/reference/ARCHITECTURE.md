@@ -2,8 +2,10 @@
 
 > **Status:** REFERENCE · edit in place, keep in sync with code.
 > **Authoritative for:** how the system is wired together (topology, protocols, data flow).
-> **Last verified:** 2026-12-26 · commit `f03b76e` (main; per-user
-> thumbnail cache — §5 data tree updated).
+> **Last verified:** 2026-12-28 · commit `54fee9f` (main; web-UI overhaul —
+> telemetry/admin-analytics pipeline documented as §7, workspace layout §6
+> updated for `telemetry/`, `wopi/`, and `templates/partials/`). Previous:
+> commit `f03b76e` (main; per-user thumbnail cache — §5 data tree updated).
 
 ## 1. High-Level Topology
 `my-jcloud` runs as a single rootless Podman container behind Caddy and Authelia.
@@ -79,12 +81,15 @@ plus one library member:
 my-jcloud/
 ├── Cargo.toml                  # workspace manifest + [workspace.dependencies]
 ├── src/                        # the my-jcloud binary crate (api/, auth/,
-│                               #   config/, db/, ssh_rsync/, web/, webdav/)
+│                               #   config/, db/, ssh_rsync/, telemetry/,
+│                               #   web/, webdav/, wopi/)
 ├── crates/
 │   └── jcloud-media/           # media metadata extraction (EXIF/ID3/MP4/
 │                               #   EBML/RIFF/FLAC), no ffmpeg — see
 │                               #   docs/reference/MEDIA_CRATE.md
-├── templates/ migrations/      # askama templates + SQLite migrations (embedded)
+├── templates/ migrations/      # askama templates (web UI shell composed
+│                               #   from templates/partials/ includes) +
+│                               #   SQLite migrations (embedded)
 └── deploy/ Containerfile       # Caddy/Authelia config + multi-stage build
 ```
 
@@ -95,4 +100,42 @@ classification (`media_kind`), and duration-string parsing
 functions plus `MetaEntry`; it holds no HTTP, database, or auth concerns.
 Everything still links into the single `target/release/my-jcloud` binary —
 the workspace split is a source-organization boundary, not a deployment one.
+
+## 7. In-App Telemetry & Admin Analytics
+
+The Admin Console (`src/web/admin/`: users, groups, logs, notifications,
+integrations) is backed by an in-app telemetry pipeline (`src/telemetry/`):
+
+- **The write path never blocks a request.** `TrafficTelemetry`
+  (`src/telemetry/middleware.rs`) classifies each request (traffic class +
+  attack tag, `classifier.rs`) and enqueues it on a bounded
+  `mpsc::channel(4096)` via `try_send` — under a scanner flood the queue
+  drops rather than slowing the request path. A background writer batches
+  inserts (≤ 200 rows / 500 ms) into `http_access_log` and `auth_events`
+  (migration 0011 — `docs/reference/DATABASE_SCHEMA.md` §4); a retention
+  pruner enforces `[admin_logs]` `retention_days` / `max_rows`.
+- **Master switch & graceful degradation.** `[admin_logs] enabled = false`
+  disables the middleware entirely (checked per request, because
+  `App::wrap` consumes the app builder). Auth-event recording is a silent
+  no-op when no telemetry handle is registered, so test harnesses and
+  minimal deployments never fail on telemetry.
+- **Auth events.** The auth extractors (`src/auth/extractor.rs`), login
+  submit (`src/web/login.rs`), and plaintext share unlock
+  (`src/web/share.rs`) record `success` / `failure` / `rate_limited` rows
+  per channel (`web_login`, `webdav_basic`, `share_unlock`, …); `detail`
+  never contains secrets. Cookie-bearer share continuations are not
+  recorded — only explicit unlocks.
+- **External logs.** `admin_logs.external_log_path` optionally folds a
+  Caddy JSON / Apache combined / jcloud JSON access log into `/admin/logs`
+  (`external_logs.rs`); an unreadable path degrades to an inline notice
+  rather than a 500.
+- **WOPI / Collabora.** `src/wopi/` implements the WOPI endpoints
+  (`/wopi/files/*`) with HMAC-signed access tokens, a TTL-cached
+  `/hosting/discovery` snapshot, and `wopi_locks` document locks; the
+  Admin integrations page (`/admin/integrations`) edits the settings live
+  (persisted to `admin_kv`, applied via `WopiState::refresh_now`).
+- **Help center & shell.** `GET /help` (`src/web/help.rs`,
+  `templates/help.html`) renders the in-app documentation; the Web UI shell
+  is composed from `templates/partials/` includes (topbar, sidebar, files
+  panes, lightbox, image editor).
 

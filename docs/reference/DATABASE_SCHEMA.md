@@ -2,11 +2,13 @@
 
 > **Status:** REFERENCE · edit in place, keep in sync with code.
 > **Authoritative for:** the SQLite schema — tables, indexes, migration order.
-> **Last verified:** 2026-12-27 · commits `944415a` + `6d39844` (hardening
-> batch 2 — migration 0009 drops two shadowed indexes; migration 0010 adds
-> `idx_files_search_sort` backing the SEARCH ORDER BY). Previous: `adee3a5`
-> (main; F-2 photos albums — `photos_albums` / `photos_album_members`, FK
-> cascades, reindex snapshot/restore).
+> **Last verified:** 2026-12-28 · commit `54fee9f` (main; web-UI overhaul —
+> migration 0011 tables documented in §4; new cascade targets added to §5).
+> Previous: commits `944415a` + `6d39844` (hardening batch 2 — migration
+> 0009 drops two shadowed indexes; migration 0010 adds `idx_files_search_sort`
+> backing the SEARCH ORDER BY). Earlier: `adee3a5` (main; F-2 photos albums —
+> `photos_albums` / `photos_album_members`, FK cascades, reindex
+> snapshot/restore).
 
 ## 1. Connection & Engine Configuration
 `my-jcloud` uses **SQLite** via **`sqlx` `0.9.1`** with embedded migrations (`sqlx::migrate!("./migrations")`).
@@ -356,9 +358,172 @@ Actions written by the running server today:
 
 ---
 
-## 4. State Transitions & Cascading Rules
+## 4. Web-UI Overhaul Tables (migration 0011)
+
+Added by `migrations/0011_webui_overhaul.sql` (web-UI overhaul /
+admin-analytics workstream; wired on `main` at `54fee9f`). The telemetry
+tables are written exclusively by the background telemetry writer
+(`src/telemetry/`) — the request path never runs an INSERT on the request
+thread (bounded queue + batched transactions) — and rows are pruned by the
+retention task per `[admin_logs]` config (`docs/reference/CONFIG_AND_PODMAN.md`
+§2b).
+
+### `http_access_log`
+In-app HTTP traffic ring buffer backing Admin → Log Analysis
+(`/admin/logs`). `path` is normalized (query string stripped); `username` is
+NULL when the request is unauthenticated; `traffic_class` / `attack_tag` are
+assigned by the request classifier (`src/telemetry/classifier.rs`).
+
+```sql
+CREATE TABLE http_access_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts TEXT NOT NULL,                  -- ISO-8601 UTC
+    ip TEXT NOT NULL,
+    method TEXT NOT NULL,
+    path TEXT NOT NULL,                -- normalized, query string stripped
+    status INTEGER NOT NULL,
+    latency_ms INTEGER NOT NULL,
+    bytes_sent INTEGER NOT NULL DEFAULT 0,
+    user_agent TEXT NOT NULL DEFAULT '',
+    username TEXT,                     -- authenticated user if known
+    traffic_class TEXT NOT NULL,       -- webdav_sync | web_ui | ocs_api | public_share | wopi | auth | health | scanner_attack | other
+    attack_tag TEXT                    -- NULL or path_traversal | sqli_probe | xss_probe | scanner_probe | auth_bruteforce | bad_bot
+);
+
+CREATE INDEX idx_http_access_ts ON http_access_log(ts);
+CREATE INDEX idx_http_access_class_ts ON http_access_log(traffic_class, ts);
+CREATE INDEX idx_http_access_attack_ts ON http_access_log(attack_tag, ts);
+CREATE INDEX idx_http_access_ip_ts ON http_access_log(ip, ts);
+```
+
+### `auth_events`
+Authentication outcomes for Login Analysis & Reporting. `channel` values:
+`web_login`, `webdav_basic`, `login_flow_v2`, `proxy_header`, `share_unlock`;
+`outcome`: `success`, `failure`, `rate_limited`. For `share_unlock` rows the
+`username` column carries the share token. `detail` never contains secrets
+(passwords, app passwords, and share passwords are never recorded).
+
+```sql
+CREATE TABLE auth_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts TEXT NOT NULL,                  -- ISO-8601 UTC
+    ip TEXT NOT NULL,
+    username TEXT NOT NULL DEFAULT '',
+    channel TEXT NOT NULL,
+    outcome TEXT NOT NULL,
+    detail TEXT NOT NULL DEFAULT '',
+    user_agent TEXT NOT NULL DEFAULT ''
+);
+
+CREATE INDEX idx_auth_events_ts ON auth_events(ts);
+CREATE INDEX idx_auth_events_outcome_ts ON auth_events(outcome, ts);
+CREATE INDEX idx_auth_events_ip_ts ON auth_events(ip, ts);
+CREATE INDEX idx_auth_events_user_ts ON auth_events(username, ts);
+```
+
+### `admin_kv`
+Persisted key-value store for Admin integration & app configs (the
+Collabora/WOPI overrides edited at `/admin/integrations`, UI prefs).
+`value_json` is an opaque JSON payload; `updated_by` records the admin who
+saved it. Saving re-applies the live state immediately
+(`WopiState::refresh_now`).
+
+```sql
+CREATE TABLE admin_kv (
+    key TEXT PRIMARY KEY,
+    value_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    updated_by TEXT NOT NULL
+);
+```
+
+### `user_notifications`
+Admin → user notification queue, rendered as dismissible banners in the Web
+UI. `user_id IS NULL` = broadcast to all active users. `level`:
+`info | warning | alert`. `read_at` is set once the user has read/dismissed
+the notification.
+
+```sql
+CREATE TABLE user_notifications (
+    id TEXT PRIMARY KEY,                                  -- UUIDv7
+    user_id TEXT REFERENCES users(id) ON DELETE CASCADE,  -- NULL = broadcast
+    title TEXT NOT NULL,
+    body TEXT NOT NULL,
+    level TEXT NOT NULL DEFAULT 'info',
+    created_by TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    read_at TEXT
+);
+
+CREATE INDEX idx_user_notifications_user ON user_notifications(user_id, created_at);
+```
+
+### `groups` / `group_members`
+User groups managed in the Admin UI (`/admin/groups`), usable as
+internal-share targets. `group_members.role`: `member | manager`. Members
+cascade from `groups` and from `users`.
+
+```sql
+CREATE TABLE groups (
+    id TEXT PRIMARY KEY,               -- UUIDv7
+    name TEXT NOT NULL UNIQUE,
+    description TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE group_members (
+    group_id TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    role TEXT NOT NULL DEFAULT 'member',
+    added_at TEXT NOT NULL,
+    PRIMARY KEY (group_id, user_id)
+);
+
+CREATE INDEX idx_group_members_user ON group_members(user_id);
+```
+
+### `internal_shares`
+User-to-user / user-to-group sharing (the Web UI Share dialog and the
+Shared-with-Me view). `permission`: `read | write`; `expires_at` optional
+ISO-8601 UTC. `UNIQUE (file_id, target_type, target_id)` — re-sharing the
+same file+target updates in place. Expired shares answer 410 Gone.
+
+```sql
+CREATE TABLE internal_shares (
+    id TEXT PRIMARY KEY,                                       -- UUIDv7
+    owner_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    file_id INTEGER NOT NULL REFERENCES files_metadata(file_id) ON DELETE CASCADE,
+    target_type TEXT NOT NULL CHECK (target_type IN ('user', 'group')),
+    target_id TEXT NOT NULL,                                   -- users.id or groups.id
+    permission TEXT NOT NULL DEFAULT 'read' CHECK (permission IN ('read', 'write')),
+    expires_at TEXT,                                           -- optional ISO-8601 UTC
+    created_at TEXT NOT NULL,
+    UNIQUE (file_id, target_type, target_id)
+);
+
+CREATE INDEX idx_internal_shares_owner ON internal_shares(owner_user_id);
+CREATE INDEX idx_internal_shares_target ON internal_shares(target_type, target_id);
+```
+
+### `wopi_locks`
+Collabora/WOPI active document locks — one row per file (`file_id` PK).
+`expires_at` carries a 30-minute default TTL, refreshed by REFRESH_LOCK.
+
+```sql
+CREATE TABLE wopi_locks (
+    file_id INTEGER PRIMARY KEY REFERENCES files_metadata(file_id) ON DELETE CASCADE,
+    lock_id TEXT NOT NULL,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    expires_at TEXT NOT NULL,          -- ISO-8601 UTC, 30-min TTL refreshed by REFRESH_LOCK
+    updated_at TEXT NOT NULL
+);
+```
+
+---
+
+## 5. State Transitions & Cascading Rules
 1. **Active -> Offboarded:** `POST /admin/offboard` tar+zstd-archives the user's files tree into `/data/archives/<username>-<ts>.tar.zstd`, records it in `user_archives` (the SHA-256 is computed while the archive is written — no read-back of the finished file), and sets `users.status = 'offboarded'` with `offboarded_at`. Non-`active` users are rejected by every auth channel (UI, WebDAV/OCS, rsync) immediately.
 2. **Offboarded -> Active:** `POST /admin/onboard` re-enables the account (`status = 'active'`, `offboarded_at = NULL`). The edit page (`/admin/edit`) lets admins adjust profile/role/quota for offboarded accounts but keeps their lifecycle status; the suspend toggle (`active <-> suspended`) applies to non-offboarded accounts and revokes the user's sessions on suspend.
 3. **Delete -> Trashbin -> Purge:** deleting a file or directory moves it into the user's `trashbin` table (bytes stay under `<data>/users/<username>/trashbin/.trash-<nanos>` and still count against quota) until retention purges it or the user empties the trash from the Web UI. Expired entries are purged lazily — throttled to roughly hourly inside the delete path, unconditionally whenever the trashbin itself is viewed, emptied, or purged.
-4. **Final Purge:** Deleting the `users` row cascades automatically (`ON DELETE CASCADE`) to `app_passwords`, `ssh_keys`, `files_metadata`, `public_shares`, `trashbin`, `user_archives`, and `session_revocations`, while leaving `lifecycle_audit_log` intact for compliance history.
+4. **Final Purge:** Deleting the `users` row cascades automatically (`ON DELETE CASCADE`) to `app_passwords`, `ssh_keys`, `files_metadata`, `public_shares`, `trashbin`, `user_archives`, `session_revocations`, `user_notifications`, `group_members`, `internal_shares` (as owner), and `wopi_locks`, while leaving `lifecycle_audit_log`, `http_access_log`, and `auth_events` intact for compliance history. Deleting a `files_metadata` row additionally cascades its `internal_shares` and `wopi_locks` rows via `file_id`.
 

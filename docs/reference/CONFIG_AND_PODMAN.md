@@ -2,7 +2,9 @@
 
 > **Status:** REFERENCE · edit in place, keep in sync with code.
 > **Authoritative for:** configuration keys, env overrides, and the container deployment.
-> **Last verified:** 2026-12-26 · commit `388b3e1` (main; docs-audit sync —
+> **Last verified:** 2026-12-28 · commit `54fee9f` (main; web-UI overhaul —
+> `[branding]`, `[admin_logs]`, `[integrations]` documented, Collabora/CODE
+> guide added as §2b). Previous: commit `388b3e1` (main; docs-audit sync —
 > Debian package section, Containerfile healthcheck, deploy-file table,
 > `external_url` trailing-slash trim).
 
@@ -73,6 +75,45 @@ format = "pretty"
 # Empty (default) keeps logs on stdout only; the parent directory is
 # created if missing.
 #log_file = "/data/log/my-jcloud.log"
+
+[branding]
+# Web UI identity: display name (sidebar, page titles, login screen),
+# optional repository link shown in the footer, and the login/shell tagline.
+app_name = "my-jcloud"
+github_url = "https://github.com/jgtaylor/my-jcloud"
+tagline = "Lightweight Cloud Storage"
+
+[admin_logs]
+# In-app telemetry behind Admin -> Log Analysis (/admin/logs).
+# enabled = false disables the whole traffic/auth middleware — no
+# http_access_log / auth_events rows are recorded at all.
+enabled = true
+# Days of telemetry rows kept before the background retention task prunes.
+retention_days = 30
+# Hard upper bound on http_access_log rows (oldest pruned first).
+max_rows = 250000
+# Optional external reverse-proxy/app log file folded into /admin/logs
+# ("" = disabled). Formats: auto | caddy_json | apache_combined | jcloud_json.
+#external_log_path = "/data/log/caddy.log"
+#external_log_format = "auto"
+
+[integrations]
+# Collabora Online (WOPI) office editing ("Edit File" in the files UI).
+# collabora_url = internal/reachable base URL of the Collabora/CODE server;
+# empty = unconfigured (the UI greys "Edit File" out with a reason).
+# collabora_public_url = browser-facing URL when it differs from collabora_url.
+collabora_url = ""
+collabora_public_url = ""
+collabora_wopi_enabled = false
+# HMAC-SHA256 secret signing WOPI access tokens; empty = ephemeral per-boot
+# key (tokens then die on restart).
+collabora_wopi_secret = ""
+# Allow self-signed TLS when fetching /hosting/discovery (LAN CODE instances).
+collabora_allow_insecure_tls = false
+# Discovery XML cache TTL in seconds (an offline Collabora never slows /files).
+collabora_discovery_ttl_secs = 300
+# Optional webhook URL for admin notification fan-out (stub).
+notifications_webhook_url = ""
 ```
 
 ### Equivalent Environment Variables
@@ -82,6 +123,8 @@ format = "pretty"
 - `MYJCLOUD_AUTH__SESSION_SECRET=<hex>` (auto-generated when unset)
 - `MYJCLOUD_SSH_RSYNC__ENABLED=true`
 - `MYJCLOUD_TRACING__LEVEL=my_jcloud=debug` (verbosity from the config file)
+- `MYJCLOUD_ADMIN_LOGS__ENABLED=false` (disables the telemetry middleware)
+- `MYJCLOUD_INTEGRATIONS__COLLABORA_URL=https://office.example.com`
 
 The plain `RUST_LOG` environment variable (not a `MYJCLOUD_` variable)
 overrides `[tracing].level` when set — the quick operational lever for a
@@ -105,6 +148,43 @@ local password yet, the first successful login creates (or claims, for an
 existing password-less account) the admin account (bootstrap mode). Admins
 can set/reset user passwords and edit accounts in the Admin Console; users
 can change their own password and profile under Settings.
+
+## 2b. Branding, telemetry & Collabora Online
+
+Three optional configuration sections ship with the web-UI overhaul; the
+built-in defaults keep the UI branded "my-jcloud", telemetry enabled, and
+Collabora unconfigured.
+
+- **`[branding]`** — `app_name`, `tagline`, and `github_url` shape the Web
+  UI chrome: sidebar/page titles, the login-card subtitle, and the footer
+  repository link. Config-file only (not editable in the Admin UI).
+- **`[admin_logs]`** — controls the in-app telemetry ring buffer behind
+  Admin → Log Analysis (`/admin/logs`): `enabled` is a master switch
+  (`false` disables the middleware entirely — no `http_access_log` /
+  `auth_events` rows), `retention_days` / `max_rows` bound the background
+  pruner, and `external_log_path` / `external_log_format` optionally fold a
+  Caddy JSON / Apache combined / jcloud JSON access log into the same page.
+  The write path never blocks a request — see
+  `docs/reference/ARCHITECTURE.md` §7.
+- **`[integrations]`** — Collabora Online (WOPI) editing for Office files
+  ("Edit File" in the files UI and lightbox). Set `collabora_wopi_enabled =
+  true` and `collabora_url` to the server's internal/reachable base URL.
+  Run CODE alongside the stack, e.g.:
+
+  ```sh
+  podman run -d --name collabora -p 9980:9980 collabora/code
+  ```
+
+  then `collabora_url = "http://127.0.0.1:9980"` (or the LAN URL; set
+  `collabora_allow_insecure_tls = true` for self-signed certs). The server
+  fetches `/hosting/discovery` on a TTL cache (`collabora_discovery_ttl_secs`,
+  default 300 s), so an offline Collabora never slows the files UI — while
+  unconfigured or offline, "Edit File" stays greyed out with a
+  server-computed reason. `collabora_wopi_secret` signs WOPI access tokens
+  (HMAC-SHA256); when empty an ephemeral per-boot key is generated and
+  tokens die on restart. Admins can also edit these settings at runtime
+  under `/admin/integrations` (persisted to `admin_kv`); saving re-applies
+  the live WOPI state immediately.
 
 ## 3. Podman Deployment (`Containerfile` & Quadlet)
 - **Containerfile:** Multi-stage build compiling a release binary (`cargo build --release`) and copying it into `debian:trixie-slim` (with `rsync`, `ca-certificates`, `sqlite3`, `zstd`, and `bash` installed). A dependency-cache layer stubs the crate sources so code-only changes skip the compile. The runtime image carries `bash` + an embedded `healthcheck.sh` (podman `HEALTHCHECK`, `/dev/tcp` probe — no curl in slim). Runs as non-root UID `1000`.
