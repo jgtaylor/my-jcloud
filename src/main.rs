@@ -344,6 +344,9 @@ async fn run() -> anyhow::Result<()> {
                 web::resource("/files/office-preview")
                     .route(web::get().to(ui::files::office_preview)),
             )
+            .service(
+                web::resource("/files/image-edit").route(web::post().to(ui::files::image_edit)),
+            )
             .service(web::resource("/files/delete").route(web::post().to(ui::files::delete)))
             .service(web::resource("/files/share").route(web::post().to(ui::files::create_share)))
             .service(

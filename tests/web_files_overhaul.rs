@@ -93,6 +93,34 @@ async fn http_raw_bytes<K: AsRef<str>, V: AsRef<str>>(
     response
 }
 
+/// Byte-safe variant of [`http`]: [`http_raw`] round-trips through
+/// `String::from_utf8_lossy`, which rewrites invalid UTF-8 (every binary
+/// download) into U+FFFD. Use this for payloads that must survive intact.
+async fn http_bytes<K: AsRef<str>, V: AsRef<str>>(
+    addr: SocketAddr,
+    method: &str,
+    path: &str,
+    headers: &[(K, V)],
+    body: &[u8],
+) -> (u16, Vec<u8>) {
+    let raw = http_raw_bytes(addr, method, path, headers, body).await;
+    let status = String::from_utf8_lossy(&raw)
+        .split("\r\n")
+        .next()
+        .expect("status line")
+        .split_whitespace()
+        .nth(1)
+        .unwrap_or("0")
+        .parse::<u16>()
+        .unwrap_or(0);
+    let sep = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .map(|i| i + 4)
+        .unwrap_or(raw.len());
+    (status, raw[sep..].to_vec())
+}
+
 /// Extract the `Set-Cookie` header value for the session cookie, if any.
 fn set_cookie(raw: &str) -> Option<String> {
     raw.lines()
@@ -170,6 +198,9 @@ async fn spawn_server(data_dir: PathBuf) -> TestServer {
             .service(
                 web::resource("/files/office-preview")
                     .route(web::get().to(ui::files::office_preview)),
+            )
+            .service(
+                web::resource("/files/image-edit").route(web::post().to(ui::files::image_edit)),
             )
             .service(web::resource("/files/meta").route(web::get().to(ui::files::meta_json)))
             .service(
@@ -1120,4 +1151,177 @@ async fn office_preview_guards_and_caps() {
     )
     .await;
     assert_eq!(status, 404, "missing file");
+}
+
+// ---- A4: POST /files/image-edit --------------------------------------------
+
+/// Build a `w`x`h` solid-colour PNG fixture in memory.
+fn png_fixture(w: u32, h: u32) -> Vec<u8> {
+    use std::io::Cursor;
+    let img = image::DynamicImage::new_rgba8(w, h);
+    let mut buf = Cursor::new(Vec::new());
+    img.write_to(&mut buf, image::ImageFormat::Png)
+        .expect("encode png fixture");
+    buf.into_inner()
+}
+
+/// Rotate 90 in overwrite mode swaps the dimensions in place, bumps the
+/// ETag and reports the same relative path (task A4).
+#[actix_web::test]
+async fn image_edit_rotate_overwrites_and_updates_etag() {
+    let data_dir = temp_data_dir("image-rotate");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let jh = json_headers("editor", "editor@example.com");
+
+    let (uh, ubody) = upload_request("editor", "", "photo.png", &png_fixture(4, 2));
+    let (status, _) = http(server.addr, "POST", "/files/upload", &uh, &ubody).await;
+    assert_eq!(status, 200, "upload png");
+
+    let (status, body) = http(server.addr, "GET", "/files/meta?file=photo.png", &jh, &[]).await;
+    assert_eq!(status, 200, "meta before");
+    let etag_before: serde_json::Value = serde_json::from_slice(&body).expect("json");
+    let etag_before = etag_before["etag"].as_str().expect("etag").to_string();
+
+    let body = br#"{"file":"photo.png","rotate":90}"#;
+    let (status, body) = http(server.addr, "POST", "/files/image-edit", &jh, body).await;
+    assert_eq!(status, 200, "image edit");
+    let json: serde_json::Value = serde_json::from_slice(&body).expect("json");
+    assert_eq!(json["ok"], true);
+    assert_eq!(json["dest_rel"], "photo.png");
+    assert_eq!(json["saved_as_copy"], false);
+
+    // The ETag moved.
+    let (status, body) = http(server.addr, "GET", "/files/meta?file=photo.png", &jh, &[]).await;
+    assert_eq!(status, 200, "meta after");
+    let json: serde_json::Value = serde_json::from_slice(&body).expect("json");
+    assert_ne!(
+        json["etag"].as_str().expect("etag"),
+        etag_before.as_str(),
+        "ETag updated after overwrite"
+    );
+
+    // The stored image is now 2x4 (4x2 rotated clockwise).
+    let (status, body) = http_bytes(
+        server.addr,
+        "GET",
+        "/files/download?file=photo.png",
+        &jh,
+        &[],
+    )
+    .await;
+    assert_eq!(status, 200, "download edited");
+    let img = image::load_from_memory(&body).expect("decode edited png");
+    assert_eq!((img.width(), img.height()), (2, 4), "rotated dimensions");
+}
+
+/// Crop + "Save as copy" writes a collision-safe `<stem>-edited.*` sibling
+/// and leaves the original byte-for-byte intact (task A4).
+#[actix_web::test]
+async fn image_edit_crop_save_as_copy_preserves_original() {
+    let data_dir = temp_data_dir("image-copy");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let jh = json_headers("editor", "editor@example.com");
+
+    let (uh, ubody) = upload_request("editor", "", "photo.png", &png_fixture(4, 4));
+    let (status, _) = http(server.addr, "POST", "/files/upload", &uh, &ubody).await;
+    assert_eq!(status, 200, "upload png");
+    let (status, body) = http(server.addr, "GET", "/files/meta?file=photo.png", &jh, &[]).await;
+    assert_eq!(status, 200, "meta before");
+    let before: serde_json::Value = serde_json::from_slice(&body).expect("json");
+    let size_before = before["size"].as_i64().expect("size");
+
+    let body =
+        br#"{"file":"photo.png","crop":{"x":1,"y":1,"width":2,"height":2},"save_mode":"copy"}"#;
+    let (status, body) = http(server.addr, "POST", "/files/image-edit", &jh, body).await;
+    assert_eq!(status, 200, "image edit copy");
+    let json: serde_json::Value = serde_json::from_slice(&body).expect("json");
+    assert_eq!(json["dest_rel"], "photo-edited.png");
+    assert_eq!(json["saved_as_copy"], true);
+
+    // Original untouched.
+    let (status, body) = http(server.addr, "GET", "/files/meta?file=photo.png", &jh, &[]).await;
+    assert_eq!(status, 200, "meta original");
+    let json: serde_json::Value = serde_json::from_slice(&body).expect("json");
+    assert_eq!(
+        json["size"].as_i64().expect("size"),
+        size_before,
+        "original size"
+    );
+
+    // The copy exists and is 2x2.
+    let (status, body) = http_bytes(
+        server.addr,
+        "GET",
+        "/files/download?file=photo-edited.png",
+        &jh,
+        &[],
+    )
+    .await;
+    assert_eq!(status, 200, "download copy");
+    let img = image::load_from_memory(&body).expect("decode copy");
+    assert_eq!((img.width(), img.height()), (2, 2), "cropped dimensions");
+}
+
+/// An out-of-bounds crop is a 400 and writes nothing (task A4).
+#[actix_web::test]
+async fn image_edit_crop_oob_400() {
+    let data_dir = temp_data_dir("image-oob");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let jh = json_headers("editor", "editor@example.com");
+
+    let (uh, ubody) = upload_request("editor", "", "photo.png", &png_fixture(4, 4));
+    let (status, _) = http(server.addr, "POST", "/files/upload", &uh, &ubody).await;
+    assert_eq!(status, 200, "upload png");
+
+    let body = br#"{"file":"photo.png","crop":{"x":3,"y":3,"width":4,"height":4}}"#;
+    let (status, _) = http(server.addr, "POST", "/files/image-edit", &jh, body).await;
+    assert_eq!(status, 400, "out-of-bounds crop");
+
+    // No sibling was written.
+    let (status, _) = http(
+        server.addr,
+        "GET",
+        "/files/meta?file=photo-edited.png",
+        &jh,
+        &[],
+    )
+    .await;
+    assert_eq!(status, 404, "no copy written");
+}
+
+/// A copy that does not fit the remaining quota answers 507, leaves the
+/// original intact and writes no sibling (task A4).
+#[actix_web::test]
+async fn image_edit_quota_507() {
+    let data_dir = temp_data_dir("image-quota");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let jh = json_headers("editor", "editor@example.com");
+
+    let (uh, ubody) = upload_request("editor", "", "photo.png", &png_fixture(8, 8));
+    let (status, _) = http(server.addr, "POST", "/files/upload", &uh, &ubody).await;
+    assert_eq!(status, 200, "upload png");
+
+    // Shrink the quota to 10 bytes above current usage.
+    let pool = db::init_pool(&server.data_dir).await.expect("pool");
+    sqlx::query("UPDATE users SET quota_bytes = used_bytes + 10 WHERE username = 'editor'")
+        .execute(&pool)
+        .await
+        .expect("shrink quota");
+
+    let body = br#"{"file":"photo.png","save_mode":"copy"}"#;
+    let (status, _) = http(server.addr, "POST", "/files/image-edit", &jh, body).await;
+    assert_eq!(status, 507, "quota exceeded");
+
+    // Original intact, no sibling.
+    let (status, _) = http(server.addr, "GET", "/files/meta?file=photo.png", &jh, &[]).await;
+    assert_eq!(status, 200, "original intact");
+    let (status, _) = http(
+        server.addr,
+        "GET",
+        "/files/meta?file=photo-edited.png",
+        &jh,
+        &[],
+    )
+    .await;
+    assert_eq!(status, 404, "no sibling written");
 }
