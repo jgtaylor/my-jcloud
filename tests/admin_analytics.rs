@@ -1355,3 +1355,315 @@ async fn admin_groups_403_for_non_admin() {
     let res = actix_web::test::call_service(&app, req).await;
     assert_eq!(res.status(), 200, "admin must see the groups page");
 }
+
+// ---------------------------------------------------------------------------
+// B6: integrations (Collabora/WOPI + app configs) and notifications
+// ---------------------------------------------------------------------------
+
+/// B6: saving the Collabora/WOPI card and the app-configs card must
+/// persist both to `admin_kv` and round-trip through the page, with the
+/// discovery badge reflecting the (unreachable) configured URL.
+#[actix_web::test]
+async fn admin_integrations_save_collabora_and_app_configs() {
+    let dir = temp_data_dir("integrations");
+    let pool = db::init_pool(dir.path()).await.expect("init pool");
+    let mut config = my_jcloud::config::AppConfig::default();
+    config.auth.proxy_mode = true;
+    config.server.data_dir = dir.path().to_path_buf();
+    my_jcloud::auth::users::create_user(
+        &pool,
+        &config,
+        "logsadmin",
+        "logsadmin@example.com",
+        "admin",
+    )
+    .await
+    .expect("create admin");
+    my_jcloud::auth::users::create_user(&pool, &config, "intuser", "intuser@example.com", "user")
+        .await
+        .expect("create plain user");
+
+    let app = actix_web::test::init_service(
+        actix_web::App::new()
+            .app_data(actix_web::web::Data::new(pool.clone()))
+            .app_data(actix_web::web::Data::new(config.clone()))
+            .route(
+                "/admin/integrations",
+                actix_web::web::get().to(my_jcloud::web::admin::integrations::integrations_page),
+            )
+            .route(
+                "/admin/integrations/collabora",
+                actix_web::web::post().to(my_jcloud::web::admin::integrations::save_collabora),
+            )
+            .route(
+                "/admin/integrations/collabora/test",
+                actix_web::web::post().to(my_jcloud::web::admin::integrations::test_discovery),
+            )
+            .route(
+                "/admin/integrations/apps",
+                actix_web::web::post().to(my_jcloud::web::admin::integrations::save_app_configs),
+            ),
+    )
+    .await;
+    let admin_headers = logs_admin_headers();
+
+    // Fresh install: no saved config and no config.toml URL -> Unconfigured.
+    let req = logs_get!("/admin/integrations", &admin_headers);
+    let res = actix_web::test::call_service(&app, req).await;
+    assert_eq!(res.status(), 200, "admin must see the integrations page");
+    let body = String::from_utf8(actix_web::test::read_body(res).await.to_vec()).expect("utf8");
+    assert!(
+        body.contains("Unconfigured"),
+        "empty collabora url must render the Unconfigured badge"
+    );
+
+    // Save the Collabora card (URL on a closed port -> deterministically Offline).
+    let form = "collabora_url=http%3A%2F%2F127.0.0.1%3A9%2F&collabora_public_url=https%3A%2F%2Fcloud.example%3A9980&collabora_wopi_enabled=true";
+    let req = logs_post!("/admin/integrations/collabora", &admin_headers, form);
+    let res = actix_web::test::call_service(&app, req).await;
+    assert_eq!(
+        res.status(),
+        200,
+        "saving must re-render the integrations page"
+    );
+    let body = String::from_utf8(actix_web::test::read_body(res).await.to_vec()).expect("utf8");
+    assert!(
+        body.contains("Collabora settings saved"),
+        "success message must render"
+    );
+
+    let kv = sqlx::query("SELECT value_json FROM admin_kv WHERE key = 'collabora_wopi'")
+        .fetch_optional(&pool)
+        .await
+        .expect("query collabora kv");
+    let json = kv
+        .expect("collabora_wopi row must exist")
+        .get::<String, _>("value_json");
+    assert!(json.contains("127.0.0.1:9"), "saved URL must round-trip");
+    assert!(
+        json.contains("\"collabora_wopi_enabled\":true"),
+        "enabled flag must persist"
+    );
+
+    // The page must echo the saved values and probe the unreachable URL.
+    let req = logs_get!("/admin/integrations", &admin_headers);
+    let res = actix_web::test::call_service(&app, req).await;
+    assert_eq!(res.status(), 200);
+    let body = String::from_utf8(actix_web::test::read_body(res).await.to_vec()).expect("utf8");
+    assert!(
+        body.contains("127.0.0.1:9"),
+        "saved URL must render in the form"
+    );
+    assert!(
+        body.contains("Offline"),
+        "unreachable discovery URL must render the Offline badge"
+    );
+
+    // The inline discovery probe must report the failure without a reload.
+    let req = logs_post!("/admin/integrations/collabora/test", &admin_headers, "");
+    let res = actix_web::test::call_service(&app, req).await;
+    assert_eq!(res.status(), 200, "discovery probe must answer inline");
+    let body = String::from_utf8(actix_web::test::read_body(res).await.to_vec()).expect("utf8");
+    assert!(
+        body.contains("Offline"),
+        "discovery probe must report the offline status"
+    );
+
+    // Save the app-configs card.
+    let form = "image_editor_max_mp=25&archive_compression=true&share_expiry_days=30";
+    let req = logs_post!("/admin/integrations/apps", &admin_headers, form);
+    let res = actix_web::test::call_service(&app, req).await;
+    assert_eq!(res.status(), 200);
+    let body = String::from_utf8(actix_web::test::read_body(res).await.to_vec()).expect("utf8");
+    assert!(
+        body.contains("App configs saved"),
+        "app-config success message must render"
+    );
+
+    let kv = sqlx::query("SELECT value_json FROM admin_kv WHERE key = 'app_configs'")
+        .fetch_optional(&pool)
+        .await
+        .expect("query app configs kv");
+    let json = kv
+        .expect("app_configs row must exist")
+        .get::<String, _>("value_json");
+    assert!(json.contains("25"), "max megapixels must persist");
+    assert!(
+        json.contains("\"archive_compression\":true"),
+        "compression flag must persist"
+    );
+
+    // Out-of-range values -> 400.
+    let req = logs_post!(
+        "/admin/integrations/apps",
+        &admin_headers,
+        "image_editor_max_mp=0&share_expiry_days=30"
+    );
+    let res = actix_web::test::call_service(&app, req).await;
+    assert_eq!(res.status(), 400, "zero megapixels must be rejected");
+
+    // Non-admin -> 403.
+    let user_headers = vec![
+        ("remote-user", "intuser"),
+        ("remote-groups", "jcloud-users"),
+    ];
+    let req = logs_get!("/admin/integrations", &user_headers);
+    let res = actix_web::test::call_service(&app, req).await;
+    assert_eq!(res.status(), 403, "plain user must be forbidden");
+}
+
+/// B6: composing a notification (broadcast and per-user), listing the
+/// dispatch history, and deleting entries.
+#[actix_web::test]
+async fn admin_notifications_send_and_delete() {
+    let dir = temp_data_dir("notifications");
+    let pool = db::init_pool(dir.path()).await.expect("init pool");
+    let mut config = my_jcloud::config::AppConfig::default();
+    config.auth.proxy_mode = true;
+    config.server.data_dir = dir.path().to_path_buf();
+    my_jcloud::auth::users::create_user(
+        &pool,
+        &config,
+        "logsadmin",
+        "logsadmin@example.com",
+        "admin",
+    )
+    .await
+    .expect("create admin");
+    my_jcloud::auth::users::create_user(
+        &pool,
+        &config,
+        "notifuser",
+        "notifuser@example.com",
+        "user",
+    )
+    .await
+    .expect("create plain user");
+
+    let app = actix_web::test::init_service(
+        actix_web::App::new()
+            .app_data(actix_web::web::Data::new(pool.clone()))
+            .app_data(actix_web::web::Data::new(config.clone()))
+            .route(
+                "/admin/notifications",
+                actix_web::web::get().to(my_jcloud::web::admin::notifications::notifications_page),
+            )
+            .route(
+                "/admin/notifications/send",
+                actix_web::web::post().to(my_jcloud::web::admin::notifications::send_notification),
+            )
+            .route(
+                "/admin/notifications/delete",
+                actix_web::web::post()
+                    .to(my_jcloud::web::admin::notifications::delete_notification),
+            ),
+    )
+    .await;
+    let admin_headers = logs_admin_headers();
+
+    // Fresh page: empty history and the compose form.
+    let req = logs_get!("/admin/notifications", &admin_headers);
+    let res = actix_web::test::call_service(&app, req).await;
+    assert_eq!(res.status(), 200);
+    let body = String::from_utf8(actix_web::test::read_body(res).await.to_vec()).expect("utf8");
+    assert!(
+        body.contains("No notifications sent yet"),
+        "empty history must render the empty state"
+    );
+    assert!(
+        body.contains("All active users"),
+        "broadcast recipient option must render"
+    );
+
+    // Broadcast notification.
+    let form =
+        "title=Maintenance+window&body=The+server+reboots+at+02%3A00+UTC&level=warning&user_id=";
+    let req = logs_post!("/admin/notifications/send", &admin_headers, form);
+    let res = actix_web::test::call_service(&app, req).await;
+    assert_eq!(res.status(), 200);
+    let body = String::from_utf8(actix_web::test::read_body(res).await.to_vec()).expect("utf8");
+    assert!(
+        body.contains("Notification sent"),
+        "success message must render"
+    );
+    assert!(
+        body.contains("Maintenance window"),
+        "history must render the title"
+    );
+
+    let count_row = sqlx::query("SELECT COUNT(*) FROM user_notifications WHERE user_id IS NULL")
+        .fetch_one(&pool)
+        .await
+        .expect("count broadcasts");
+    let count: i64 = count_row.get(0);
+    assert_eq!(count, 1, "broadcast row must be stored with NULL user_id");
+
+    // Per-user notification.
+    let user_id_row = sqlx::query("SELECT id FROM users WHERE username = 'notifuser'")
+        .fetch_one(&pool)
+        .await
+        .expect("fetch user id");
+    let user_id: String = user_id_row.get(0);
+    let form = format!(
+        "title=Quota+warning&body=Your+quota+is+80%25+used&level=alert&user_id={}",
+        user_id
+    );
+    let req = logs_post!("/admin/notifications/send", &admin_headers, form);
+    let res = actix_web::test::call_service(&app, req).await;
+    assert_eq!(res.status(), 200);
+    let body = String::from_utf8(actix_web::test::read_body(res).await.to_vec()).expect("utf8");
+    assert!(
+        body.contains("notifuser"),
+        "target user must render in the history"
+    );
+
+    // Unknown severity -> 400.
+    let req = logs_post!(
+        "/admin/notifications/send",
+        &admin_headers,
+        "title=Maintenance+window&body=x&level=verbose"
+    );
+    let res = actix_web::test::call_service(&app, req).await;
+    assert_eq!(res.status(), 400, "unknown severity must be rejected");
+
+    // Delete the broadcast row.
+    let id_row = sqlx::query("SELECT id FROM user_notifications WHERE user_id IS NULL")
+        .fetch_one(&pool)
+        .await
+        .expect("fetch broadcast id");
+    let id: String = id_row.get(0);
+    let req = logs_post!(
+        "/admin/notifications/delete",
+        &admin_headers,
+        format!("id={}", id)
+    );
+    let res = actix_web::test::call_service(&app, req).await;
+    assert_eq!(res.status(), 200);
+    let body = String::from_utf8(actix_web::test::read_body(res).await.to_vec()).expect("utf8");
+    assert!(
+        body.contains("Notification deleted"),
+        "success message must render"
+    );
+    assert!(
+        !body.contains("Maintenance window"),
+        "deleted row must leave the history"
+    );
+
+    // Deleting a missing row -> 404.
+    let req = logs_post!(
+        "/admin/notifications/delete",
+        &admin_headers,
+        "id=does-not-exist"
+    );
+    let res = actix_web::test::call_service(&app, req).await;
+    assert_eq!(res.status(), 404, "missing notification must 404");
+
+    // Non-admin -> 403.
+    let user_headers = vec![
+        ("remote-user", "notifuser"),
+        ("remote-groups", "jcloud-users"),
+    ];
+    let req = logs_get!("/admin/notifications", &user_headers);
+    let res = actix_web::test::call_service(&app, req).await;
+    assert_eq!(res.status(), 403, "plain user must be forbidden");
+}

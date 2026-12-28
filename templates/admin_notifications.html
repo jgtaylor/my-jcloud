@@ -1,0 +1,117 @@
+{% extends "base.html" %}
+
+{% block title %}Notifications — my-jcloud{% endblock %}
+
+{% block breadcrumb %}
+<nav aria-label="Breadcrumb">
+    <ol class="flex flex-wrap items-center gap-gutter-xs">
+        <li class="inline-flex items-center gap-gutter-xs">
+            <a href="/files?dir=" class="inline-flex items-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low hover:text-light-on-surface dark:hover:text-dark-on-surface transition-colors duration-[100ms] ease-state-change">
+                <span class="material-symbols-outlined text-[18px] text-light-primary dark:text-dark-primary" aria-hidden="true">hard_drive</span>
+                <span class="font-body text-body-sm whitespace-nowrap">All Files</span>
+            </a>
+            <span class="material-symbols-outlined text-[16px] text-light-on-surface-variant dark:text-dark-on-surface-variant" aria-hidden="true">chevron_right</span>
+        </li>
+        <li class="inline-flex items-center gap-gutter-xs">
+            <a href="/admin" class="inline-flex items-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low hover:text-light-on-surface dark:hover:text-dark-on-surface transition-colors duration-[100ms] ease-state-change">
+                <span class="material-symbols-outlined text-[18px] text-light-primary dark:text-dark-primary" aria-hidden="true">admin_panel_settings</span>
+                <span class="font-body text-body-sm whitespace-nowrap">Admin</span>
+            </a>
+            <span class="material-symbols-outlined text-[16px] text-light-on-surface-variant dark:text-dark-on-surface-variant" aria-hidden="true">chevron_right</span>
+        </li>
+        <li aria-current="page" class="inline-flex items-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded bg-light-surface-container-low dark:bg-dark-surface-container-low">
+            <span class="font-label text-label-lg text-light-on-surface dark:text-dark-on-surface whitespace-nowrap">Notifications</span>
+        </li>
+    </ol>
+</nav>
+{% endblock %}
+
+{% block content %}
+{% include "partials/_admin_nav.html" %}
+
+<!-- Page heading -->
+<div class="flex flex-col gap-gutter-xs">
+    <h1 class="font-headline text-headline-lg text-light-on-surface dark:text-dark-on-surface text-balance">Notifications</h1>
+    <p class="font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant text-pretty">Send a notice to every active user or to one specific user. Severity controls the badge colour clients render.</p>
+</div>
+
+{% if !message.is_empty() %}
+<div id="notifications-message" role="status" class="rounded border border-light-primary dark:border-dark-primary bg-light-secondary-container dark:bg-dark-secondary-container px-gutter-lg py-gutter-md flex items-center gap-gutter-sm">
+    <span class="material-symbols-outlined text-[18px] text-light-on-secondary-container dark:text-dark-on-secondary-container" aria-hidden="true">check_circle</span>
+    <span class="font-body text-body-md text-light-on-secondary-container dark:text-dark-on-secondary-container">{{ message }}</span>
+</div>
+{% endif %}
+
+<!-- Compose -->
+<section aria-label="Compose a notification" class="rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest p-gutter-lg flex flex-col gap-gutter-md">
+    <h2 class="font-headline text-headline-sm text-light-on-surface dark:text-dark-on-surface">Compose a notification</h2>
+    <form method="post" action="/admin/notifications/send" class="flex flex-col gap-gutter-md">
+        <label class="flex flex-col gap-gutter-xs">
+            <span class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Title</span>
+            <input type="text" name="title" required maxlength="128" class="rounded border border-light-outline dark:border-dark-outline bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest px-gutter-md py-gutter-sm font-body text-body-md text-light-on-surface dark:text-dark-on-surface">
+        </label>
+        <label class="flex flex-col gap-gutter-xs">
+            <span class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Body</span>
+            <textarea name="body" required rows="3" class="rounded border border-light-outline dark:border-dark-outline bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest px-gutter-md py-gutter-sm font-body text-body-md text-light-on-surface dark:text-dark-on-surface"></textarea>
+        </label>
+        <div class="flex flex-wrap items-end gap-gutter-md">
+            <label class="flex flex-col gap-gutter-xs">
+                <span class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Recipient</span>
+                <select name="user_id" class="rounded border border-light-outline dark:border-dark-outline bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest px-gutter-md py-gutter-sm font-body text-body-md text-light-on-surface dark:text-dark-on-surface">
+                    <option value="">All active users</option>
+                    {% for user in users %}
+                    <option value="{{ user.id }}">{{ user.username }}</option>
+                    {% endfor %}
+                </select>
+            </label>
+            <label class="flex flex-col gap-gutter-xs">
+                <span class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Severity</span>
+                <select name="level" class="rounded border border-light-outline dark:border-dark-outline bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest px-gutter-md py-gutter-sm font-body text-body-md text-light-on-surface dark:text-dark-on-surface">
+                    <option value="info">info</option>
+                    <option value="warning">warning</option>
+                    <option value="alert">alert</option>
+                </select>
+            </label>
+            <button type="submit" class="inline-flex items-center gap-gutter-xs rounded bg-light-primary dark:bg-dark-primary px-gutter-lg py-gutter-sm font-label text-label-lg text-light-on-primary dark:text-dark-on-primary hover:opacity-90 transition-opacity duration-[100ms] ease-state-change">
+                <span class="material-symbols-outlined text-[18px]" aria-hidden="true">send</span>
+                Send notification
+            </button>
+        </div>
+    </form>
+</section>
+
+<!-- Dispatch history -->
+<section aria-label="Dispatch history" class="flex flex-col gap-gutter-lg">
+    <h2 class="font-headline text-headline-sm text-light-on-surface dark:text-dark-on-surface">Dispatch history</h2>
+    {% if notifications.is_empty() %}
+    <div class="rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest p-gutter-lg">
+        <p class="font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant">No notifications sent yet.</p>
+    </div>
+    {% endif %}
+    {% for note in notifications %}
+    <div class="rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest p-gutter-lg flex items-start justify-between gap-gutter-md">
+        <div class="flex flex-col gap-gutter-xs">
+            <div class="flex items-center gap-gutter-sm">
+                <h3 class="font-headline text-headline-sm text-light-on-surface dark:text-dark-on-surface">{{ note.title }}</h3>
+                {% if note.level == "alert" %}
+                <span class="rounded bg-light-error-container dark:bg-dark-error-container px-gutter-sm py-gutter-xs font-label text-label-sm text-light-on-error-container dark:text-dark-on-error-container">{{ note.level }}</span>
+                {% else if note.level == "warning" %}
+                <span class="rounded bg-light-tertiary-container dark:bg-dark-tertiary-container px-gutter-sm py-gutter-xs font-label text-label-sm text-light-on-tertiary-container dark:text-dark-on-tertiary-container">{{ note.level }}</span>
+                {% else %}
+                <span class="rounded bg-light-surface-container-high dark:bg-dark-surface-container-high px-gutter-sm py-gutter-xs font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">{{ note.level }}</span>
+                {% endif %}
+            </div>
+            <p class="font-body text-body-md text-light-on-surface dark:text-dark-on-surface">{{ note.body }}</p>
+            <p class="font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">To: {{ note.target }} · {{ note.created_at }}</p>
+        </div>
+        <form method="post" action="/admin/notifications/delete" onsubmit="return confirm('Delete this notification?');">
+            <input type="hidden" name="id" value="{{ note.id }}">
+            <button type="submit" class="inline-flex items-center gap-gutter-xs rounded border border-light-outline dark:border-dark-outline px-gutter-md py-gutter-xs font-label text-label-md text-light-error dark:text-dark-error hover:bg-light-error-container dark:hover:bg-dark-error-container transition-colors duration-[100ms] ease-state-change" aria-label="Delete {{ note.title }}">
+                <span class="material-symbols-outlined text-[18px]" aria-hidden="true">delete</span>
+                Delete
+            </button>
+        </form>
+    </div>
+    {% endfor %}
+</section>
+{% endblock %}
