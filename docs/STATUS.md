@@ -59,8 +59,12 @@
 ## Backlog (after batch 2)
 
 - **ACTIVE: web-UI overhaul + admin analytics** —
-  `planning/WEBUI-OVERHAUL-2026-12-27-PLAN.md` (FEATURE_TRIAGE W1–W6);
-  two agents in worktrees off a Phase 0 foundation commit.
+  `planning/WEBUI-OVERHAUL-2026-12-27-PLAN.md` (FEATURE_TRIAGE W1–W6).
+  Phase 0 + A1–A5 DONE on `work/web-files-overhaul` (`874e460`, `8098c92`,
+  `a36369d`, `15d2582`, `b78308c`, `90702dc`); B1–B6 DONE on
+  `work/admin-analytics-and-stubs` (`ae5265a`…`980c096`). Remaining:
+  A6–A10, B7, Phase 2 merge. Gate green at `90702dc`: 238 passed /
+  1 ignored, clippy + fmt clean.
 - FEATURE_TRIAGE (ON HOLD per user 2026-12-27): D10, D12-remainder, D13,
   D14, D16 versioning, D17 file drop, D19, D20 feed, D21, D22, D23;
   remaining V5 on-device observations (avatar/search/dashboard).
