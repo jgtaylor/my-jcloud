@@ -59,7 +59,7 @@
 ## Backlog (after batch 2)
 
 - **ACTIVE: web-UI overhaul + admin analytics** —
-  `planning/WEBUI-OVERHAUL-2026-12-27-PLAN.md` (FEATURE_TRIAGE W1–W6).
+  `history/plans/WEBUI-OVERHAUL-2026-12-27-PLAN.md` (FEATURE_TRIAGE W1–W6).
   Phase 0 + A1–A10 DONE on `work/web-files-overhaul` (`874e460`…`2598bac`;
   A6 `ca83d96`, A7 `d3c7acd`, A8 `1c6eed4`, A9 `7c271b2`, A10 `2598bac`);
   B1–B6 DONE on `work/admin-analytics-and-stubs` (`ae5265a`…`980c096`).

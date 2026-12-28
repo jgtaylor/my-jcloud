@@ -362,7 +362,7 @@ degrades a core feature; the rest fix documented-but-unwired behavior.
 
 ### Web UI overhaul + admin analytics (added 2026-12-27)
 
-Execution vehicle: `docs/planning/WEBUI-OVERHAUL-2026-12-27-PLAN.md`
+Execution vehicle: `docs/history/plans/WEBUI-OVERHAUL-2026-12-27-PLAN.md` (archived, DONE)
 (two parallel agents in worktrees off a Phase 0 foundation commit; per-task
 tracker in that file). These triage entries track the *features*; the plan
 tracks the *execution*.
