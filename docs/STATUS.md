@@ -17,9 +17,8 @@
   expected posture. 0.1.0-25 wire verification (2026-12-27): PROPFIND 207
   38/38 canonical `oc:id`; chunked upload 201 + `OC-FileID` byte-match;
   login lockout 20/5min.
-- Desktop client (mirall 35.0.7daily) syncing against production (now
-  0.1.0-26); iOS client compatibility preserved (WebDAV + Photos/albums +
-  OCS v2).
+- Desktop client (mirall 35.0.7daily) syncing against production
+  (0.1.0-26); iOS compatibility preserved (WebDAV + Photos/albums + OCS v2).
 
 ## Hardening batch 2 (2026-12-27) — DONE
 
@@ -80,6 +79,8 @@
   telemetry rows + middleware kill switch.
 - Packaged + deployed: 0.1.0-26 (`2822677`) on cloud1 2026-12-28 with a
   verified pre-upgrade DB backup.
+- IRL click-through (0.1.0-26): F-1–F-4 recorded in `history/IRL_TESTS.md`;
+  F-4 fixed `76c82d6` (gate 265/0/1); F-1/F-2/F-3 open.
 
 ## Backlog (after the web-UI overhaul)
 
@@ -95,7 +96,6 @@
 - Gate: `cargo test --workspace` (plain `cargo test` skips `jcloud-media`),
   `cargo clippy --workspace --all-targets` 0 warnings, `cargo fmt --check`.
 - New `migrations/*.sql` needs `touch src/lib.rs` for `sqlx::migrate!`.
-- Commit messages with embedded quotes: `git commit -F <file>`; never
-  `git add -A`.
+- Commit messages with embedded quotes: `git commit -F <file>`; never `git add -A`.
 - Docs: reference docs carry `Last verified:`; finished plans move to
   `history/plans/`; history is append-only.
