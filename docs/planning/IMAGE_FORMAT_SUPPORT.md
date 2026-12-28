@@ -53,9 +53,13 @@ ever appear.
   only (all 97 tree files carry legacy RGB24+mask elements, so
   `jp2io`/hayro-jpeg2000 stays off for binary budget): largest
   non-mask entry, alpha mask composited; IRL-verified 2026-12-28.
-- **IF-2. PSD/PSB (64 files)** — `ag-psd` 0.3 (pure Rust, from-scratch
-  port of the ag-psd TypeScript library; lazy decode; flattened
-  composite via `get_composite_image_data`). Small.
+- **IF-2. PSD/PSB (64 files) — DONE `621ca83`** — `ag-psd` 0.3 (pure Rust,
+  from-scratch port of the ag-psd TypeScript library; lazy decode;
+  flattened composite via `get_composite_image_data`). Landed as
+  `crates/jcloud-media/src/psd.rs`: 8BPS header guard + 400 MP cap
+  before allocation, visible-layers composite with `use_raw_data`,
+  guard-not-error (None → 404); `psd`/`psb` in RECOGNIZED_EXTS;
+  IRL-verified 2026-12-28.
 - **IF-3. XCF (3 files) — DONE `e4897d4`** — landed with `xcf` 0.4
   (pure Rust, Unlicense; byteorder + derive-error only): header
   pre-checks (magic, RGB colour type, 400 MP bound) answer `None` → 404
@@ -72,9 +76,15 @@ ever appear.
   `zip` dep (shared with the folder-download path): `mergedimage.png`
   with `preview.png` fallback, 400 MP recorded-dimension guard before
   decode; layers/animation ignored by design; IRL-verified 2026-12-28.
-- **IF-5. DNG (2 files)** — `rawloader` 0.37 (pure-Rust LibRaw port,
-  **LGPL-2.1** — note for packaging) or `zenraw` 0.3 (pure-Rust
-  DNG/RAW, scene-referred f32 output). Small.
+- **IF-5. DNG (2 files) — DONE `621ca83`** — no new decoder needed:
+  `exif::tiff_embedded_jpeg` (`5c1eecb`) already extracts the
+  baseline-JPEG strip from phone DNGs. The original candidates are
+  superseded — rawloader 0.37 panics on the tree's Apple strips
+  (`ljpeg: sof.precision 10`; LGPL-2.1) and zenraw 0.3 needs rust
+  1.93 > MSRV 1.89. New in-crate test builds the big-endian IFD0 +
+  single-strip shape synthetically and decodes end-to-end; the same
+  commit's EXIF-orientation fix corrects the sideways DNG thumbs
+  (both tree DNGs are orientation 6). IRL-verified 2026-12-28.
 - **IF-6. PPM/PBM/PGM (1 file) — DONE `8c39ef8`** — enable the `pnm` feature on the
   existing `image` dep. One line. Landed as one feature-list entry;
   IRL-verified 2026-12-28.
@@ -139,6 +149,7 @@ ever appear.
 ## Definition of done (per item)
 
 Format knowledge lands in `crates/jcloud-media` (decode dispatch +
-`media_kind` classification + thumbnail path); the public-item count
-stays at five; `cargo test --workspace` green; one IRL check that the
-new format thumbnails in the web UI.
+`media_kind` classification + thumbnail path); public-surface additions
+stay rare and are recorded in `docs/reference/MEDIA_CRATE.md` §3 (eight
+items as of `621ca83`); `cargo test --workspace` green; one IRL check that
+the new format thumbnails in the web UI.
