@@ -325,8 +325,11 @@ degrades a core feature; the rest fix documented-but-unwired behavior.
   per-file cap (`retention.versions_per_file`, 30) plus a cap at
   `retention.versions_space_percent` (50) of free space, evicted lazily,
   oldest-first; OCS v2 `apps/files` versions list/download/restore.
-- **D17. File Drop (upload-only public links)** — the shares table has no
-  upload flag; a Web-UI workflow feature.
+- **D17. File Drop (upload-only public links)** — **DONE** (`188fc23`):
+  `upload_only` flag (migration 0015); the landing page renders an upload
+  form; anonymous `POST /s/{token}/upload` (write target pinned by
+  `locked_target`, owner quota); listing/downloads refuse with 403;
+  share modal toggle; OCS `publicUpload`/`public_upload` parity.
 - **D18. Favorites (`oc:favorite` + PROPPATCH)** — **DONE** (`028fdf2`):
   PROPPATCH toggles `oc:favorite`; `propstat` emits it; REPORT
   `oc:filter-files` filters on it (migration 0005). See CS2 in

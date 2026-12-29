@@ -2,13 +2,15 @@
 
 > **Status:** REFERENCE · edit in place, keep in sync with code.
 > **Authoritative for:** every HTTP endpoint and its JSON/XML contract.
-> **Last verified:** 2026-12-29 · commit `8f35384` (main; D16 — file
-> versioning: DAV PUT overwrites snapshot to `files_versions/`, quota-charged,
-> per-file + %-of-free-space retention, OCS v2 versions list/download/restore).
-> Previous: 2026-12-29 · `cd0775c` (D14 — MOVE/COPY honour `Overwrite: F` →
-> 412 onto existing destinations); `136f8ae` (D13 — propstat emits
-> `<oc:checksums>` + `d:quota-*`; `OC-Checksum` PUT header stored);
-> `a15a03b` (D12); `1adb061` (D4 error-code alignment).
+> **Last verified:** 2026-12-29 · commit `188fc23` (main; D17 — file drop:
+> upload-only public links, `POST /s/{token}/upload`, OCS `publicUpload`).
+> Previous: 2026-12-29 · `8f35384` (D16 — file versioning: DAV PUT
+> overwrites snapshot to `files_versions/`, quota-charged, per-file +
+> %-of-free-space retention, OCS v2 versions list/download/restore);
+> `cd0775c` (D14 — MOVE/COPY honour `Overwrite: F` → 412 onto existing
+> destinations); `136f8ae` (D13 — propstat emits `<oc:checksums>` +
+> `d:quota-*`; `OC-Checksum` PUT header stored); `a15a03b` (D12);
+> `1adb061` (D4 error-code alignment).
 
 This document is the authoritative inventory of every HTTP surface `my-jcloud`
 exposes, with request/response details for the endpoints that carry structured
@@ -294,15 +296,19 @@ renders the folder listing; otherwise the single-file card is shown.
 
 | Endpoint | Purpose |
 | --- | --- |
-| `GET /s/{token}` | Share landing page. File shares: password form when protected, download button otherwise (expiry/download-count shown). Folder shares: unlocked — server-rendered top-level listing, one "Download Folder (ZIP)" button; protected — password form. |
+| `GET /s/{token}` | Share landing page. File shares: password form when protected, download button otherwise (expiry/download-count shown). Folder shares: unlocked — server-rendered top-level listing, one "Download Folder (ZIP)" button; protected — password form. Upload-only (file-drop) shares render an upload form instead of any listing. |
 | `POST /s/{token}` | Folder-share unlock: urlencoded `password=` form field. On success the listing renders and an HttpOnly `mj_share_<token>` cookie is set (scoped to `Path=/s/<token>`) so later child requests stay unlocked. Wrong password re-shows the form. |
 | `GET /s/{token}?password=<pw>` | File/folder unlock via query; sets the same unlock cookie when the share is protected. |
 | `GET /s/{token}/children?dir=<rel>` | One directory level of a folder share as an HTML fragment (folder page lazy-loads each subfolder into it). Empty `dir` = the share root. Jail-contained; 400 when `dir` is not a directory. |
 | `GET/POST /s/{token}/download` | File shares stream their single file (ranges supported; 403 password required). Folder shares stream the file at `?path=<rel-within-the-share>` (jail-contained, 400 when the path is a folder); without `path` the browser is redirected (302) to the listing. Password: `?password=`, POST body, or the unlock cookie. |
 | `GET /s/{token}/download.zip` | Folder shares only: the whole tree as a STORE-only zip, streamed (zip64 when needed, symlinks skipped). 400 for file shares; 403/410 as above. |
+| `POST /s/{token}/upload` | Upload-only (file-drop) shares: anonymous multipart upload (`file` field; a client `dir` field is ignored — the write target is pinned to the drop folder). Bytes stage through the owner's scratch dir, are quota-checked and committed against the owner's tree/quota (folder share → into the shared folder; file share → next to it). 403 unless the share is upload-only; 410 when expired; 403 while a password share is still locked (unlock via the landing-page cookie or `?password=`, not the multipart body). |
 
 A download (root file, child file, or folder zip) increments the share's
-`download_count`. Expired shares are `410 Gone` everywhere.
+`download_count`. Expired shares are `410 Gone` everywhere. Upload-only
+shares (`public_shares.upload_only`, migration 0015, D17 `188fc23`) refuse
+`/children` (message fragment), `/download` and `/download.zip` with 403 —
+the existing contents stay hidden; only uploads are accepted.
 
 ## 4. WebDAV, OCS, discovery, Login Flow
 
@@ -420,8 +426,10 @@ A download (root file, child file, or folder zip) increments the share's
   management for the iOS share sheet (CS9, `103b42f`), over
   `public_shares` keyed by the numeric `seq` id (migration 0007). POST
   form fields are camelCase (`path`, `shareType`, `password`,
-  `expireDate`); PUT sets or removes attributes (an empty `password` or
-  `expireDate` clears that column; absent fields are left untouched);
+  `expireDate`, `publicUpload`); the share JSON reports `public_upload`
+  (D17, `188fc23`); PUT sets or removes attributes (an empty `password`
+  or `expireDate` clears that column; `publicUpload` sets/clears the
+  file-drop flag; absent fields are left untouched);
   DELETE revokes the share (second DELETE → 404). User/group share types
   answer an OCS error (not supported server-side).
 - `/ocs/v2.php/apps/notifications/api/v2/push` (`POST`/`PUT`) and

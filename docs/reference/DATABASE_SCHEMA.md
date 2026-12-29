@@ -251,7 +251,10 @@ memberships keyed on `rel_path` around it (`albums::snapshot_memberships`
 before re-inserting.
 
 ### `public_shares`
-Supports Nextcloud-compatible read-only public link sharing (`/s/<token>`) for files and folders.
+Supports Nextcloud-compatible public link sharing (`/s/<token>`) for files
+and folders — read-only links, or upload-only "file drop" links
+(`upload_only`, migration 0015, D17 `188fc23`) that accept anonymous
+uploads and hide the existing contents.
 
 ```sql
 CREATE TABLE public_shares (
@@ -280,6 +283,20 @@ UPDATE public_shares SET seq = (
 );
 CREATE UNIQUE INDEX idx_public_shares_seq ON public_shares(seq);
 ```
+
+Migration `0015_public_shares_upload_only.sql` adds the D17 file-drop
+flag:
+
+```sql
+ALTER TABLE public_shares ADD COLUMN upload_only INTEGER NOT NULL DEFAULT 0;
+```
+
+`upload_only = 1` turns the link into a file drop: the landing page
+renders an upload form, `POST /s/{token}/upload` accepts anonymous
+multipart uploads (target pinned server-side, charged to the owner's
+quota), and the listing/download endpoints refuse with 403. The OCS
+shares API reads/writes it as `public_upload`/`publicUpload` (D17,
+`188fc23`).
 
 `seq` is the numeric id the OCS shares API (`files_sharing/api/v1/shares`)
 keys shares by (CS9, `103b42f`). All client-facing insert paths assign it
