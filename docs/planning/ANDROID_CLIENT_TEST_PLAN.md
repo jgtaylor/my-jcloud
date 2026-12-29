@@ -18,15 +18,15 @@ and decide whether it is a server defect, a client quirk, or out of scope.
 
 ## Prerequisites (before starting)
 
-- [ ] Note the Android app version (Settings → About) and the device
+- [X] Note the Android app version (Settings → About) and the device
       Android version. Pin both here — wire-contract conclusions must
       target the shipped version, not `main`.
-      - App version: `______` · Android: `______`
-- [ ] Decide which account to connect (`jgtaylor` or `milan`).
-- [ ] Server journal recording window: note the start time so the journal
+      - App version: `35.11` · Android: `12`
+- [X] Account to connect will be `bob`.
+- [X] Server journal recording window: note the start time so the journal -- 16:53 29-DEC-2026
       can be pulled with `--since` afterwards.
-- [ ] One small test file (< 1 MB) and one larger file (~100 MB, to touch
-      chunked upload — `bigfilechunking=true` is advertised).
+- [X] One small test file (< 1 MB) and one larger file (~100 MB, to touch
+      chunked upload — `bigfilechunking=true` is advertised). -- All files in `~/tmp` are available for testing.
 
 ## Evidence collection
 
