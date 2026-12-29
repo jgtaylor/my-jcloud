@@ -2,9 +2,12 @@
 
 > **Status:** REFERENCE · edit in place, keep in sync with code.
 > **Authoritative for:** the SQLite schema — tables, indexes, migration order.
-> **Last verified:** 2026-12-29 · commit `136f8ae` (main; D13 — migration
-> 0013 adds `files_metadata.checksum`, documented in §2).
-> Previous: 2026-12-28 · `54fee9f` (web-UI overhaul — migration 0011
+> **Last verified:** 2026-12-29 · commit `e2b8f6f` (main; D20 — migration
+> 0016 adds the activity-feed columns/indexes on `lifecycle_audit_log`,
+> documented in §4).
+> Previous: 2026-12-29 · `136f8ae` (D13 — migration 0013 adds
+> `files_metadata.checksum`, documented in §2); 2026-12-28 · `54fee9f`
+> (web-UI overhaul — migration 0011
 > tables documented in §4; new cascade targets added to §5); `944415a` +
 > `6d39844` (hardening batch 2 — migration 0009 drops two shadowed indexes;
 > migration 0010 adds `idx_files_search_sort` backing the SEARCH ORDER BY).
@@ -375,6 +378,13 @@ CREATE TABLE lifecycle_audit_log (
 CREATE INDEX idx_audit_target ON lifecycle_audit_log(target_username);
 ```
 
+Migration 0016 (D20, `e2b8f6f`) adds three nullable columns for the
+activity feed: `object_type TEXT`, `object_id INTEGER`,
+`object_name TEXT` — file-event rows carry `object_type = 'files'` plus
+the file's `file_id` and path; user-lifecycle rows keep NULLs and stay
+out of the feed. Two further indexes back feed queries:
+`idx_audit_actor (actor_username)` and `idx_audit_object (object_id)`.
+
 Actions written by the running server today:
 
 - `ONBOARD` — user provisioned (actor `system`).
@@ -383,6 +393,11 @@ Actions written by the running server today:
 - `USER_EDIT` — profile/role/status/quota edit from the Admin Console's edit
   page (`/admin/edit`) or the Settings self-profile form; `details_json`
   contains e.g. `{"role": {"from": "admin", "to": "user"}}` per changed field.
+- `file_created` / `file_changed` / `file_deleted` / `file_renamed` /
+  `file_restored` / `file_shared` — file-lifecycle events recorded at the
+  DAV PUT/DELETE/MOVE/COPY, web-upload commit, version-restore and
+  share-creation sites (`src/db/activity.rs`; the OCS v2 activity feed
+  reads only these).
 
 ---
 

@@ -2,9 +2,12 @@
 
 > **Status:** REFERENCE · edit in place, keep in sync with code.
 > **Authoritative for:** every HTTP endpoint and its JSON/XML contract.
-> **Last verified:** 2026-12-29 · commit `188fc23` (main; D17 — file drop:
-> upload-only public links, `POST /s/{token}/upload`, OCS `publicUpload`).
-> Previous: 2026-12-29 · `8f35384` (D16 — file versioning: DAV PUT
+> **Last verified:** 2026-12-29 · commit `e2b8f6f` (main; D20 — activity
+> feed: OCS v2 `apps/activity/api/v2/activity` endpoints over
+> `lifecycle_audit_log` file-event rows, migration 0016).
+> Previous: 2026-12-29 · `188fc23` (D17 — file drop: upload-only public
+> links, `POST /s/{token}/upload`, OCS `publicUpload`); `8f35384` (D16 —
+> file versioning: DAV PUT
 > overwrites snapshot to `files_versions/`, quota-charged, per-file +
 > %-of-free-space retention, OCS v2 versions list/download/restore);
 > `cd0775c` (D14 — MOVE/COPY honour `Overwrite: F` → 412 onto existing
@@ -432,9 +435,27 @@ the existing contents stay hidden; only uploads are accepted.
   file-drop flag; absent fields are left untouched);
   DELETE revokes the share (second DELETE → 404). User/group share types
   answer an OCS error (not supported server-side).
-- `/ocs/v2.php/apps/notifications/api/v2/push` (`POST`/`PUT`) and
-  `/ocs/v2.php/apps/activity/api/v2/activity/{tail}` (`GET`) — stubs
-  answering protocol-valid empty OCS data (no push/activity backend).
+- `/ocs/v2.php/apps/notifications/api/v2/push` (`POST`/`PUT`) — stub
+  answering protocol-valid empty OCS data (no push backend).
+- `/ocs/v2.php/apps/activity/api/v2/activity` (bare) and
+  `/ocs/v2.php/apps/activity/api/v2/activity/{tail}` (`GET`) — the
+  activity feed (D20, `e2b8f6f`), served from file-event rows in
+  `lifecycle_audit_log` (migration 0016 adds indexed `object_type`/
+  `object_id`/`object_name`). Tails: `filters` (the filter menu),
+  `filter` (per-file history via `object_type`/`object_id` query
+  params), or a filter name (`all`, `self`, `by` + `user`, `files`,
+  `files_favorites`, `files_sharing`); the bare path is the global
+  feed. OCS JSON envelope; items carry `activity_id`, integer
+  unix-second `timestamp`, `type` (`file_created`/`file_changed`/
+  `file_deleted`/`file_renamed`/`file_restored`/`file_shared`),
+  `subject`/`subject_rich`/`message`/`message_rich`, `object_type`,
+  `object_id` and `metadata`; `previews` is always an empty array
+  (icon fallback client-side) although capabilities advertise
+  `activity.apiv2 = ["filters", "previews", "rich-strings"]`. The page's
+  lowest `activity_id` is returned in the `X-Activity-Last-Given`
+  response header and fed back as `?since=` for older history; an empty
+  feed answers 200 with empty data. Authenticated like other OCS calls
+  (Basic/app-password or proxy headers).
 - `/ocs/v1.php|v2.php/cloud/user` — the authenticated user's profile (OCS
   envelope). Wire format negotiated exactly like the real server
   (`IRequest::getFormat`): `?format=json|xml` wins, else the first

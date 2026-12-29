@@ -335,10 +335,15 @@ degrades a core feature; the rest fix documented-but-unwired behavior.
   `oc:filter-files` filters on it (migration 0005). See CS2 in
   `docs/planning/CLIENT_API_GAPS.md`.
 - **D20. Activity feed** — extend the underused `lifecycle_audit_log`
-  (`migrations:100`; only ONBOARD rows are written today). — **partial**
-  (re-verified at `388b3e1`): the log now receives `ONBOARD`,
-  `SET_PASSWORD`, and `USER_EDIT` rows (`src/auth/users.rs`, `f10f4d9`);
-  no feed surface reads it yet.
+  (`migrations:100`; only ONBOARD rows are written today). — **DONE**
+  (`e2b8f6f`): OCS v2 feed over file-event rows (migration 0016 adds
+  indexed `object_type`/`object_id`/`object_name`); global/self/by/files/
+  files_favorites/files_sharing filters, per-file `filter` history,
+  `filters` menu, `X-Activity-Last-Given` + `?since=` pagination;
+  capabilities advertise `activity.apiv2`; write sites at DAV
+  PUT/DELETE/MOVE/COPY, web-upload commit, version restore and share
+  creation. (Earlier partial state, re-verified at `388b3e1`: the log
+  received `ONBOARD`/`SET_PASSWORD`/`USER_EDIT` rows, `f10f4d9`.)
 - **D21. File locking (LOCK/UNLOCK + `d:lockdiscovery`)** — advisory only;
   client resolves conflicts itself and never probes locks while
   `files.locking` is unadvertised. (**UNVERIFIED:** desktop still reads
