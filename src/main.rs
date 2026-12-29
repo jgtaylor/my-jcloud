@@ -524,6 +524,8 @@ async fn run() -> anyhow::Result<()> {
             .service(web::resource("/admin/user").route(web::post().to(ui::admin::create_user)))
             .service(web::resource("/admin/offboard").route(web::post().to(ui::admin::offboard)))
             .service(web::resource("/admin/onboard").route(web::post().to(ui::admin::onboard)))
+            .service(web::resource("/admin/archive").route(web::post().to(ui::admin::archive)))
+            .service(web::resource("/admin/purge").route(web::post().to(ui::admin::purge)))
             .service(web::resource("/admin/reindex").route(web::post().to(ui::admin::reindex)))
             .service(
                 web::resource("/admin/password").route(web::post().to(ui::admin::set_password)),

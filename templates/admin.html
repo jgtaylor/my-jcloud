@@ -246,7 +246,20 @@
                                     class="inline-flex items-center justify-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-error-container dark:hover:bg-dark-error-container hover:text-light-error dark:hover:text-dark-error transition-colors duration-[100ms] ease-state-change">
                                 <span class="font-label text-label-md whitespace-nowrap">Offboard</span>
                             </button>
-                            {% else %}
+                            {% else if row.status == "offboarding" %}
+                            <button type="button" hx-target="body" hx-post="/admin/archive" hx-vals='{"id": "{{ row.id }}"}'
+                                    class="inline-flex items-center justify-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high transition-colors duration-[100ms] ease-state-change">
+                                <span class="font-label text-label-md whitespace-nowrap">Archive</span>
+                            </button>
+                            <button type="button" hx-target="body" hx-post="/admin/onboard" hx-vals='{"id": "{{ row.id }}"}'
+                                    class="inline-flex items-center justify-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high transition-colors duration-[100ms] ease-state-change">
+                                <span class="font-label text-label-md whitespace-nowrap">Re-enable</span>
+                            </button>
+                            {% else if row.status == "archived" %}
+                            <button type="button" hx-target="body" hx-post="/admin/purge" hx-vals='{"id": "{{ row.id }}"}'
+                                    class="inline-flex items-center justify-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-error-container dark:hover:bg-dark-error-container hover:text-light-error dark:hover:text-dark-error transition-colors duration-[100ms] ease-state-change">
+                                <span class="font-label text-label-md whitespace-nowrap">Purge</span>
+                            </button>
                             <button type="button" hx-target="body" hx-post="/admin/onboard" hx-vals='{"id": "{{ row.id }}"}'
                                     class="inline-flex items-center justify-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high transition-colors duration-[100ms] ease-state-change">
                                 <span class="font-label text-label-md whitespace-nowrap">Re-enable</span>

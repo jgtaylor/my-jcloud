@@ -9295,3 +9295,53 @@ async fn dav_lock_classic_rfc4918() {
 
     server._handle.abort();
 }
+
+/// D23: the suspend step of offboarding rejects the user's app password on
+/// the WebDAV channel — the status gate applies to every auth channel.
+#[actix_web::test]
+async fn dav_offboarding_user_forbidden() {
+    let data_dir = temp_data_dir("dav-offboarding");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let (username, password, user_id) = seed_user(&server, "suspendme").await;
+    let pool = db::init_pool(&server.data_dir).await.expect("second pool");
+    // Suspend step: flip to `offboarding` (the offboard handler's status flip).
+    sqlx::query("UPDATE users SET status = 'offboarding' WHERE id = ?")
+        .bind(&user_id)
+        .execute(&pool)
+        .await
+        .expect("suspend");
+    let auth = basic(&username, &password);
+    let (status, body) = http(
+        server.addr,
+        "GET",
+        &format!("/remote.php/dav/files/{username}/hello.txt"),
+        &[(auth.0.as_str(), auth.1.as_str())],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 403, "offboarding user forbidden on DAV");
+    let text = String::from_utf8_lossy(&body);
+    assert!(
+        text.contains("not active"),
+        "body explains the gate: {text}"
+    );
+
+    // Re-enabling restores access (the file itself does not exist → 404,
+    // which proves the auth gate let the request through).
+    sqlx::query("UPDATE users SET status = 'active' WHERE id = ?")
+        .bind(&user_id)
+        .execute(&pool)
+        .await
+        .expect("re-enable");
+    let (status, _) = http(
+        server.addr,
+        "GET",
+        &format!("/remote.php/dav/files/{username}/hello.txt"),
+        &[(auth.0.as_str(), auth.1.as_str())],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 404, "active user reaches the resource");
+
+    server._handle.abort();
+}

@@ -108,24 +108,28 @@ pub struct UserActionForm {
     id: String,
 }
 
-/// `POST /admin/offboard` — archive the user's files and disable the account.
+/// `POST /admin/offboard` — suspend step of the offboarding lifecycle
+/// (D23): `active` → `offboarding`, and every app password is revoked so
+/// connected desktop/mobile clients drop at their next request.
+/// Archiving is a separate admin action (`POST /admin/archive`).
 pub async fn offboard(
     req: HttpRequest,
     pool: web::Data<sqlx::SqlitePool>,
     config: web::Data<AppConfig>,
     form: web::Form<UserActionForm>,
 ) -> HttpResponse {
-    if let Err(err) = require_admin(&req, pool.get_ref(), &config).await {
-        return ui_auth_error(err, &req);
-    }
-    let user: Option<(String, String)> =
-        sqlx::query_as("SELECT id, username FROM users WHERE id = ?")
+    let actor = match require_admin(&req, pool.get_ref(), &config).await {
+        Ok(actor) => actor,
+        Err(err) => return ui_auth_error(err, &req),
+    };
+    let user: Option<(String, String, String)> =
+        sqlx::query_as("SELECT id, username, status FROM users WHERE id = ?")
             .bind(&form.id)
             .fetch_optional(pool.get_ref())
             .await
             .ok()
             .flatten();
-    let Some((user_id, username)) = user else {
+    let Some((user_id, username, status)) = user else {
         return load_and_render(
             &req,
             pool.get_ref(),
@@ -135,67 +139,300 @@ pub async fn offboard(
         )
         .await;
     };
-
-    let result = archive_user(&config, &user_id, &username).await;
+    if status != "active" {
+        return load_and_render(
+            &req,
+            pool.get_ref(),
+            &config,
+            format!("'{username}' is not active (status: {status}) — nothing to offboard"),
+            true,
+        )
+        .await;
+    }
+    let result: Result<(), AppError> = async {
+        sqlx::query(
+            "UPDATE users SET status = 'offboarding', offboarded_at = ?, updated_at = ? \
+             WHERE id = ?",
+        )
+        .bind(users::now_utc())
+        .bind(users::now_utc())
+        .bind(&user_id)
+        .execute(pool.get_ref())
+        .await?;
+        // Spec step 1: revoke all app passwords — connected Nextcloud
+        // desktop/mobile clients drop at their next request.
+        sqlx::query("DELETE FROM app_passwords WHERE user_id = ?")
+            .bind(&user_id)
+            .execute(pool.get_ref())
+            .await?;
+        Ok(())
+    }
+    .await;
     match result {
-        Ok((archive_path, checksum)) => {
-            // triage #12: propagate the archive-record and status writes —
-            // the admin must not see "offboarded" while the user stays
-            // `active`, the archive row is missing, or it is recorded at
-            // size 0 for a real archive.
-            let write_result: Result<(), AppError> = async {
-                let size = std::fs::metadata(&archive_path)?.len() as i64;
-                sqlx::query(
-                    "INSERT INTO user_archives (id, user_id, username, archive_path, sha256_checksum, size_bytes, created_at) \
-                     VALUES (?, ?, ?, ?, ?, ?, ?)",
-                )
-                .bind(uuid::Uuid::now_v7().to_string())
-                .bind(&user_id)
-                .bind(&username)
-                .bind(archive_path.to_string_lossy().to_string())
-                .bind(checksum)
-                .bind(size)
-                .bind(crate::auth::users::now_utc())
-                .execute(pool.get_ref())
-                .await?;
-                sqlx::query(
-                    "UPDATE users SET status = 'offboarded', offboarded_at = ?, updated_at = ? WHERE id = ?",
-                )
-                .bind(crate::auth::users::now_utc())
-                .bind(crate::auth::users::now_utc())
-                .bind(&user_id)
-                .execute(pool.get_ref())
-                .await?;
-                Ok(())
-            }
-            .await;
-            match write_result {
-                Ok(()) => {
-                    load_and_render(
-                        &req,
-                        pool.get_ref(),
-                        &config,
-                        format!("'{username}' offboarded; archive stored"),
-                        false,
-                    )
+        Ok(()) => {
+            if let Err(audit_err) =
+                users::audit_lifecycle(pool.get_ref(), &actor.username, &username, "OFFBOARD", "{}")
                     .await
-                }
-                Err(err) => {
-                    let message = err.user_message();
-                    load_and_render(&req, pool.get_ref(), &config, message, true).await
-                }
+            {
+                tracing::warn!(target: "audit", err = %audit_err, "offboard audit row failed");
             }
+            load_and_render(
+                &req,
+                pool.get_ref(),
+                &config,
+                format!("user '{username}' offboarded (suspended; app passwords revoked)"),
+                true,
+            )
+            .await
         }
-        Err(err) => {
-            let message = err.user_message();
-            load_and_render(&req, pool.get_ref(), &config, message, true).await
+        Err(err) => load_and_render(&req, pool.get_ref(), &config, err.user_message(), true).await,
+    }
+}
+
+/// `POST /admin/archive` — archive step of the offboarding lifecycle
+/// (D23): for an `offboarding` user, stream the files tree into a
+/// verified `.tar.zstd` archive, record it with a retention deadline,
+/// wipe the live data, and flip the status to `archived`.
+pub async fn archive(
+    req: HttpRequest,
+    pool: web::Data<sqlx::SqlitePool>,
+    config: web::Data<AppConfig>,
+    form: web::Form<UserActionForm>,
+) -> HttpResponse {
+    let actor = match require_admin(&req, pool.get_ref(), &config).await {
+        Ok(actor) => actor,
+        Err(err) => return ui_auth_error(err, &req),
+    };
+    let user: Option<(String, String, String)> =
+        sqlx::query_as("SELECT id, username, status FROM users WHERE id = ?")
+            .bind(&form.id)
+            .fetch_optional(pool.get_ref())
+            .await
+            .ok()
+            .flatten();
+    let Some((user_id, username, status)) = user else {
+        return load_and_render(
+            &req,
+            pool.get_ref(),
+            &config,
+            "user not found".to_string(),
+            true,
+        )
+        .await;
+    };
+    if status != "offboarding" {
+        return load_and_render(
+            &req,
+            pool.get_ref(),
+            &config,
+            format!(
+                "'{username}' is not offboarding (status: {status}) — run the offboard step first"
+            ),
+            true,
+        )
+        .await;
+    }
+    let result: Result<(String, String), AppError> = async {
+        let (archive_path, checksum) = archive_user(&config, &user_id, &username).await?;
+        // Integrity gate: re-hash the finished archive before anything
+        // destructive happens — the wipe only runs after verification
+        // (spec: "only after the archive has been verified").
+        verify_archive_checksum(&archive_path, &checksum)?;
+        // Checksum manifest sidecar (sha256sum format) — records the
+        // archive file's own digest so `sha256sum -c` verifies the artifact.
+        let manifest = manifest_path_for(&archive_path);
+        let file_digest = sha256_of_file(&archive_path)?;
+        let file_name = archive_path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or_default();
+        std::fs::write(&manifest, format!("{file_digest}  {file_name}\n"))?;
+        let size_bytes = std::fs::metadata(&archive_path)?.len() as i64;
+        // Record the archive with its retention deadline — this is what
+        // makes `retention.default_archive_days` live.
+        let retain_until = (chrono::Utc::now()
+            + chrono::Duration::days(config.retention.default_archive_days as i64))
+        .format("%Y-%m-%dT%H:%M:%SZ")
+        .to_string();
+        sqlx::query(
+            "INSERT INTO user_archives (id, user_id, username, archive_path, \
+             sha256_checksum, size_bytes, retain_until, created_at) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(uuid::Uuid::now_v7().to_string())
+        .bind(&user_id)
+        .bind(&username)
+        .bind(archive_path.to_string_lossy().to_string())
+        .bind(&checksum)
+        .bind(size_bytes)
+        .bind(&retain_until)
+        .bind(users::now_utc())
+        .execute(pool.get_ref())
+        .await?;
+        // Wipe the user's live-data footprint (spec step 2).
+        wipe_user_data(&config, &username)?;
+        sqlx::query("DELETE FROM files_metadata WHERE user_id = ?")
+            .bind(&user_id)
+            .execute(pool.get_ref())
+            .await?;
+        sqlx::query("DELETE FROM files_versions WHERE user_id = ?")
+            .bind(&user_id)
+            .execute(pool.get_ref())
+            .await?;
+        sqlx::query("DELETE FROM trashbin WHERE user_id = ?")
+            .bind(&user_id)
+            .execute(pool.get_ref())
+            .await?;
+        sqlx::query(
+            "UPDATE users SET status = 'archived', used_bytes = 0, updated_at = ? WHERE id = ?",
+        )
+        .bind(users::now_utc())
+        .bind(&user_id)
+        .execute(pool.get_ref())
+        .await?;
+        Ok((checksum, archive_path.to_string_lossy().to_string()))
+    }
+    .await;
+    match result {
+        Ok((checksum, archive_path)) => {
+            if let Err(audit_err) = users::audit_lifecycle(
+                pool.get_ref(),
+                &actor.username,
+                &username,
+                "ARCHIVE",
+                &serde_json::json!({ "archive_path": archive_path, "sha256": checksum })
+                    .to_string(),
+            )
+            .await
+            {
+                tracing::warn!(target: "audit", err = %audit_err, "archive audit row failed");
+            }
+            load_and_render(
+                &req,
+                pool.get_ref(),
+                &config,
+                format!("user '{username}' archived (live data wiped)"),
+                true,
+            )
+            .await
+        }
+        Err(err) => load_and_render(&req, pool.get_ref(), &config, err.user_message(), true).await,
+    }
+}
+
+/// `POST /admin/purge` — purge step of the offboarding lifecycle (D23):
+/// for an `archived` user, delete the archive artifacts (file + manifest +
+/// rows) and flip the status to `purged` — terminal, no re-enable.
+pub async fn purge(
+    req: HttpRequest,
+    pool: web::Data<sqlx::SqlitePool>,
+    config: web::Data<AppConfig>,
+    form: web::Form<UserActionForm>,
+) -> HttpResponse {
+    let actor = match require_admin(&req, pool.get_ref(), &config).await {
+        Ok(actor) => actor,
+        Err(err) => return ui_auth_error(err, &req),
+    };
+    let user: Option<(String, String, String)> =
+        sqlx::query_as("SELECT id, username, status FROM users WHERE id = ?")
+            .bind(&form.id)
+            .fetch_optional(pool.get_ref())
+            .await
+            .ok()
+            .flatten();
+    let Some((user_id, username, status)) = user else {
+        return load_and_render(
+            &req,
+            pool.get_ref(),
+            &config,
+            "user not found".to_string(),
+            true,
+        )
+        .await;
+    };
+    if status != "archived" {
+        return load_and_render(
+            &req,
+            pool.get_ref(),
+            &config,
+            format!("'{username}' is not archived (status: {status}) — nothing to purge"),
+            true,
+        )
+        .await;
+    }
+    match purge_archives(pool.get_ref(), &user_id, &username, &actor).await {
+        Ok(()) => {
+            load_and_render(
+                &req,
+                pool.get_ref(),
+                &config,
+                format!("user '{username}' purged (archives deleted)"),
+                true,
+            )
+            .await
+        }
+        Err(err) => load_and_render(&req, pool.get_ref(), &config, err.user_message(), true).await,
+    }
+}
+
+/// Delete every archive artifact for a user — files, manifest sidecars and
+/// `user_archives` rows — and flip the status to `purged`. Shared by
+/// `POST /admin/purge` and the lazy retention sweep.
+async fn purge_archives(
+    pool: &sqlx::SqlitePool,
+    user_id: &str,
+    username: &str,
+    actor: &UserRow,
+) -> Result<(), AppError> {
+    let archives: Vec<(String,)> =
+        sqlx::query_as("SELECT archive_path FROM user_archives WHERE user_id = ?")
+            .bind(user_id)
+            .fetch_all(pool)
+            .await?;
+    for (archive_path,) in archives {
+        let path = PathBuf::from(&archive_path);
+        // Missing files are fine — the row is the record of truth.
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(manifest_path_for(&path));
+    }
+    sqlx::query("DELETE FROM user_archives WHERE user_id = ?")
+        .bind(user_id)
+        .execute(pool)
+        .await?;
+    sqlx::query("UPDATE users SET status = 'purged', updated_at = ? WHERE id = ?")
+        .bind(users::now_utc())
+        .bind(user_id)
+        .execute(pool)
+        .await?;
+    users::audit_lifecycle(pool, &actor.username, username, "PURGE", "{}").await?;
+    Ok(())
+}
+
+/// D23 retention sweep: purge `archived` users whose retention deadline has
+/// passed. Rides the admin-page render (the trashbin lazy-purge precedent) —
+/// failures are logged, never fatal to the render.
+pub(crate) async fn sweep_expired_archives(pool: &sqlx::SqlitePool, actor: &UserRow) {
+    let expired: Vec<(String, String)> = sqlx::query_as(
+        "SELECT u.id, u.username FROM users u \
+         JOIN user_archives a ON a.user_id = u.id \
+         WHERE u.status = 'archived' \
+         GROUP BY u.id, u.username \
+         HAVING MAX(a.retain_until) < ?",
+    )
+    .bind(users::now_utc())
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default();
+    for (user_id, username) in expired {
+        if let Err(err) = purge_archives(pool, &user_id, &username, actor).await {
+            tracing::warn!(target: "audit", err = %err, %username, "expired-archive purge failed");
         }
     }
 }
 
 /// Writer that hashes every byte on its way to the wrapped writer — the
-/// archive's SHA-256 is computed while it is being written, so the offboard
-/// flow never reads the finished archive back off disk.
+/// archive's contents digest is computed while the tar stream is written,
+/// so the offboard flow never has to decompress the artifact to record it.
 struct Sha256Writer<W: std::io::Write> {
     inner: W,
     hasher: sha2::Sha256,
@@ -226,7 +463,8 @@ impl<W: std::io::Write> std::io::Write for Sha256Writer<W> {
 }
 
 /// Tar + zstd the user's files tree into `<data>/archives/`. Returns the
-/// archive path and its SHA-256 (hex), computed while writing.
+/// archive path and the SHA-256 (hex) of the uncompressed contents,
+/// computed while writing.
 async fn archive_user(
     config: &AppConfig,
     _user_id: &str,
@@ -253,7 +491,77 @@ async fn archive_user(
     Ok((archive_path, hex::encode(digest)))
 }
 
-/// `POST /admin/onboard` — re-enable an offboarded user.
+/// Path of the checksum manifest sidecar for an archive
+/// (`<archive>.sha256`, sha256sum format).
+fn manifest_path_for(archive_path: &std::path::Path) -> PathBuf {
+    let mut s = std::ffi::OsString::from(archive_path.as_os_str());
+    s.push(".sha256");
+    PathBuf::from(s)
+}
+
+/// SHA-256 (hex) of every byte read from `reader` — used both for the
+/// write-time contents digest and the decompress-verify pass.
+fn sha256_of_reader<R: std::io::Read>(mut reader: R) -> Result<String, AppError> {
+    let mut hasher = sha2::Sha256::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        let n = reader.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(hex::encode(hasher.finalize()))
+}
+
+/// SHA-256 (hex) of the archive file itself — the manifest sidecar records
+/// this so `sha256sum -c` can verify the artifact (the DB column holds the
+/// decompressed-contents digest computed while writing).
+fn sha256_of_file(path: &std::path::Path) -> Result<String, AppError> {
+    sha256_of_reader(std::fs::File::open(path)?)
+}
+
+/// Integrity gate (D23: wipe only after verification): decompress the
+/// archive and re-hash its contents against the digest computed while
+/// writing. A corrupted artifact (bit flip, partial write) fails here
+/// instead of silently losing data in the wipe.
+fn verify_archive_checksum(path: &std::path::Path, expected_hex: &str) -> Result<(), AppError> {
+    let decoder = zstd::Decoder::new(std::fs::File::open(path)?)?;
+    let actual = sha256_of_reader(decoder)?;
+    if actual != expected_hex {
+        return Err(AppError::Internal(format!(
+            "archive verification failed for {}: wrote {expected_hex}, read back {actual}",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
+/// D23 wipe: remove the children of the user's live-data directories
+/// (`files`, `files_versions`, `trashbin`, `uploads`), keeping the
+/// directories themselves. Runs only after the archive is verified.
+fn wipe_user_data(config: &AppConfig, username: &str) -> Result<(), AppError> {
+    let user_dir = config.server.data_dir.join("users").join(username);
+    for sub in ["files", "files_versions", "trashbin", "uploads"] {
+        let dir = user_dir.join(sub);
+        if let Ok(entries) = std::fs::read_dir(&dir) {
+            for entry in entries {
+                let path = entry?.path();
+                if path.is_dir() {
+                    std::fs::remove_dir_all(&path)?;
+                } else {
+                    std::fs::remove_file(&path)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `POST /admin/onboard` — re-enable a suspended (`offboarding`) or
+/// archived user. `purged` accounts are terminal (their archives are gone);
+/// app passwords stay revoked across the lifecycle — clients
+/// re-authenticate when the user is re-enabled.
 pub async fn onboard(
     req: HttpRequest,
     pool: web::Data<sqlx::SqlitePool>,
@@ -263,27 +571,83 @@ pub async fn onboard(
     if let Err(err) = require_admin(&req, pool.get_ref(), &config).await {
         return ui_auth_error(err, &req);
     }
-    let result = sqlx::query(
-        "UPDATE users SET status = 'active', offboarded_at = NULL, updated_at = ? WHERE id = ?",
-    )
-    .bind(crate::auth::users::now_utc())
-    .bind(&form.id)
-    .execute(pool.get_ref())
-    .await;
-    match result {
-        Ok(_) => {
+    let user: Option<(String, String, String)> =
+        sqlx::query_as("SELECT id, username, status FROM users WHERE id = ?")
+            .bind(&form.id)
+            .fetch_optional(pool.get_ref())
+            .await
+            .ok()
+            .flatten();
+    let Some((user_id, username, status)) = user else {
+        return load_and_render(
+            &req,
+            pool.get_ref(),
+            &config,
+            "user not found".to_string(),
+            true,
+        )
+        .await;
+    };
+    match status.as_str() {
+        "offboarding" | "archived" => {
+            let result: Result<(), AppError> = async {
+                sqlx::query(
+                    "UPDATE users SET status = 'active', offboarded_at = NULL, updated_at = ? \
+                     WHERE id = ?",
+                )
+                .bind(users::now_utc())
+                .bind(&user_id)
+                .execute(pool.get_ref())
+                .await?;
+                Ok(())
+            }
+            .await;
+            match result {
+                Ok(()) => {
+                    load_and_render(
+                        &req,
+                        pool.get_ref(),
+                        &config,
+                        format!("user '{username}' re-enabled"),
+                        true,
+                    )
+                    .await
+                }
+                Err(err) => {
+                    let message = err.user_message();
+                    load_and_render(&req, pool.get_ref(), &config, message, true).await
+                }
+            }
+        }
+        "purged" => load_and_render(
+            &req,
+            pool.get_ref(),
+            &config,
+            format!(
+                "'{username}' is purged — archives are gone; re-provision to bring the account back"
+            ),
+            true,
+        )
+        .await,
+        "active" => {
             load_and_render(
                 &req,
                 pool.get_ref(),
                 &config,
-                "user re-enabled".to_string(),
-                false,
+                format!("'{username}' is already active"),
+                true,
             )
             .await
         }
-        Err(err) => {
-            let message = AppError::Database(err).user_message();
-            load_and_render(&req, pool.get_ref(), &config, message, true).await
+        other => {
+            load_and_render(
+                &req,
+                pool.get_ref(),
+                &config,
+                format!("unexpected status '{other}' for user '{username}'"),
+                true,
+            )
+            .await
         }
     }
 }
@@ -294,9 +658,10 @@ pub async fn reindex(
     pool: web::Data<sqlx::SqlitePool>,
     config: web::Data<AppConfig>,
 ) -> HttpResponse {
-    if let Err(err) = require_admin(&req, pool.get_ref(), &config).await {
-        return ui_auth_error(err, &req);
-    }
+    let actor = match require_admin(&req, pool.get_ref(), &config).await {
+        Ok(actor) => actor,
+        Err(err) => return ui_auth_error(err, &req),
+    };
     let users = sqlx::query_as::<_, (String, String)>(
         "SELECT id, username FROM users WHERE status = 'active'",
     )
@@ -352,6 +717,18 @@ pub async fn reindex(
                 count += 1;
             }
         }
+    }
+    // D23: the re-index is an admin lifecycle event — record it.
+    if let Err(audit_err) = users::audit_lifecycle(
+        pool.get_ref(),
+        &actor.username,
+        "*",
+        "REINDEX",
+        &serde_json::json!({ "users": count }).to_string(),
+    )
+    .await
+    {
+        tracing::warn!(target: "audit", err = %audit_err, "reindex audit row failed");
     }
     load_and_render(
         &req,
@@ -605,9 +982,17 @@ pub async fn edit_user_form(
             quota_gib_input,
             used_display: size_display(used_bytes),
         },
-        status == "offboarded",
+        lifecycle_status(&status),
         String::new(),
     )
+}
+
+/// True when a status belongs to the offboarding state machine
+/// (`offboarding`/`archived`/`purged`, plus legacy `offboarded`) rather than
+/// the edit form's `active`/`suspended` select. Lifecycle states are changed
+/// only through the Offboard/Archive/Purge/Re-enable buttons.
+fn lifecycle_status(status: &str) -> bool {
+    !matches!(status, "active" | "suspended")
 }
 
 /// Query params for `GET /admin/users/edit` — which `users.id` to edit.
@@ -624,7 +1009,8 @@ pub struct EditUserForm {
     display_name: String,
     email: String,
     role: String,
-    /// Empty when the target is offboarded (the select is disabled client-side).
+    /// Empty when the target is in a lifecycle state (the select is disabled
+    /// client-side).
     #[serde(default)]
     status: String,
     /// GiB as text; empty means unlimited.
@@ -636,8 +1022,9 @@ pub struct EditUserForm {
 /// dashboard with a confirmation message.
 ///
 /// Guardrails: email must stay unique (excluding the target); role must be
-/// `admin`/`user`; status must be `active`/`suspended` (offboarded targets
-/// keep their status — use Offboard/Re-enable for the lifecycle); demoting or
+/// `admin`/`user`; status must be `active`/`suspended` (lifecycle targets —
+/// `offboarding`/`archived`/`purged` — keep their status; use the
+/// Offboard/Archive/Purge/Re-enable buttons for the lifecycle); demoting or
 /// suspending the last active admin is rejected. Every applied change is
 /// audit-logged as `USER_EDIT` with an old→new diff; suspending also revokes
 /// the target's existing sessions.
@@ -704,7 +1091,7 @@ pub async fn edit_user_save(
                 quota_gib_input: quota_raw.clone(),
                 used_display: size_display(t_used),
             },
-            t_status == "offboarded",
+            lifecycle_status(&t_status),
             message,
         )
     };
@@ -719,9 +1106,9 @@ pub async fn edit_user_save(
         return render_with_error("role must be admin or user".to_string());
     }
 
-    // Offboarded targets keep their lifecycle status here; the dashboard's
-    // Offboard/Re-enable buttons remain the way to change it.
-    let effective_status = if t_status == "offboarded" || status.is_empty() {
+    // Lifecycle targets (offboarding/archived/purged) keep their status here;
+    // the dashboard's state-machine buttons remain the way to change it.
+    let effective_status = if lifecycle_status(&t_status) || status.is_empty() {
         t_status.clone()
     } else {
         status.clone()

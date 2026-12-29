@@ -75,9 +75,9 @@
         <div class="lg:col-span-3 flex flex-col gap-gutter-xs">
             <span class="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">Status</span>
             {% if target_offboarded %}
-            <input type="text" value="offboarded" disabled aria-label="Status (offboarded — use Re-enable on the dashboard)"
+            <input type="text" value="{{ target.status }}" disabled aria-label="Status ({{ target.status }} — use the dashboard state-machine buttons)"
                    class="w-full px-gutter-md py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-high font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant">
-            <span class="font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Offboarded accounts keep their status here; use Re-enable on the dashboard.</span>
+            <span class="font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Lifecycle accounts keep their status here; use the dashboard buttons (Archive / Purge / Re-enable).</span>
             {% else %}
             <select id="edit-status" name="status"
                     class="w-full px-gutter-md py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest text-body-md font-body text-light-on-surface dark:text-dark-on-surface focus:border-light-primary dark:focus:border-dark-primary focus:outline-none">

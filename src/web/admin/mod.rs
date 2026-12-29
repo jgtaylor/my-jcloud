@@ -111,6 +111,9 @@ async fn load_and_render(
         Ok(admin) => admin,
         Err(err) => return ui_auth_error(err, req),
     };
+    // D23: purge archived users whose retention deadline has passed before
+    // rendering (lazy sweep — the trashbin lazy-purge precedent).
+    users::sweep_expired_archives(pool, &admin).await;
     render_dashboard(&admin, pool, config, message, message_error).await
 }
 

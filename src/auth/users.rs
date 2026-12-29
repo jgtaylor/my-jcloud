@@ -25,7 +25,9 @@ pub struct UserRow {
     pub additional_mail: Option<String>,
     /// `admin` or `user` — gates the admin console.
     pub role: String,
-    /// `active` or `offboarded` — offboarded accounts cannot log in.
+    /// `active`, `suspended`, or an offboarding-lifecycle state
+    /// (`offboarding`/`archived`/`purged`) — non-`active` accounts cannot log
+    /// in (D23).
     pub status: String,
     /// Storage quota in bytes (`quota_bytes` from config when unset).
     pub quota_bytes: i64,
@@ -44,8 +46,9 @@ impl UserRow {
         self.role == "admin"
     }
 
-    /// Whether the account's status is `active` — offboarded accounts fail
-    /// to log in and are excluded from the user list's active actions.
+    /// Whether the account's status is `active` — suspended and
+    /// offboarding-lifecycle accounts (`offboarding`/`archived`/`purged`)
+    /// fail to log in and are excluded from the user list's active actions.
     pub fn is_active(&self) -> bool {
         self.status == "active"
     }
@@ -256,6 +259,32 @@ pub async fn audit_user_edit(
     )
     .bind(actor_username)
     .bind(target_username)
+    .bind(details_json)
+    .bind(now_utc())
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Record an offboarding-lifecycle transition (D23) in the audit trail.
+///
+/// `action` is one of `OFFBOARD`, `ARCHIVE`, `PURGE`, `REINDEX` (uppercase,
+/// matching the other lifecycle actions); `details_json` carries the
+/// transition context (archive path, checksum, counts) as a JSON object.
+pub async fn audit_lifecycle(
+    pool: &SqlitePool,
+    actor_username: &str,
+    target_username: &str,
+    action: &str,
+    details_json: &str,
+) -> Result<(), AppError> {
+    sqlx::query(
+        "INSERT INTO lifecycle_audit_log (actor_username, target_username, action, \
+         details_json, created_at) VALUES (?, ?, ?, ?, ?)",
+    )
+    .bind(actor_username)
+    .bind(target_username)
+    .bind(action)
     .bind(details_json)
     .bind(now_utc())
     .execute(pool)

@@ -236,6 +236,8 @@ async fn spawn_server(data_dir: PathBuf) -> TestServer {
             )
             .service(web::resource("/admin/offboard").route(web::post().to(ui::admin::offboard)))
             .service(web::resource("/admin/onboard").route(web::post().to(ui::admin::onboard)))
+            .service(web::resource("/admin/archive").route(web::post().to(ui::admin::archive)))
+            .service(web::resource("/admin/purge").route(web::post().to(ui::admin::purge)))
             .service(web::resource("/admin/reindex").route(web::post().to(ui::admin::reindex)))
     })
     .bind("127.0.0.1:0")
@@ -2503,17 +2505,38 @@ async fn admin_flow() {
     let (status, body) = http(server.addr, "POST", "/admin/reindex", &h, b"").await;
     assert_eq!(status, 200, "reindex");
     assert!(String::from_utf8_lossy(&body).contains("re-indexed"));
+    // D23: one REINDEX audit row per reindex call.
+    let reindex_audit: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM lifecycle_audit_log WHERE action = 'REINDEX'")
+            .fetch_one(&pool)
+            .await
+            .expect("reindex audit");
+    assert_eq!(reindex_audit, 1, "REINDEX audit row");
 
     // Non-admin is forbidden.
     let plain = headers("newbie", "newbie@example.com");
     let (status, _) = http(server.addr, "GET", "/admin", &plain, b"").await;
     assert_eq!(status, 403, "non-admin forbidden");
 
-    // Offboard the new user: archive stored + status flipped.
+    // D23 lifecycle, part 1 — suspend step: `active` → `offboarding`, app
+    // passwords revoked, OFFBOARD audit row.
     let user_id: String = sqlx::query_scalar("SELECT id FROM users WHERE username = 'newbie'")
         .fetch_one(&pool)
         .await
         .expect("id");
+    // Seed an app password so the revocation is observable.
+    sqlx::query(
+        "INSERT INTO app_passwords (id, user_id, device_name, token_hash, created_at) \
+         VALUES (?, ?, ?, ?, ?)",
+    )
+    .bind("seeded-password")
+    .bind(&user_id)
+    .bind("Test Client")
+    .bind("deadbeef")
+    .bind("2026-01-01T00:00:00Z")
+    .execute(&pool)
+    .await
+    .expect("seed app password");
     let (status, _) = http(
         server.addr,
         "POST",
@@ -2528,15 +2551,133 @@ async fn admin_flow() {
         .fetch_one(&pool)
         .await
         .expect("status");
-    assert_eq!(status_row, "offboarded");
-    let archives = data_dir.path().join("archives");
-    assert!(
-        archives.is_dir() && std::fs::read_dir(archives).unwrap().count() == 1,
-        "archive stored"
-    );
+    assert_eq!(status_row, "offboarding");
+    let passwords: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM app_passwords WHERE user_id = ?")
+        .bind(&user_id)
+        .fetch_one(&pool)
+        .await
+        .expect("passwords");
+    assert_eq!(passwords, 0, "app passwords revoked");
+    let offboard_audit: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM lifecycle_audit_log WHERE action = 'OFFBOARD' AND target_username = 'newbie'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("offboard audit");
+    assert_eq!(offboard_audit, 1, "OFFBOARD audit row");
 
-    // Re-enable.
+    // Put a file in the tree so the archive and the wipe have something to
+    // chew on.
+    let files_dir = data_dir.path().join("users").join("newbie").join("files");
+    std::fs::create_dir_all(&files_dir).expect("files dir");
+    std::fs::write(files_dir.join("hello.txt"), b"hello from newbie\n").expect("file");
+
+    // D23 lifecycle, part 2 — archive step: verified archive + manifest
+    // sidecar + retention deadline + wiped live data.
+    let (status, body) = http(
+        server.addr,
+        "POST",
+        "/admin/archive",
+        &h,
+        &form_body(&[("id", &user_id)]),
+    )
+    .await;
+    assert_eq!(status, 200, "archive");
+    assert!(
+        String::from_utf8_lossy(&body).contains("archived"),
+        "archive flash"
+    );
+    let status_row: String = sqlx::query_scalar("SELECT status FROM users WHERE id = ?")
+        .bind(&user_id)
+        .fetch_one(&pool)
+        .await
+        .expect("status");
+    assert_eq!(status_row, "archived");
+    let archives = data_dir.path().join("archives");
+    let mut archive_files = 0;
+    let mut manifest_files = 0;
+    for entry in std::fs::read_dir(&archives).expect("archives dir") {
+        let name = entry
+            .expect("entry")
+            .file_name()
+            .to_string_lossy()
+            .into_owned();
+        if name.ends_with(".sha256") {
+            manifest_files += 1;
+        } else {
+            archive_files += 1;
+        }
+    }
+    assert_eq!(archive_files, 1, "archive stored");
+    assert_eq!(manifest_files, 1, "manifest sidecar");
+    let retain_until: String =
+        sqlx::query_scalar("SELECT retain_until FROM user_archives WHERE user_id = ?")
+            .bind(&user_id)
+            .fetch_one(&pool)
+            .await
+            .expect("retain_until");
+    let now: String = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
+    assert!(
+        retain_until > now,
+        "retain_until in the future: {retain_until}"
+    );
+    assert!(
+        std::fs::read_dir(&files_dir).expect("files dir").count() == 0,
+        "files tree wiped"
+    );
+    let meta_rows: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM files_metadata WHERE user_id = ?")
+            .bind(&user_id)
+            .fetch_one(&pool)
+            .await
+            .expect("metadata");
+    assert_eq!(meta_rows, 0, "metadata rows cleared");
+    let archive_audit: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM lifecycle_audit_log WHERE action = 'ARCHIVE' AND target_username = 'newbie'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("archive audit");
+    assert_eq!(archive_audit, 1, "ARCHIVE audit row");
+
+    // D23 lifecycle, part 3 — purge step: artifacts deleted, terminal.
     let (status, _) = http(
+        server.addr,
+        "POST",
+        "/admin/purge",
+        &h,
+        &form_body(&[("id", &user_id)]),
+    )
+    .await;
+    assert_eq!(status, 200, "purge");
+    let status_row: String = sqlx::query_scalar("SELECT status FROM users WHERE id = ?")
+        .bind(&user_id)
+        .fetch_one(&pool)
+        .await
+        .expect("status");
+    assert_eq!(status_row, "purged");
+    let archive_rows: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM user_archives WHERE user_id = ?")
+            .bind(&user_id)
+            .fetch_one(&pool)
+            .await
+            .expect("archive rows");
+    assert_eq!(archive_rows, 0, "archive rows deleted");
+    assert_eq!(
+        std::fs::read_dir(&archives).expect("archives dir").count(),
+        0,
+        "archive artifacts deleted"
+    );
+    let purge_audit: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM lifecycle_audit_log WHERE action = 'PURGE' AND target_username = 'newbie'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("purge audit");
+    assert_eq!(purge_audit, 1, "PURGE audit row");
+
+    // Purged is terminal: re-enable is rejected.
+    let (status, body) = http(
         server.addr,
         "POST",
         "/admin/onboard",
@@ -2544,19 +2685,322 @@ async fn admin_flow() {
         &form_body(&[("id", &user_id)]),
     )
     .await;
-    assert_eq!(status, 200, "onboard");
+    assert_eq!(status, 200, "onboard rejected");
+    assert!(
+        String::from_utf8_lossy(&body).contains("purged"),
+        "purged explains the rejection"
+    );
     let status_row: String = sqlx::query_scalar("SELECT status FROM users WHERE id = ?")
         .bind(&user_id)
         .fetch_one(&pool)
         .await
         .expect("status");
-    assert_eq!(status_row, "active");
+    assert_eq!(status_row, "purged", "purged stays purged");
+
+    // Re-enable works from `archived`: offboard → archive → onboard → active.
+    let (status, _) = http(
+        server.addr,
+        "POST",
+        "/admin/user",
+        &h,
+        &form_body(&[
+            ("username", "ghost"),
+            ("email", "ghost@example.com"),
+            ("quota_gb", "5"),
+        ]),
+    )
+    .await;
+    assert_eq!(status, 200, "create ghost");
+    let ghost_id: String = sqlx::query_scalar("SELECT id FROM users WHERE username = 'ghost'")
+        .fetch_one(&pool)
+        .await
+        .expect("ghost id");
+    let (status, _) = http(
+        server.addr,
+        "POST",
+        "/admin/offboard",
+        &h,
+        &form_body(&[("id", &ghost_id)]),
+    )
+    .await;
+    assert_eq!(status, 200, "ghost offboard");
+    let (status, _) = http(
+        server.addr,
+        "POST",
+        "/admin/archive",
+        &h,
+        &form_body(&[("id", &ghost_id)]),
+    )
+    .await;
+    assert_eq!(status, 200, "ghost archive");
+    let (status, _) = http(
+        server.addr,
+        "POST",
+        "/admin/onboard",
+        &h,
+        &form_body(&[("id", &ghost_id)]),
+    )
+    .await;
+    assert_eq!(status, 200, "ghost onboard");
+    let status_row: String = sqlx::query_scalar("SELECT status FROM users WHERE id = ?")
+        .bind(&ghost_id)
+        .fetch_one(&pool)
+        .await
+        .expect("status");
+    assert_eq!(status_row, "active", "re-enabled from archived");
+
+    server._handle.abort();
+}
+
+/// Admin user management: offboarding lifecycle status gates (D23 state
+/// machine) and the lazy retention auto-purge.
+#[actix_web::test]
+async fn offboard_status_gates() {
+    let data_dir = temp_data_dir("offboard-gates");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let pool = db::init_pool(&server.data_dir).await.expect("pool");
+    let mut cfg = config::AppConfig::default();
+    cfg.server.data_dir = data_dir.path().to_path_buf();
+    cfg.auth.proxy_mode = true;
+    let admin = auth::users::create_user(&pool, &cfg, "overlord", "overlord@example.com", "admin")
+        .await
+        .expect("admin");
+    let h = headers("overlord", "overlord@example.com");
+    let (status, _) = http(
+        server.addr,
+        "POST",
+        "/admin/user",
+        &h,
+        &form_body(&[
+            ("username", "gates"),
+            ("email", "gates@example.com"),
+            ("quota_gb", "5"),
+        ]),
+    )
+    .await;
+    assert_eq!(status, 200, "create gates");
+    let user_id: String = sqlx::query_scalar("SELECT id FROM users WHERE username = 'gates'")
+        .fetch_one(&pool)
+        .await
+        .expect("id");
+    async fn status_of(pool: &sqlx::SqlitePool, id: &str) -> Result<String, sqlx::Error> {
+        sqlx::query_scalar::<_, String>("SELECT status FROM users WHERE id = ?")
+            .bind(id)
+            .fetch_one(pool)
+            .await
+    }
+
+    // Archive before the suspend step: rejected, status unchanged.
+    let (status, body) = http(
+        server.addr,
+        "POST",
+        "/admin/archive",
+        &h,
+        &form_body(&[("id", &user_id)]),
+    )
+    .await;
+    assert_eq!(status, 200, "archive rejected");
+    assert!(
+        String::from_utf8_lossy(&body).contains("not offboarding"),
+        "explains the gate"
+    );
+    let current: String = status_of(&pool, &user_id).await.expect("status");
+    assert_eq!(current, "active", "status unchanged");
+
+    // Suspend step.
+    let (status, _) = http(
+        server.addr,
+        "POST",
+        "/admin/offboard",
+        &h,
+        &form_body(&[("id", &user_id)]),
+    )
+    .await;
+    assert_eq!(status, 200, "offboard");
+    let current: String = status_of(&pool, &user_id).await.expect("status");
+    assert_eq!(current, "offboarding");
+
+    // Suspend twice: rejected.
+    let (status, body) = http(
+        server.addr,
+        "POST",
+        "/admin/offboard",
+        &h,
+        &form_body(&[("id", &user_id)]),
+    )
+    .await;
+    assert_eq!(status, 200, "offboard rejected");
+    assert!(
+        String::from_utf8_lossy(&body).contains("not active"),
+        "explains the gate"
+    );
+    let current: String = status_of(&pool, &user_id).await.expect("status");
+    assert_eq!(current, "offboarding", "status unchanged");
+
+    // Purge before the archive step: rejected.
+    let (status, body) = http(
+        server.addr,
+        "POST",
+        "/admin/purge",
+        &h,
+        &form_body(&[("id", &user_id)]),
+    )
+    .await;
+    assert_eq!(status, 200, "purge rejected");
+    assert!(
+        String::from_utf8_lossy(&body).contains("not archived"),
+        "explains the gate"
+    );
+    let current: String = status_of(&pool, &user_id).await.expect("status");
+    assert_eq!(current, "offboarding", "status unchanged");
+
+    // Archive → purge → re-enable rejected (terminal).
+    let (status, _) = http(
+        server.addr,
+        "POST",
+        "/admin/archive",
+        &h,
+        &form_body(&[("id", &user_id)]),
+    )
+    .await;
+    assert_eq!(status, 200, "archive");
+    let (status, _) = http(
+        server.addr,
+        "POST",
+        "/admin/purge",
+        &h,
+        &form_body(&[("id", &user_id)]),
+    )
+    .await;
+    assert_eq!(status, 200, "purge");
+    let current: String = status_of(&pool, &user_id).await.expect("status");
+    assert_eq!(current, "purged");
+    let (status, body) = http(
+        server.addr,
+        "POST",
+        "/admin/onboard",
+        &h,
+        &form_body(&[("id", &user_id)]),
+    )
+    .await;
+    assert_eq!(status, 200, "onboard rejected");
+    assert!(
+        String::from_utf8_lossy(&body).contains("purged"),
+        "explains the terminal state"
+    );
+    let current: String = status_of(&pool, &user_id).await.expect("status");
+    assert_eq!(current, "purged", "status unchanged");
+
+    // Every transition landed an audit row.
+    for (action, expected) in [("OFFBOARD", 1), ("ARCHIVE", 1), ("PURGE", 1)] {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM lifecycle_audit_log WHERE action = ? AND target_username = 'gates'",
+        )
+        .bind(action)
+        .fetch_one(&pool)
+        .await
+        .expect("audit count");
+        assert_eq!(count, expected, "{action} audit rows");
+    }
+    // The last admin is untouched.
+    let current: String = status_of(&pool, &admin.id).await.expect("status");
+    assert_eq!(current, "active");
+
+    server._handle.abort();
+}
+
+/// D23 lazy auto-purge: an archived user whose retention deadline has passed
+/// is purged on the next admin-page render (the trashbin lazy-purge
+/// precedent — no background scheduler).
+#[actix_web::test]
+async fn offboard_retention_auto_purge() {
+    let data_dir = temp_data_dir("auto-purge");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let pool = db::init_pool(&server.data_dir).await.expect("pool");
+    let mut cfg = config::AppConfig::default();
+    cfg.server.data_dir = data_dir.path().to_path_buf();
+    cfg.auth.proxy_mode = true;
+    auth::users::create_user(&pool, &cfg, "overlord", "overlord@example.com", "admin")
+        .await
+        .expect("admin");
+    let h = headers("overlord", "overlord@example.com");
+    let (status, _) = http(
+        server.addr,
+        "POST",
+        "/admin/user",
+        &h,
+        &form_body(&[
+            ("username", "dust"),
+            ("email", "dust@example.com"),
+            ("quota_gb", "5"),
+        ]),
+    )
+    .await;
+    assert_eq!(status, 200, "create dust");
+    let user_id: String = sqlx::query_scalar("SELECT id FROM users WHERE username = 'dust'")
+        .fetch_one(&pool)
+        .await
+        .expect("id");
+    for endpoint in ["/admin/offboard", "/admin/archive"] {
+        let (status, _) = http(
+            server.addr,
+            "POST",
+            endpoint,
+            &h,
+            &form_body(&[("id", &user_id)]),
+        )
+        .await;
+        assert_eq!(status, 200, "{endpoint}");
+    }
+    let status_row: String = sqlx::query_scalar("SELECT status FROM users WHERE id = ?")
+        .bind(&user_id)
+        .fetch_one(&pool)
+        .await
+        .expect("status");
+    assert_eq!(status_row, "archived");
+
+    // Backdate the retention deadline — the deadline has passed.
+    sqlx::query("UPDATE user_archives SET retain_until = '2020-01-01T00:00:00Z' WHERE user_id = ?")
+        .bind(&user_id)
+        .execute(&pool)
+        .await
+        .expect("backdate");
+
+    // Render the admin page — the lazy sweep purges the expired archive.
+    let (status, _) = http(server.addr, "GET", "/admin", &h, b"").await;
+    assert_eq!(status, 200, "admin render");
+
+    let status_row: String = sqlx::query_scalar("SELECT status FROM users WHERE id = ?")
+        .bind(&user_id)
+        .fetch_one(&pool)
+        .await
+        .expect("status");
+    assert_eq!(status_row, "purged", "expired archive auto-purged");
+    let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM user_archives WHERE user_id = ?")
+        .bind(&user_id)
+        .fetch_one(&pool)
+        .await
+        .expect("rows");
+    assert_eq!(rows, 0, "archive rows deleted");
+    let archives = data_dir.path().join("archives");
+    assert_eq!(
+        std::fs::read_dir(&archives).expect("archives dir").count(),
+        0,
+        "archive artifacts deleted"
+    );
+    let purge_audit: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM lifecycle_audit_log WHERE action = 'PURGE' AND target_username = 'dust'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("purge audit");
+    assert_eq!(purge_audit, 1, "PURGE audit row");
 
     server._handle.abort();
 }
 
 /// Admin edit page: RBAC, field validation, last-admin protection, audit
-/// trail, suspend/re-enable, offboarded status retention, and the Settings
+/// trail, suspend/re-enable, lifecycle status retention, and the Settings
 /// self-profile edit (Part C).
 #[actix_web::test]
 async fn admin_edit_flow() {
@@ -2860,7 +3304,10 @@ async fn admin_edit_flow() {
         .fetch_one(&pool)
         .await
         .expect("status");
-    assert_eq!(status_row, "offboarded", "status retained while offboarded");
+    assert_eq!(
+        status_row, "offboarding",
+        "status retained while offboarding"
+    );
     let (status, _) = http(
         server.addr,
         "POST",
