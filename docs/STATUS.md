@@ -1,22 +1,23 @@
 # STATUS — my-jcloud snapshot
 
-> Living snapshot (≤ 100 lines). Last verified: 2026-12-29 · commit `45f3760`
-> — SECURITY_TRIAGE Medium/Low backlog fully fixed (gate 305/0/1);
-> production remains 0.1.0-28 (`bc24319`, deployed + verified). History:
+> Living snapshot (≤ 100 lines). Last verified: 2026-12-29 · commit `885054b`
+> — **0.1.0-29 deployed + verified on cloud1** (security batch + O-7;
+> gate 305/0/1 at `45f3760`). History:
 > `history/PROJECT_STATUS.md`, `history/plans/`, `history/reviews/`.
 
 ## Release & production
 
-- **Production (cloud1.lan): 0.1.0-28** — deployed 2026-12-29 (packaging
-  `bc24319`); service active, NRestarts 0, zero journal warnings since the
-  upgrade; `status.php` 200; login page 200 `text/html`; 8080 + 2222
-  listeners up; conffile preserved (site-specific diff only); pre-upgrade
-  DB backup at `/var/lib/my-jcloud/db/jcloud.db.pre-0.1.0-28-20261229T132242`
-  (integrity ok, kept); migrations 17+18 applied on first start. Prior
-  0.1.0-27 battery (2026-12-28) and the 0.1.0-25 wire verification remain
-  in `history/PROJECT_STATUS.md`. Prod `proxy_mode = false`: browser/admin
-  UI uses session login; the direct-header 302-to-`/login` and Basic-only
-  WebDAV are the expected posture.
+- **Production (cloud1.lan): 0.1.0-29** — deployed 2026-12-29 (packaging
+  `885054b`): audit O-7 + the SECURITY_TRIAGE Medium/Low batch on top of
+  0.1.0-28. Battery green: service active, NRestarts 0, zero journal
+  warnings; `status.php` 200 `installed: true`; login page 200
+  `text/html`; 8080 + 2222 up; conffile md5 unchanged; pre-upgrade DB
+  backup `jcloud.db.pre-0.1.0-29-20261229T142142` (integrity ok, kept);
+  migrations 16–18 all success (no new). Prior batteries (0.1.0-28,
+  0.1.0-27, 0.1.0-25 wire) remain in `history/PROJECT_STATUS.md`. Prod
+  `proxy_mode = false`: browser/admin UI uses session login; the
+  direct-header 302-to-`/login` and Basic-only WebDAV are the expected
+  posture.
 - Desktop client (mirall 35.0.7daily) syncing against production; iOS
   compatibility preserved (WebDAV + Photos/albums + OCS v2).
 - D21 file locking + D23 offboarding lifecycle now live in production
@@ -81,7 +82,7 @@
   D17, D20 (`e2b8f6f`), D21 (`8e74707`+`f605637`), D23 (`82ee831`);
   0.1.0-28 deployed (`bc24319`); D19/D22 Nice-to-Have; D15 user-closed
   (`b259bab`); V4 CLOSED 2026-12-28; V5 on hold.
-- SECURITY_TRIAGE: fully delivered (see above); 0.1.0-29 packaging queued.
+- SECURITY_TRIAGE: fully delivered; shipped in 0.1.0-29 (`885054b`).
 - Dogfood V4 member-removal confirmed (`7cfdc05`).
 - Image-format support backlog: `planning/IMAGE_FORMAT_SUPPORT.md` (IF-*).
 

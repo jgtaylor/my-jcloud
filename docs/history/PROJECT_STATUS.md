@@ -1599,3 +1599,8 @@ Nice-to-Have, V5 on hold — keep), PLUGIN_ARCHITECTURE (PA-1–PA-4 phases
 unimplemented — keep), IMAGE_FORMAT_SUPPORT (IF-9–16 open — keep),
 implementation-gantt.html (future-dated roadmap — keep).
 Fix chain: archive commit (this commit); no code changes.
+
+### 2026-12-29 — 0.1.0-29 packaged and deployed to cloud1.lan (security batch + O-7)
+Verdict: 0.1.0-29 ships audit O-7 (`9cd89e3`) and the SECURITY_TRIAGE Medium/Low batch (`ea333ab` HTML escaping, `ea60dc4` password policy + atomic bootstrap claim, `45f3760` error-leakage + cover_art bound) on top of 0.1.0-28, plus the docs chain (`9fe6344`, `0ef7166`, `2ae34a4`, `a1d5dd4`). Changelog-only bump `885054b` enumerates the chain; `dpkg-buildpackage -b -us -uc` produced `my-jcloud_0.1.0-29_amd64.deb` (8.0 MB).
+Evidence: deployed 2026-12-29: pre-upgrade DB backup `jcloud.db.pre-0.1.0-29-20261229T142142` (23.9 MB, `PRAGMA integrity_check` = ok, kept); clean `dpkg -i` 0.1.0-28 → 0.1.0-29; conffile md5 unchanged (`9ac8cb5a…` — site config silently preserved). Post-install: `ii 0.1.0-29`; service active, NRestarts 0; zero journal warnings since the upgrade; `status.php` 200 (`installed: true`); root → login 200 `text/html`; 8080 + 2222 listeners up; `_sqlx_migrations` top rows 16–18 all `success = 1` (no new migrations in this batch); users all `active` (2 rows: `jgtaylor` admin + `milan`, created 2026-12-29T14:10Z, both password-set). Staged .deb removed from the host. Gate at `45f3760`: 305 passed / 0 failed / 1 ignored, clippy 0, fmt clean.
+Fix chain: packaging bump `885054b`; deploy verified on cloud1 2026-12-29 ~15:25 UTC.
