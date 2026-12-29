@@ -260,11 +260,18 @@ pub async fn submit(
                     }
                     None => {
                         // Bootstrap: claim the first local password.
-                        if users::any_password_configured(pool).await? {
+                        // SEC-ARCH: password policy — a claim sets a local
+                        // password like any other set-site.
+                        passwords::check_policy(password)?;
+                        let hash = passwords::hash_password(password)?;
+                        // The claim is a single conditional UPDATE: concurrent
+                        // first logins cannot both pass the NOT EXISTS gate
+                        // (SEC-ARCH bootstrap race — the previous
+                        // check-then-set let two concurrent first logins both
+                        // become admin).
+                        if !users::claim_first_password(pool, &user.id, &hash).await? {
                             return Err(AppError::Unauthorized("invalid credentials".to_string()));
                         }
-                        let hash = passwords::hash_password(password)?;
-                        users::set_password(pool, &user.id, &hash).await?;
                         // The first local login claims the admin account: a
                         // header-provisioned user that predates the first
                         // password becomes admin too, so an existing install
@@ -287,17 +294,23 @@ pub async fn submit(
             }
             None => {
                 // Bootstrap: first account ever becomes the admin.
-                if users::any_password_configured(pool).await? {
-                    return Err(AppError::Unauthorized("invalid credentials".to_string()));
-                }
                 let email = if form.email.trim().is_empty() {
                     format!("{username}@users.local")
                 } else {
                     form.email.trim().to_string()
                 };
+                // SEC-ARCH: password policy — validate before the account
+                // row is created so a short password leaves no orphan.
+                passwords::check_policy(password)?;
                 let user = users::create_user(pool, &config, &username, &email, "admin").await?;
                 let hash = passwords::hash_password(password)?;
-                users::set_password(pool, &user.id, &hash).await?;
+                // The claim is a single conditional UPDATE (SEC-ARCH
+                // bootstrap race): a concurrent claimant may have taken the
+                // first password between account creation and here; the
+                // conditional statement decides, not a stale read.
+                if !users::claim_first_password(pool, &user.id, &hash).await? {
+                    return Err(AppError::Unauthorized("invalid credentials".to_string()));
+                }
                 users::audit_password_set(pool, &username, &username).await?;
                 Ok(user)
             }

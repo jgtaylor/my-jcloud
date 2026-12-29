@@ -26,6 +26,31 @@ pub fn verify_password(plain: &str, phc_hash: &str) -> bool {
         .is_ok()
 }
 
+/// Minimum length of a locally-set account password. The previous
+/// "non-empty after trim" policy accepted 1-character passwords
+/// (SEC-ARCH review).
+pub const MIN_PASSWORD_LEN: usize = 8;
+
+/// Validate a candidate password for a local account login.
+///
+/// The password is trimmed before measurement — matching the trim applied
+/// when it is stored and verified — and anything shorter than
+/// [`MIN_PASSWORD_LEN`] characters is rejected. Share passwords and
+/// app-password tokens are NOT governed by this policy.
+///
+/// # Errors
+///
+/// `AppError::BadRequest` when the trimmed password is shorter than
+/// [`MIN_PASSWORD_LEN`].
+pub fn check_policy(plain: &str) -> Result<(), AppError> {
+    if plain.trim().chars().count() < MIN_PASSWORD_LEN {
+        return Err(AppError::BadRequest(format!(
+            "password must be at least {MIN_PASSWORD_LEN} characters"
+        )));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -60,6 +85,17 @@ mod tests {
         assert!(verify_password("correct horse battery staple", &hash));
         assert!(!verify_password("wrong password", &hash));
         assert!(!verify_password("", &hash));
+    }
+
+    #[test]
+    fn policy_rejects_short_passwords() {
+        // SEC-ARCH: 1-character passwords used to be accepted.
+        assert!(check_policy("").is_err());
+        assert!(check_policy("a").is_err());
+        assert!(check_policy("7chars").is_err()); // 7 < 8
+        assert!(check_policy("        x").is_err()); // trim leaves 1 char
+        assert!(check_policy("12345678").is_ok()); // exactly at the limit
+        assert!(check_policy("correct horse").is_ok());
     }
 
     #[test]

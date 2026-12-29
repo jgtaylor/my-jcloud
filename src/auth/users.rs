@@ -212,6 +212,38 @@ pub async fn set_password(pool: &SqlitePool, user_id: &str, hash: &str) -> Resul
     Ok(())
 }
 
+/// Atomically claim the instance's first local password.
+///
+/// The claim is a single conditional UPDATE: it succeeds (returns `true`)
+/// only while no OTHER user already has a password. Concurrent bootstrap
+/// logins are serialised by SQLite's write lock, so exactly one claimant
+/// wins (SEC-ARCH bootstrap race: the previous check-then-set sequence let
+/// two concurrent first logins both become admin).
+///
+/// # Errors
+///
+/// Propagates database errors as [`AppError::Database`].
+pub async fn claim_first_password(
+    pool: &SqlitePool,
+    user_id: &str,
+    hash: &str,
+) -> Result<bool, AppError> {
+    let now = now_utc();
+    let result = sqlx::query(
+        "UPDATE users SET password_hash = ?, password_updated_at = ?, updated_at = ? \
+         WHERE id = ? \
+           AND NOT EXISTS (SELECT 1 FROM users WHERE password_hash IS NOT NULL AND id != ?)",
+    )
+    .bind(hash)
+    .bind(&now)
+    .bind(&now)
+    .bind(user_id)
+    .bind(user_id)
+    .execute(pool)
+    .await?;
+    Ok(result.rows_affected() > 0)
+}
+
 /// Whether any user has a local-login password configured yet.
 ///
 /// While this is false the login page runs in bootstrap mode: the first

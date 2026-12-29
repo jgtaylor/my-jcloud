@@ -369,6 +369,10 @@ pub async fn change_password(
     if password.is_empty() {
         return AppError::BadRequest("password must not be empty".to_string()).error_response();
     }
+    // SEC-ARCH: password policy (minimum length) — this is a set-site.
+    if let Err(err) = passwords::check_policy(password) {
+        return err.error_response();
+    }
     if !form.confirm.trim().is_empty() && form.confirm.trim() != password {
         return AppError::BadRequest("password confirmation does not match".to_string())
             .error_response();

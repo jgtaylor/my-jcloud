@@ -5176,3 +5176,86 @@ async fn trashbin_restore_and_purge() {
 
     server._handle.abort();
 }
+
+/// SEC-ARCH: `?dir=` lands in the `x-init` JS string literal; a single
+/// quote must arrive JS-escaped (backslash), not merely HTML-escaped — the
+/// browser decodes HTML entities before Alpine evaluates the attribute, so
+/// a raw quote would terminate the JS string and inject.
+#[actix_web::test]
+async fn files_page_escapes_dir_query_for_js_context() {
+    let data_dir = temp_data_dir("xinit-escape");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let h = headers("xinit-user", "xinit@example.com");
+    let (status, body) = http(server.addr, "GET", "/files?dir=q%27w", &h, b"").await;
+    assert_eq!(status, 200, "GET /files?dir=<quote>");
+    let html = String::from_utf8_lossy(&body);
+    // After JS escaping the quote carries a backslash (`q\'w`), whatever
+    // the HTML entity form askama picks (`&#39;` or raw). Before the fix
+    // the attribute held the raw quote: `startTree('q'w')`.
+    assert!(
+        html.contains("startTree('q\\"),
+        "x-init dir must be JS-escaped (backslash before the quote): {html:?}"
+    );
+    server._handle.abort();
+}
+
+/// SEC-ARCH bootstrap race: two brand-new identities claim the instance's
+/// first password at the same instant. The claim is a single conditional
+/// UPDATE, so exactly one claimant wins — even though both requests reach
+/// the "no password configured yet" window (Argon2 hashing spans ~13 ms,
+/// a wide window for the old check-then-set sequence).
+#[actix_web::test]
+async fn bootstrap_claim_race_exactly_one_admin() {
+    let data_dir = temp_data_dir("bootstrap-race");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+
+    let body1 = form_body(&[("username", "race1"), ("password", "racepass-one")]);
+    let body2 = form_body(&[("username", "race2"), ("password", "racepass-two")]);
+    let ct = &[("Content-Type", "application/x-www-form-urlencoded")] as &[(&str, &str)];
+    let (r1, r2) = tokio::join!(
+        http_raw(server.addr, "POST", "/login", ct, &body1),
+        http_raw(server.addr, "POST", "/login", ct, &body2),
+    );
+
+    let status_of = |raw: &str| -> u16 {
+        raw.split("\r\n")
+            .next()
+            .unwrap_or("")
+            .split_whitespace()
+            .nth(1)
+            .unwrap_or("0")
+            .parse::<u16>()
+            .unwrap_or(0)
+    };
+    let codes = [status_of(&r1), status_of(&r2)];
+    let successes = codes.iter().filter(|c| **c == 302).count();
+    assert_eq!(
+        successes, 1,
+        "exactly one bootstrap claim may succeed: {codes:?}"
+    );
+
+    // The loser must not hold the first password; the winner is admin.
+    let pool = db::init_pool(&server.data_dir).await.expect("pool");
+    let claimed: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM users \
+         WHERE username IN ('race1', 'race2') AND password_hash IS NOT NULL",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("count claimed");
+    assert_eq!(claimed, 1, "exactly one claimant holds the first password");
+    let winner: String = sqlx::query_scalar(
+        "SELECT username FROM users \
+         WHERE username IN ('race1', 'race2') \
+           AND password_hash IS NOT NULL AND role = 'admin'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("winner");
+    assert!(
+        winner == "race1" || winner == "race2",
+        "winner is a claimant: {winner}"
+    );
+
+    server._handle.abort();
+}

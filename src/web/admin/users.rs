@@ -773,6 +773,10 @@ pub async fn set_password(
         )
         .await;
     }
+    // SEC-ARCH: password policy (minimum length) — this is a set-site.
+    if let Err(err) = crate::auth::passwords::check_policy(password) {
+        return load_and_render(&req, pool.get_ref(), &config, err.user_message(), true).await;
+    }
     let target: Option<(String, String)> =
         sqlx::query_as("SELECT id, username FROM users WHERE id = ?")
             .bind(&form.id)
