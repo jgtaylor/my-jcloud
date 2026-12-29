@@ -293,11 +293,19 @@ pub fn gather(path: &Path) -> Vec<MetaEntry> {
 
 /// Embedded cover art for audio files (ID3v2 APIC, FLAC PICTURE, MP4 covr).
 /// Returns `(mime, bytes)` for the first picture found.
+///
+/// Files above [`GATHER_INLINE_LIMIT`] are skipped (no cover art) — the
+/// same RC-7 tradeoff as [`gather`]: the whole-file read bounds thumbnail
+/// latency and RAM for multi-gigabyte phone videos.
 pub fn cover_art(path: &Path) -> Option<(String, Vec<u8>)> {
     let ext = path
         .extension()
         .map(|e| e.to_string_lossy().to_lowercase())
         .unwrap_or_default();
+    let len = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    if len > GATHER_INLINE_LIMIT {
+        return None;
+    }
     let data = std::fs::read(path).ok()?;
     match ext.as_str() {
         "mp3" => id3::id3v2_parse(&data).1,

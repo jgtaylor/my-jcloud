@@ -111,9 +111,25 @@ impl AppError {
             | AppError::RequestEntityTooLarge(m)
             | AppError::NotImplemented(m)
             | AppError::Internal(m) => m.clone(),
-            AppError::Database(e) => e.to_string(),
-            AppError::Io(e) => e.to_string(),
-            AppError::Migration(e) => e.to_string(),
+            // SEC-ARCH: sqlx/Io/migration internals stay in the log — the
+            // flash (and the JSON `message`) shows the generic category.
+            AppError::Database(_) | AppError::Io(_) | AppError::Migration(_) => {
+                "service temporarily unavailable".to_string()
+            }
+        }
+    }
+
+    /// The client-facing message. The three wrapped-error variants
+    /// (Database/Io/Migration) collapse to a generic string because their
+    /// `Display` carries sqlx/Io internals (SEC-ARCH: schema names and OS
+    /// error text leaked to clients). Every other variant carries an
+    /// app-generated message and keeps `Display` verbatim.
+    fn client_message(&self) -> String {
+        match self {
+            AppError::Database(_) | AppError::Io(_) | AppError::Migration(_) => {
+                "service temporarily unavailable".to_string()
+            }
+            other => other.to_string(),
         }
     }
 }
@@ -142,6 +158,23 @@ impl ResponseError for AppError {
     }
 
     fn error_response(&self) -> actix_web::HttpResponse {
+        // SEC-ARCH: log the wrapped-error detail (it no longer reaches the
+        // client); operators read it in the journal.
+        match self {
+            AppError::Database(e) => tracing::warn!(
+                error = %e,
+                "database error (detail logged; client sees the generic category)"
+            ),
+            AppError::Io(e) => tracing::warn!(
+                error = %e,
+                "I/O error (detail logged; client sees the generic category)"
+            ),
+            AppError::Migration(e) => tracing::warn!(
+                error = %e,
+                "migration error (detail logged; client sees the generic category)"
+            ),
+            _ => {}
+        }
         // Advertise the Basic challenge on 401s, exactly like Nextcloud:
         // WebDAV clients (KIO/Dolphin, rclone, the Nextcloud desktop client)
         // read `WWW-Authenticate` to decide whether and how to (re-)send
@@ -172,7 +205,26 @@ impl ResponseError for AppError {
                 AppError::NotImplemented(_) => "not implemented",
                 AppError::Internal(_) => "internal server error",
             },
-            "message": self.to_string(),
+            "message": self.client_message(),
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// SEC-ARCH: wrapped sqlx/Io/migration details stay in the log; the
+    /// client-facing message collapses to the generic category.
+    #[test]
+    fn wrapped_error_details_stay_out_of_client_messages() {
+        let err = AppError::Io(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "secret-path-detail",
+        ));
+        assert_eq!(err.user_message(), "service temporarily unavailable");
+        assert!(!err.user_message().contains("secret-path-detail"));
+        // The Display used for logs keeps the detail.
+        assert!(err.to_string().contains("secret-path-detail"));
     }
 }
