@@ -1710,6 +1710,34 @@ async fn move_resource(
         .ok_or_else(|| AppError::NotFound("missing destination parent".to_string()))?;
     dest_parent_check(dest_parent).await?;
 
+    // D14: DAV `Overwrite` header parity with sabre (Server.php:744-753):
+    // `Overwrite: F` onto an existing destination answers 412 instead of
+    // silently clobbering it; a missing header or `T` overwrites, as
+    // before. (Same lenient parse as the albums path — anything other
+    // than `F` means overwrite.)
+    let overwrite = req
+        .headers()
+        .get("Overwrite")
+        .and_then(|v| v.to_str().ok())
+        .map(|v| !v.eq_ignore_ascii_case("F"))
+        .unwrap_or(true);
+    if !overwrite && dest_abs.exists() {
+        return Err(AppError::PreconditionFailed(format!(
+            "destination '{dest_rel}' already exists"
+        )));
+    }
+    // The replaced destination's bytes leave the tree on an overwrite;
+    // remember their size so quota can be freed after the move (the
+    // always-overwrite file path used to keep the clobbered file charged).
+    let prev_dest_size = if dest_abs.exists() {
+        tokio::fs::metadata(&dest_abs)
+            .await
+            .map(|m| m.len() as i64)
+            .unwrap_or(0)
+    } else {
+        0
+    };
+
     if tree == DavTree::Staging && (virtual_file_node || is_dir) {
         // Concatenate the numbered chunk siblings in order into the
         // destination. Chunk names are zero-padded `00001`...`10000`; the
@@ -1859,6 +1887,11 @@ async fn move_resource(
     } else {
         storage::sync_entry(pool, &user.id, &files_root, &dest_abs).await?;
     }
+    // D14 overwrite: free the replaced destination's bytes from the quota
+    // (negative deltas are never gated — C-4).
+    if prev_dest_size > 0 {
+        storage::try_adjust_used_bytes(pool, &user.id, -prev_dest_size).await?;
+    }
     // Cross-user moves leave the item under the destination account, where
     // the source user's share lookup finds no row — the share is dropped,
     // matching Nextcloud's behavior for shares moved out of a user's tree.
@@ -1939,12 +1972,31 @@ async fn copy_resource(
         .parent()
         .ok_or_else(|| AppError::NotFound("missing destination parent".to_string()))?;
     dest_parent_check(dest_parent).await?;
-    if dest_abs.exists() {
-        return Err(AppError::Conflict(format!(
-            "destination '{}' already exists",
-            dest_rel
-        )));
-    }
+    // D14: DAV `Overwrite` header parity with sabre (Server.php:744-753):
+    // `Overwrite: F` onto an existing destination answers 412; a missing
+    // header or `T` overwrites. On overwrite, free the old destination's
+    // quota and clear its index rows first so the post-copy aggregate
+    // reflects the merged tree exactly — the replaced bytes would
+    // otherwise stay charged. (Same lenient parse as the MOVE path and
+    // the albums path — anything other than `F` means overwrite.)
+    let overwrite = req
+        .headers()
+        .get("Overwrite")
+        .and_then(|v| v.to_str().ok())
+        .map(|v| !v.eq_ignore_ascii_case("F"))
+        .unwrap_or(true);
+    let prev_dest_used = if dest_abs.exists() {
+        if !overwrite {
+            return Err(AppError::PreconditionFailed(format!(
+                "destination '{dest_rel}' already exists"
+            )));
+        }
+        let prev = storage::subtree_used_bytes(pool, &user.id, &dest_rel).await?;
+        storage::remove_metadata(pool, &user.id, &dest_rel).await?;
+        prev
+    } else {
+        0
+    };
 
     // Recursive copy on disk, timestamps included. Blocking recursion goes
     // to a worker thread so a large tree copy does not stall the actix
@@ -1989,6 +2041,11 @@ async fn copy_resource(
         storage::propagate_etags(pool, &user.id, &files_root, &dest_rel).await?;
     } else {
         storage::sync_entry(pool, &user.id, &files_root, &dest_abs).await?;
+    }
+    // D14 overwrite: free the replaced destination's bytes before charging
+    // the copied subtree's size (negative deltas are never gated — C-4).
+    if prev_dest_used > 0 {
+        storage::try_adjust_used_bytes(pool, &user.id, -prev_dest_used).await?;
     }
     // Quota always reflects the files tree, even for staging-tree copies.
     // Charge the copied subtree's size (one indexed aggregate) instead of

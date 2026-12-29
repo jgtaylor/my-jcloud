@@ -8089,3 +8089,174 @@ async fn d13_checksums_and_quota_properties() {
 
     server._handle.abort();
 }
+
+/// D14: MOVE/COPY `Overwrite` header parity with sabre — `Overwrite: F`
+/// onto an existing destination answers 412 instead of clobbering it; a
+/// missing header or `T` overwrites; and the replaced destination's bytes
+/// leave the quota instead of staying charged.
+#[actix_web::test]
+async fn d14_overwrite_header_on_move_and_copy() {
+    let data_dir = temp_data_dir("d14-overwrite");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let (username, password, user_id) = seed_user(&server, "d14overwrite").await;
+    let auth = basic(&username, &password);
+    let auth_slice: &[(&str, &str)] = &[(auth.0.as_str(), auth.1.as_str())];
+    let pool = db::init_pool(&server.data_dir).await.expect("pool");
+
+    let used = || async {
+        let used: i64 = sqlx::query_scalar("SELECT used_bytes FROM users WHERE id = ?")
+            .bind(&user_id)
+            .fetch_one(&pool)
+            .await
+            .expect("used_bytes");
+        used
+    };
+
+    // Five files: a=10, b=7, c=9, x=10, y=8 -> used 44.
+    for (name, body) in [
+        ("a.txt", &b"aaaaaaaaaa"[..]),
+        ("b.txt", &b"bbbbbbb"[..]),
+        ("c.txt", &b"ccccccccc"[..]),
+        ("x.txt", &b"xxxxxxxxxx"[..]),
+        ("y.txt", &b"yyyyyyyy"[..]),
+    ] {
+        let (status, _) = http(
+            server.addr,
+            "PUT",
+            &format!("/remote.php/dav/files/{username}/{name}"),
+            auth_slice,
+            body,
+        )
+        .await;
+        assert_eq!(status, 201, "PUT {name}");
+    }
+    assert_eq!(used().await, 44, "five files charged");
+
+    // `Overwrite: F` onto a NON-existent destination is not gated — the
+    // header only guards existing destinations. The rename is
+    // quota-neutral (files-tree DELETEs go to the trashbin, which keeps
+    // the bytes charged, so this test avoids deleting outright).
+    let (status, _, _) = http_with_headers(
+        server.addr,
+        "MOVE",
+        &format!("/remote.php/dav/files/{username}/c.txt"),
+        &[
+            (auth.0.as_str(), auth.1.as_str()),
+            (
+                "Destination",
+                format!("/remote.php/dav/files/{username}/fresh.txt").as_str(),
+            ),
+            ("Overwrite", "F"),
+        ],
+        b"",
+    )
+    .await;
+    assert_eq!(
+        status, 201,
+        "MOVE with Overwrite:F onto a fresh destination"
+    );
+    assert_eq!(used().await, 44, "rename is quota-neutral");
+
+    // MOVE file-over-file with NO header still overwrites (unchanged
+    // behaviour), and the clobbered destination's bytes leave the quota.
+    let (status, _, _) = http_with_headers(
+        server.addr,
+        "MOVE",
+        &format!("/remote.php/dav/files/{username}/x.txt"),
+        &[
+            (auth.0.as_str(), auth.1.as_str()),
+            (
+                "Destination",
+                format!("/remote.php/dav/files/{username}/y.txt").as_str(),
+            ),
+        ],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 201, "MOVE x.txt -> y.txt (no header, overwrite)");
+    assert_eq!(used().await, 36, "clobbered destination freed from quota");
+
+    // MOVE file-over-file with `Overwrite: F` -> 412, destination intact.
+    let (status, _, _) = http_with_headers(
+        server.addr,
+        "MOVE",
+        &format!("/remote.php/dav/files/{username}/b.txt"),
+        &[
+            (auth.0.as_str(), auth.1.as_str()),
+            (
+                "Destination",
+                format!("/remote.php/dav/files/{username}/y.txt").as_str(),
+            ),
+            ("Overwrite", "F"),
+        ],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 412, "MOVE with Overwrite:F onto existing -> 412");
+    let (status, body) = http(
+        server.addr,
+        "GET",
+        &format!("/remote.php/dav/files/{username}/y.txt"),
+        auth_slice,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200, "y.txt still present");
+    assert_eq!(&body[..], &b"xxxxxxxxxx"[..], "y.txt untouched");
+
+    // MOVE with `Overwrite: T` overwrites; quota reflects the swap.
+    let (status, _, _) = http_with_headers(
+        server.addr,
+        "MOVE",
+        &format!("/remote.php/dav/files/{username}/b.txt"),
+        &[
+            (auth.0.as_str(), auth.1.as_str()),
+            (
+                "Destination",
+                format!("/remote.php/dav/files/{username}/y.txt").as_str(),
+            ),
+            ("Overwrite", "T"),
+        ],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 201, "MOVE with Overwrite:T overwrites");
+    assert_eq!(used().await, 26, "quota: a(10) + fresh(9) + y(7)");
+
+    // COPY onto an existing destination: 412 with `Overwrite: F`,
+    // overwrite with no header or `T`, and the replaced bytes leave the
+    // quota (copy-over-copy must not double-charge).
+    async fn copy_to(
+        server: &TestServer,
+        username: &str,
+        auth: &(String, String),
+        hdr: Option<&str>,
+    ) -> (u16, String, Vec<u8>) {
+        let dest = format!("/remote.php/dav/files/{username}/copy.txt");
+        let mut headers: Vec<(&str, &str)> = vec![
+            (auth.0.as_str(), auth.1.as_str()),
+            ("Destination", dest.as_str()),
+        ];
+        if let Some(v) = hdr {
+            headers.push(("Overwrite", v));
+        }
+        http_with_headers(
+            server.addr,
+            "COPY",
+            &format!("/remote.php/dav/files/{username}/y.txt"),
+            &headers,
+            b"",
+        )
+        .await
+    }
+    let (status, _, _) = copy_to(&server, &username, &auth, None).await;
+    assert_eq!(status, 201, "COPY fresh destination (no header)");
+    assert_eq!(used().await, 33, "copy charged");
+    let (status, _, _) = copy_to(&server, &username, &auth, Some("F")).await;
+    assert_eq!(status, 412, "COPY with Overwrite:F onto existing -> 412");
+    let (status, _, _) = copy_to(&server, &username, &auth, Some("T")).await;
+    assert_eq!(status, 201, "COPY with Overwrite:T overwrites");
+    assert_eq!(used().await, 33, "copy-over-copy does not double-charge");
+
+    server._handle.abort();
+}
