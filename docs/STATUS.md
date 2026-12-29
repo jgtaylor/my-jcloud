@@ -69,9 +69,10 @@
 
 ## Backlog
 
-- FEATURE_TRIAGE: DONE D4, D10, D12–D14, D16, D17, D20, D21 (`8e74707`),
-  D23 (`82ee831`); queue deploy 0.1.0-28; D19/D22 Nice-to-Have; D15
-  user-closed (`b259bab`); V4 CLOSED 2026-12-28; V5 on hold.
+- FEATURE_TRIAGE: DONE D4 (`1adb061`), D10 (`448493d`), D12–D14, D16,
+  D17, D20 (`e2b8f6f`), D21 (`8e74707`+`f605637`), D23 (`82ee831`);
+  queue deploy 0.1.0-28; D19/D22 Nice-to-Have; D15 user-closed
+  (`b259bab`); V4 CLOSED 2026-12-28; V5 on hold.
 - SECURITY_TRIAGE remainder; dogfood V4 member-removal confirmed (`7cfdc05`).
 - Image-format support backlog: `planning/IMAGE_FORMAT_SUPPORT.md` (IF-*).
 

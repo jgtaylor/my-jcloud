@@ -242,21 +242,21 @@ degrades a core feature; the rest fix documented-but-unwired behavior.
   (`handlers.rs:341-348`). Client treats 507 and 403 alike (NormalError),
   so functionally minor, but 507 is the documented code; add an
   `InsufficientStorage` error variant when touching this path. (The
-  chunked-upload `OC-Total-Length` pre-check is in M5.)
-- **DONE** (`6b8b64c`): `AppError::InsufficientStorage` → 507, returned on
+  chunked-upload `OC-Total-Length` pre-check is in M5.) — **DONE**
+  (`6b8b64c`): `AppError::InsufficientStorage` → 507, returned on
   both the `OC-Total-Length` pre-check and the mid-write quota check
   (`src/error.rs`, `src/webdav/handlers.rs`).
-- **DONE** (`1adb061`): Sabre error-code alignment — PUT-on-dir 403→409,
-  MKCOL-parent-missing 404→409, MKCOL non-collection parent →409,
-  MOVE/COPY dest-parent missing →409 / non-collection →415 (new
+- **D4. Sabre error-code alignment** — **DONE** (`1adb061`): PUT-on-dir
+  403→409, MKCOL-parent-missing 404→409, MKCOL non-collection parent
+  →409, MOVE/COPY dest-parent missing →409 / non-collection →415 (new
   `AppError::UnsupportedMediaType`); MOVE no longer auto-creates the dest
   parent (sabre parity). MKCOL-exists 405 shipped earlier (§2.6u).
   Regression `d4_sabre_error_codes` pins all of it.
 - **D5. `WWW-Authenticate: Basic realm="…"` on 401s** — currently masked
   because desktop picks Login Flow v2 via the `serverVersion >= 16` gate
   (our hardcoded "30" keeps it there). Proxies/scripts/future clients key
-  off the challenge; cheap to add on the `Unauthorized` path.
-- **DONE** (`af871a1`): every 401 carries
+  off the challenge; cheap to add on the `Unauthorized` path. — **DONE**
+  (`af871a1`): every 401 carries
   `WWW-Authenticate: Basic realm="Nextcloud"` (`src/error.rs`).
 - **D6. OCS hardening** — **DONE** (dev `c1c6755`). `OCS-APIRequest: true`
   enforced at the OCS choke point (412 otherwise); capabilities ETag/304;
@@ -364,11 +364,11 @@ degrades a core feature; the rest fix documented-but-unwired behavior.
   `REINDEX` audit row; migration 0018 remaps legacy `offboarded` rows.
   Plan archived: `history/plans/OFFBOARDING_LIFECYCLE_PLAN.md`.
 - **D24. SSH/rsync spec alignment** — argv parsing / `--safe-links` /
-  quota pre-check per `docs/reference/SSH_RSYNC_SPEC.md:40-47` (currently
-  prefix-match + `sh -c`); `app_passwords.last_used_at` never updated.
-  — **DONE** (`c255f5a` + `d8fdd2c`): shell-style tokenization + `rsync
-  --server` argv gate + denied-flag list + direct-argv spawn (no `sh -c`);
-  forced `--safe-links`; quota pre-check on pushes;
+  quota pre-check per `docs/reference/SSH_RSYNC_SPEC.md:40-47` (were
+  prefix-match + `sh -c`); `app_passwords.last_used_at` was never
+  updated. — **DONE** (`c255f5a` + `d8fdd2c`): shell-style tokenization +
+  `rsync --server` argv gate + denied-flag list + direct-argv spawn (no
+  `sh -c`); forced `--safe-links`; quota pre-check on pushes;
   `app_passwords.last_used_at` refreshed on Basic-auth verification
   (throttled). `SSH_RSYNC_SPEC.md` re-synced to match in the same
   docs-audit pass.
