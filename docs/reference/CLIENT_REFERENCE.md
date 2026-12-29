@@ -505,7 +505,7 @@ Reference artefacts on cloud1: `/tmp/search1.xml` (client's first SEARCH body),
 
 - **5,999×401** are internet scanners hitting the Apache front; **zero** 401/403
   on `/remote.php/dav`. Not client-caused. (Hardening options in
-  `planning/SECURITY_TRIAGE.md`.)
+  `history/plans/SECURITY_TRIAGE.md`.)
 - **push-notifications.nextcloud.com** failure = external service unreachable;
   no push proxy configured. Not our server.
 - **307/302** = proxy redirects; the Linux desktop client's 404s on

@@ -73,7 +73,7 @@
   policy + atomic bootstrap claim (`ea60dc4`), generic client error messages
   + bounded `cover_art()` read (`45f3760`). Gate at `45f3760`: **305 passed
   / 0 failed / 1 ignored**, clippy 0, fmt clean. Every Medium/Low fix is
-  recorded with its hash in `planning/SECURITY_TRIAGE.md`.
+  recorded with its hash in `history/plans/SECURITY_TRIAGE.md`.
 
 ## Backlog
 

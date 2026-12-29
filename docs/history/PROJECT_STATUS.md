@@ -1585,3 +1585,17 @@ Fix chain: code `9cd89e3`; docs sync (this commit).
 Verdict: the six remaining open items of the frozen Muse-Glimmer SEC-ARCH review are closed, completing the Medium/Low list. (1) Password policy: `check_policy` + `MIN_PASSWORD_LEN` (8, measured after the store/verify trim) enforced at every set-site — self-service change, admin set, bootstrap claim, bootstrap create; the old non-empty policy accepted 1-character passwords. (2) Error-message leakage: `Database`/`Io`/`Migration` internals no longer reach clients — `client_message` collapses them to "service temporarily unavailable" while `tracing::warn` keeps the detail for operators; `user_message()` matches; all other variants keep Display verbatim. (3) `x-init` JS-context XSS: `js_escape` (backslash, quote, CR/LF, U+2028/29) applied to `initial_dir` in `render_files` — all nine callers funnel through it; askama's attribute escaping alone is insufficient because browsers decode entities before Alpine evaluates. (4) Login-flow HTML interpolation: `render_page` split into `render_page` + `page_html`, which escapes title and message through `xml_escape`. (5) Bootstrap race: `users::claim_first_password` — one conditional UPDATE (`WHERE id = ? AND NOT EXISTS` another user with a password); both bootstrap paths claim through it, so two concurrent first logins can no longer both become admin (SQLite's write lock serialises the claim). (6) `cover_art()` unbounded read: files above `GATHER_INLINE_LIMIT` (64 MiB) are skipped, the same RC-7 tradeoff as `gather()`.
 Evidence: gate at `45f3760`: **305 passed / 0 failed / 1 ignored** (`cargo test --workspace`), clippy 0 warnings, fmt clean. Five new tests: `files_page_escapes_dir_query_for_js_context` (web_ui), `page_html_escapes_title_and_message` (unit), `policy_rejects_short_passwords` (unit), `wrapped_error_details_stay_out_of_client_messages` (unit), `bootstrap_claim_race_exactly_one_admin` (web_ui — two concurrent form logins: exactly one 302, exactly one holder of the first password). `planning/SECURITY_TRIAGE.md` records every Medium/Low fix with its hash.
 Fix chain: `ea333ab` (HTML escaping), `ea60dc4` (password policy + atomic claim), `45f3760` (error leakage + cover_art bound); docs sync (this commit). Production unchanged at 0.1.0-28; 0.1.0-29 packaging queued awaiting user go-ahead.
+
+### 2026-12-29 — SECURITY_TRIAGE.md archived to history/plans/
+Verdict: the frozen SEC-ARCH review triage doc is fully delivered (Critical
+#1–#7 `35ac3aa`/`a2118e7`; High #8–#14 `35ac3aa`; errors-audit #1–#7;
+Medium/Low — all items recorded with fixing hashes in the doc) and moves to
+`history/plans/SECURITY_TRIAGE.md` per the archival criterion (planning/
+holds active backlogs & uncompleted plans only). References updated:
+docs/README.md listing, STATUS.md, CLIENT_REFERENCE.md §dogfood. Remaining
+planning docs reviewed for archival eligibility: CLIENT_API_GAPS (CS6/V5
+production re-verification still pending — keep), FEATURE_TRIAGE (D19/D22
+Nice-to-Have, V5 on hold — keep), PLUGIN_ARCHITECTURE (PA-1–PA-4 phases
+unimplemented — keep), IMAGE_FORMAT_SUPPORT (IF-9–16 open — keep),
+implementation-gantt.html (future-dated roadmap — keep).
+Fix chain: archive commit (this commit); no code changes.
