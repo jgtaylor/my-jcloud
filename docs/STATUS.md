@@ -1,8 +1,8 @@
 # STATUS — my-jcloud snapshot
 
-> Living snapshot (≤ 100 lines). Last verified: 2026-12-29 · commit `885054b`
+> Living snapshot (≤ 100 lines). Last verified: 2026-12-29 · commit `d6067ac`
 > — **0.1.0-29 deployed + verified on cloud1** (security batch + O-7;
-> gate 305/0/1 at `45f3760`). History:
+> gate 305/0/1 at `45f3760`, re-run 305/0/1 at `d6067ac`). History:
 > `history/PROJECT_STATUS.md`, `history/plans/`, `history/reviews/`.
 
 ## Release & production
@@ -86,7 +86,8 @@
 - SECURITY_TRIAGE: fully delivered; shipped in 0.1.0-29 (`885054b`).
 - Dogfood V4 member-removal confirmed (`7cfdc05`).
 - Android first-device verification: `planning/ANDROID_CLIENT_TEST_PLAN.md`
-  (awaiting user review).
+  — plan reviewed; first on-device round run 2026-12-29 (client 35.1.1);
+  findings write-up pending (tracker: `planning/OPEN_ITEMS.md`).
 
 ## Conventions (carry forward)
 
