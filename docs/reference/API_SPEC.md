@@ -2,12 +2,13 @@
 
 > **Status:** REFERENCE · edit in place, keep in sync with code.
 > **Authoritative for:** every HTTP endpoint and its JSON/XML contract.
-> **Last verified:** 2026-12-29 · commit `cd0775c` (main; D14 — MOVE/COPY
-> honour `Overwrite: F` → 412 onto existing destinations; the replaced
-> destination's bytes leave quota before the new subtree is charged).
-> Previous: 2026-12-29 · `136f8ae` (D13 — propstat emits `<oc:checksums>`
-> + `d:quota-*`; `OC-Checksum` PUT header stored); `a15a03b` (D12);
-> `1adb061` (D4 error-code alignment).
+> **Last verified:** 2026-12-29 · commit `8f35384` (main; D16 — file
+> versioning: DAV PUT overwrites snapshot to `files_versions/`, quota-charged,
+> per-file + %-of-free-space retention, OCS v2 versions list/download/restore).
+> Previous: 2026-12-29 · `cd0775c` (D14 — MOVE/COPY honour `Overwrite: F` →
+> 412 onto existing destinations); `136f8ae` (D13 — propstat emits
+> `<oc:checksums>` + `d:quota-*`; `OC-Checksum` PUT header stored);
+> `a15a03b` (D12); `1adb061` (D4 error-code alignment).
 
 This document is the authoritative inventory of every HTTP surface `my-jcloud`
 exposes, with request/response details for the endpoints that carry structured
@@ -392,6 +393,20 @@ A download (root file, child file, or folder zip) increments the share's
   `files_sharing` block (`api_enabled`, public-link config) in both the
   XML and JSON payloads so clients unlock the share sheet (CS7,
   `103b42f`).
+- `/ocs/v2.php/apps/files/api/v1/versions` (`GET`) + `.../versions/download`
+  + `.../versions/restore` (`GET`/`POST`, `path` + `version` query params) —
+  file versioning (D16, `8f35384`): every DAV PUT overwrite of a non-empty
+  file snapshots the displaced bytes to `<data>/users/<user>/files_versions/`
+  (migration 0014) and charges them to quota; retention keeps the newest
+  `retention.versions_per_file` (30) per file and caps total version bytes
+  at `retention.versions_space_percent` (50) of free space, evicting
+  oldest-first. `list` answers the OCS envelope with `{filename, version,
+  mtime, filesize}` entries (newest first; `version`/`mtime` are the
+  snapshot-time epoch); `download` streams one version's bytes; `restore`
+  copies a version back over the live path — the live file's current bytes
+  become a new snapshot first, and the operation is quota-neutral (the
+  version's bytes were already charged). `?format=json` negotiates the
+  JSON envelope like the other OCS surfaces.
 - `/ocs/v2.php/apps/files/api/v1/directEditing` (`GET`) +
   `.../directEditing/open` + `.../directEditing/create` (`POST`, `path`
   query param) — the iOS "Text" settings row surface (CS8/D31,

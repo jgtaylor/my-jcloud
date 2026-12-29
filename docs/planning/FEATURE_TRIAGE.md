@@ -319,7 +319,12 @@ degrades a core feature; the rest fix documented-but-unwired behavior.
 
 ### Product features (server-side, no client dependency)
 - **D16. File versioning** — retention patterns (e.g. 30 daily), 50 %-of-
-  free-space cap; no `versions` table today.
+  free-space cap; no `versions` table today. — **DONE** (`8f35384`):
+  overwrites through the DAV PUT path snapshot the displaced bytes to
+  `files_versions/` (migration 0014) and charge them to quota; retention =
+  per-file cap (`retention.versions_per_file`, 30) plus a cap at
+  `retention.versions_space_percent` (50) of free space, evicted lazily,
+  oldest-first; OCS v2 `apps/files` versions list/download/restore.
 - **D17. File Drop (upload-only public links)** — the shares table has no
   upload flag; a Web-UI workflow feature.
 - **D18. Favorites (`oc:favorite` + PROPPATCH)** — **DONE** (`028fdf2`):
