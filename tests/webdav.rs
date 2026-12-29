@@ -1414,6 +1414,10 @@ async fn auth_and_ocs() {
             xml.contains("<undelete>true</undelete>"),
             "trashbin-backed undelete=true in {path}"
         );
+        assert!(
+            xml.contains("<locking>1.0</locking>"),
+            "files.locking in {path}"
+        );
     }
 
     // User endpoint (v2): single (not double-nested) <data>, both the
@@ -1560,6 +1564,14 @@ async fn auth_and_ocs() {
     );
     assert_eq!(
         json["ocs"]["data"]["capabilities"]["files"]["undelete"],
+        true
+    );
+    assert_eq!(
+        json["ocs"]["data"]["capabilities"]["files"]["locking"],
+        "1.0"
+    );
+    assert_eq!(
+        json["ocs"]["data"]["capabilities"]["files"]["api-feature-lock-type"],
         true
     );
     assert_eq!(
@@ -8914,6 +8926,372 @@ async fn activity_feed_tracks_file_lifecycle() {
         filter_ids.contains(&"all") && filter_ids.contains(&"files"),
         "filters menu: {filter_ids:?}"
     );
+
+    server._handle.abort();
+}
+
+/// D21: files_lock app protocol — `X-User-Lock` LOCK/UNLOCK, `nc:lock*`
+/// properties on the LOCK response and on PROPFIND, and the advisory 423
+/// enforcement (files_lock `LockWrapper` parity: a user lock never blocks
+/// its owner; an app lock blocks every writer).
+#[actix_web::test]
+async fn dav_lock_files_lock_app_protocol() {
+    let data_dir = temp_data_dir("dav-lock-app");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let (username, password, _) = seed_user(&server, "lockuser").await;
+    let auth = basic(&username, &password);
+    let file = "/remote.php/dav/files/lockuser/locked.txt";
+    // Request headers for the app protocol: `X-User-Lock` (+ optional
+    // `X-User-Lock-Type`) plus Basic auth.
+    fn with_lock<'a>(
+        auth: &'a (String, String),
+        extra: &'a [(&'a str, &'a str)],
+    ) -> Vec<(&'a str, &'a str)> {
+        let mut v = vec![("X-User-Lock", "lockuser")];
+        v.extend_from_slice(extra);
+        v.push((auth.0.as_str(), auth.1.as_str()));
+        v
+    }
+
+    // PUT a file to lock (201: created).
+    let (status, _) = http(
+        server.addr,
+        "PUT",
+        file,
+        &[(auth.0.as_str(), auth.1.as_str())],
+        b"v1",
+    )
+    .await;
+    assert_eq!(status, 201, "PUT seed");
+
+    // LOCK (app protocol): 200 + the `nc:lock*` properties + discovery.
+    let req = with_lock(&auth, &[]);
+    let (status, body) = http(server.addr, "LOCK", file, &req, b"").await;
+    assert_eq!(status, 200, "LOCK app protocol");
+    let xml = String::from_utf8_lossy(&body);
+    assert!(xml.contains("<nc:lock>1</nc:lock>"), "nc:lock in {xml}");
+    assert!(xml.contains("<nc:lock-owner>"), "nc:lock-owner in {xml}");
+    assert!(xml.contains("<nc:lock-token>files_lock/"), "token in {xml}");
+    assert!(xml.contains("<d:lockdiscovery>"), "discovery in {xml}");
+
+    // PROPFIND on the locked file carries the same lock state.
+    let (status, body) = http(
+        server.addr,
+        "PROPFIND",
+        file,
+        &[("Depth", "0"), (auth.0.as_str(), auth.1.as_str())],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 207, "PROPFIND");
+    let xml = String::from_utf8_lossy(&body);
+    assert!(xml.contains("<nc:lock>1</nc:lock>"), "nc:lock in PROPFIND");
+    assert!(xml.contains("files_lock/"), "lock token in PROPFIND");
+
+    // The owner's own user lock does not block their writes (204: overwrite).
+    let (status, _) = http(
+        server.addr,
+        "PUT",
+        file,
+        &[(auth.0.as_str(), auth.1.as_str())],
+        b"v2",
+    )
+    .await;
+    assert_eq!(status, 204, "owner PUT under own user lock");
+
+    // A different lock type on the same file: 423 + the existing lock's
+    // properties (files_lock `OwnerLockedException` parity).
+    let req = with_lock(&auth, &[("X-User-Lock-Type", "1")]);
+    let (status, body) = http(server.addr, "LOCK", file, &req, b"").await;
+    assert_eq!(status, 423, "LOCK type conflict");
+    assert!(
+        String::from_utf8_lossy(&body).contains("<nc:lock>1</nc:lock>"),
+        "existing lock properties on the 423"
+    );
+
+    // UNLOCK: 200 + every lock property emptied.
+    let req = with_lock(&auth, &[]);
+    let (status, body) = http(server.addr, "UNLOCK", file, &req, b"").await;
+    assert_eq!(status, 200, "UNLOCK");
+    assert!(
+        String::from_utf8_lossy(&body).contains("<nc:lock/>"),
+        "emptied nc:lock after unlock"
+    );
+
+    // UNLOCK with no lock: 412 (clients read that as "already unlocked").
+    let req = with_lock(&auth, &[]);
+    let (status, _) = http(server.addr, "UNLOCK", file, &req, b"").await;
+    assert_eq!(status, 412, "UNLOCK without a lock");
+
+    // An app lock blocks every writer (my-jcloud has no app-lock scope).
+    let req = with_lock(&auth, &[("X-User-Lock-Type", "1")]);
+    let (status, _) = http(server.addr, "LOCK", file, &req, b"").await;
+    assert_eq!(status, 200, "app LOCK");
+
+    let (status, _) = http(
+        server.addr,
+        "PUT",
+        file,
+        &[(auth.0.as_str(), auth.1.as_str())],
+        b"v3",
+    )
+    .await;
+    assert_eq!(status, 423, "PUT under app lock");
+
+    let (status, _) = http(
+        server.addr,
+        "DELETE",
+        file,
+        &[(auth.0.as_str(), auth.1.as_str())],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 423, "DELETE under app lock");
+
+    let (status, _) = http(
+        server.addr,
+        "MOVE",
+        file,
+        &[
+            (auth.0.as_str(), auth.1.as_str()),
+            ("Destination", "/remote.php/dav/files/lockuser/moved.txt"),
+        ],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 423, "MOVE under app lock");
+
+    // UNLOCK releases; writes work again.
+    let req = with_lock(&auth, &[]);
+    let (status, _) = http(server.addr, "UNLOCK", file, &req, b"").await;
+    assert_eq!(status, 200, "UNLOCK app lock");
+    let (status, _) = http(
+        server.addr,
+        "PUT",
+        file,
+        &[(auth.0.as_str(), auth.1.as_str())],
+        b"v3",
+    )
+    .await;
+    assert_eq!(status, 204, "PUT after unlock");
+
+    // LOCK on a missing file: 404.
+    let req = with_lock(&auth, &[]);
+    let (status, _) = http(
+        server.addr,
+        "LOCK",
+        "/remote.php/dav/files/lockuser/nope.txt",
+        &req,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 404, "LOCK missing file");
+
+    // OPTIONS advertises the locking methods.
+    let (status, headers, _) = http_with_headers(
+        server.addr,
+        "OPTIONS",
+        "/remote.php/dav/files/lockuser/",
+        &[(auth.0.as_str(), auth.1.as_str())],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200, "OPTIONS");
+    let allow = header_value(&headers, "Allow").expect("Allow header");
+    assert!(allow.contains("LOCK"), "Allow advertises LOCK: {allow}");
+    assert!(allow.contains("UNLOCK"), "Allow advertises UNLOCK: {allow}");
+
+    server._handle.abort();
+}
+
+/// D21: classic RFC 4918 `LOCK`/`UNLOCK` — `Lock-Timeout` parsing, `If`
+/// lock-token conditionals (bare and parenthesized forms refresh when the
+/// token matches the held lock; stale tokens 412), `d:lockdiscovery`
+/// responses, and the unconditional UNLOCK when no `If` is present.
+#[actix_web::test]
+async fn dav_lock_classic_rfc4918() {
+    let data_dir = temp_data_dir("dav-lock-classic");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let (username, password, _) = seed_user(&server, "lockclassic").await;
+    let auth = basic(&username, &password);
+    let auth_slice: [(String, String); 1] = [(auth.0.clone(), auth.1.clone())];
+    let file = "/remote.php/dav/files/lockclassic/classic.txt";
+
+    let (status, _) = http(server.addr, "PUT", file, &auth_slice, b"v1").await;
+    assert_eq!(status, 201, "PUT seed");
+
+    // The current etag, for the `If` precondition probes below.
+    let (status, headers, _) = http_with_headers(server.addr, "GET", file, &auth_slice, b"").await;
+    assert_eq!(status, 200, "GET");
+    let etag = header_value(&headers, "ETag").expect("ETag header");
+
+    // LOCK with `Lock-Timeout: Second-3600`: 201 + discovery + token.
+    let (status, body) = http(
+        server.addr,
+        "LOCK",
+        file,
+        &[
+            ("Lock-Timeout", "Second-3600"),
+            (auth.0.as_str(), auth.1.as_str()),
+        ],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 201, "classic LOCK create");
+    let xml = String::from_utf8_lossy(&body);
+    assert!(xml.contains("<d:lockdiscovery>"), "discovery: {xml}");
+    assert!(
+        xml.contains("<d:locktoken><d:href>files_lock/"),
+        "token: {xml}"
+    );
+    assert!(
+        xml.contains("<d:timeout>Second-3600</d:timeout>"),
+        "timeout"
+    );
+    assert!(xml.contains("<d:depth>0</d:depth>"), "depth");
+    let token = xml
+        .split("<d:locktoken><d:href>")
+        .nth(1)
+        .and_then(|rest| rest.split("</d:href>").next())
+        .expect("lock token href")
+        .to_string();
+
+    // Refresh with the bare RFC 4918 token conditional: the token matches
+    // the held lock, the gate passes, and the refresh succeeds — 200 +
+    // discovery carrying the same token.
+    let if_token = format!("<{token}>");
+    let (status, refresh_body) = http(
+        server.addr,
+        "LOCK",
+        file,
+        &[
+            ("If", if_token.as_str()),
+            (auth.0.as_str(), auth.1.as_str()),
+        ],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200, "token-only If refreshes the lock");
+    let refresh_xml = String::from_utf8_lossy(&refresh_body);
+    assert!(
+        refresh_xml.contains("<d:lockdiscovery>"),
+        "discovery: {refresh_xml}"
+    );
+    assert!(
+        refresh_xml.contains(&token),
+        "refresh keeps the same token: {refresh_xml}"
+    );
+
+    // The parenthesized token form (`(<token>)`) behaves identically.
+    let if_token_paren = format!("(<{token}>)");
+    let (status, _) = http(
+        server.addr,
+        "LOCK",
+        file,
+        &[
+            ("If", if_token_paren.as_str()),
+            (auth.0.as_str(), auth.1.as_str()),
+        ],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200, "parenthesized token If refreshes");
+
+    // A stale token conditional 412s — the gate evaluates it against the
+    // held lock, and the presented token is not the held one.
+    let (status, _) = http(
+        server.addr,
+        "LOCK",
+        file,
+        &[
+            ("If", "<files_lock/00000000-0000-0000-0000-000000000000>"),
+            (auth.0.as_str(), auth.1.as_str()),
+        ],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 412, "stale token If 412s");
+
+    // Refresh with an etag-only `If`: the gate passes, but the token list
+    // does not carry the lock token, so 423.
+    let if_etag = format!("({etag})");
+    let (status, _) = http(
+        server.addr,
+        "LOCK",
+        file,
+        &[("If", if_etag.as_str()), (auth.0.as_str(), auth.1.as_str())],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 423, "etag-only If passes the gate, token missing");
+
+    // UNLOCK with the token: 204.
+    let (status, _) = http(
+        server.addr,
+        "UNLOCK",
+        file,
+        &[
+            ("If", if_token.as_str()),
+            (auth.0.as_str(), auth.1.as_str()),
+        ],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 204, "classic UNLOCK with token");
+
+    // UNLOCK again (no lock): 409.
+    let (status, _) = http(
+        server.addr,
+        "UNLOCK",
+        file,
+        &[(auth.0.as_str(), auth.1.as_str())],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 409, "UNLOCK without a lock");
+
+    // Malformed `Lock-Timeout`: 400.
+    let (status, _) = http(
+        server.addr,
+        "LOCK",
+        file,
+        &[
+            ("Lock-Timeout", "Second-abc"),
+            (auth.0.as_str(), auth.1.as_str()),
+        ],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 400, "malformed Lock-Timeout");
+
+    // `Lock-Timeout: Infinite` re-locks with no expiry.
+    let (status, body) = http(
+        server.addr,
+        "LOCK",
+        file,
+        &[
+            ("Lock-Timeout", "Infinite"),
+            (auth.0.as_str(), auth.1.as_str()),
+        ],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 201, "Infinite LOCK");
+    assert!(
+        String::from_utf8_lossy(&body).contains("<d:timeout>Infinite</d:timeout>"),
+        "infinite timeout"
+    );
+
+    // UNLOCK with no `If` unlocks unconditionally (documented deviation).
+    let (status, _) = http(
+        server.addr,
+        "UNLOCK",
+        file,
+        &[(auth.0.as_str(), auth.1.as_str())],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 204, "unconditional UNLOCK");
 
     server._handle.abort();
 }

@@ -2,6 +2,7 @@
 //! quota, metadata index) and the soft-delete trashbin backend.
 pub mod albums;
 pub mod handlers;
+pub mod locking;
 pub mod proppatch;
 pub mod reports;
 pub mod storage;

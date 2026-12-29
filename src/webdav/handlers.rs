@@ -18,7 +18,7 @@ use crate::{
     },
     config::AppConfig,
     error::AppError,
-    webdav::{dav_oc_id, reports, storage, storage::fs_error, versions},
+    webdav::{dav_oc_id, locking, reports, storage, storage::fs_error, versions},
 };
 
 /// The path arguments of a DAV dispatch, grouped so the adjacent
@@ -158,6 +158,8 @@ pub async fn path_fallback(
             | "MKCOL"
             | "MOVE"
             | "COPY"
+            | "LOCK"
+            | "UNLOCK"
             | "OPTIONS"
             | "HEAD"
             | "GET"
@@ -482,6 +484,30 @@ async fn dispatch_dav(
             serve(&headers, &abs, ServeMode::Head, index.as_ref()).await
         }
         "PUT" => put(payload, &headers, pool, config, &user, &root, &abs, tree).await,
+        "LOCK" => {
+            locking::handle_lock(
+                &headers,
+                pool,
+                config,
+                &user,
+                &root,
+                &abs,
+                tree == DavTree::Files,
+            )
+            .await
+        }
+        "UNLOCK" => {
+            locking::handle_unlock(
+                &headers,
+                pool,
+                config,
+                &user,
+                &root,
+                &abs,
+                tree == DavTree::Files,
+            )
+            .await
+        }
         "MKCOL" => mkcol(pool, &user, &root, &abs, tree).await,
         "DELETE" => delete(pool, config, &user, tree, &root, &abs, &rel).await,
         "MOVE" => move_resource(req, pool, config, &user, &abs, &rel, tree).await,
@@ -549,7 +575,7 @@ fn options() -> HttpResponse {
         .insert_header(("DAV", "1, 2"))
         .insert_header((
             "Allow",
-            "OPTIONS, GET, HEAD, PUT, DELETE, MKCOL, MOVE, COPY, PROPFIND, SEARCH, REPORT, PROPPATCH",
+            "OPTIONS, GET, HEAD, PUT, DELETE, MKCOL, MOVE, COPY, PROPFIND, SEARCH, REPORT, PROPPATCH, LOCK, UNLOCK",
         ))
         .insert_header(("Accept-Ranges", "bytes"))
         .finish()
@@ -736,7 +762,10 @@ pub(crate) fn etag_list_matches(requested: &str, current: &str) -> bool {
 /// stateless entity-tag-list form only (`(etag, etag)`); state-carrying
 /// forms (`[ID, tag]`) are ignored — the desktop client uses plain
 /// `If-Match` on non-NEW PUTs, and full state tracking is out of scope.
-fn check_precondition(headers: &HeaderMap, current_etag: &str) -> Result<bool, AppError> {
+pub(crate) fn check_precondition(
+    headers: &HeaderMap,
+    current_etag: &str,
+) -> Result<bool, AppError> {
     // An `If` header takes precedence over `If-Match` (RFC 9110 §9.4).
     if let Some(if_header) = headers.get("If").and_then(|v| v.to_str().ok()) {
         let trimmed = if_header.trim();
@@ -759,7 +788,7 @@ fn check_precondition(headers: &HeaderMap, current_etag: &str) -> Result<bool, A
 /// Current ETag of an existing entry: the indexed `files_metadata` row when
 /// present, otherwise a fresh on-disk hash (never-indexed entries). Returns
 /// `None` when the entry does not exist.
-async fn current_etag(
+pub(crate) async fn current_etag(
     pool: &sqlx::SqlitePool,
     user: &UserRow,
     root: &Path,
@@ -894,6 +923,7 @@ async fn propstat(
     row: Option<ListingRow>,
     skip_index: bool,
     instance_id: &str,
+    locks: &std::collections::HashMap<i64, locking::LockInfo>,
 ) -> Result<String, AppError> {
     let rel = abs
         .strip_prefix(root)
@@ -1038,6 +1068,15 @@ async fn propstat(
         user.quota_bytes.saturating_sub(user.used_bytes)
     };
 
+    // D21: `nc:lock*` + `d:lockdiscovery` on locked entries (files_lock
+    // `getLockProperties` parity). Emitted only for entries that carry an
+    // active lock — the always-superset policy above covers properties every
+    // entry has; lock state is per-entry.
+    let lock_props = file_id
+        .and_then(|id| locks.get(&id))
+        .map(locking::lock_props_xml)
+        .unwrap_or_default();
+
     Ok(format!(
         "<d:response><d:href>{href}</d:href><d:propstat><d:prop>\
          {resourcetype}\
@@ -1052,6 +1091,7 @@ async fn propstat(
          {checksums}\
          <oc:favorite>{favorite}</oc:favorite>\
          <oc:owner-id>{owner}</oc:owner-id>\
+         {lock_props}\
          <d:quota-used-bytes>{quota_used}</d:quota-used-bytes>\
          <d:quota-available-bytes>{quota_available}</d:quota-available-bytes>\
          </d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>\n",
@@ -1089,8 +1129,15 @@ async fn propfind(
     };
 
     let mut xml = String::from(
-        "<?xml version=\"1.0\" encoding=\"utf-8\" ?>\n<d:multistatus xmlns:d=\"DAV:\" xmlns:oc=\"http://owncloud.org/ns\">\n",
+        "<?xml version=\"1.0\" encoding=\"utf-8\" ?>\n<d:multistatus xmlns:d=\"DAV:\" xmlns:oc=\"http://owncloud.org/ns\" xmlns:nc=\"http://nextcloud.org/ns\">\n",
     );
+    // D21: prefetch the user's active locks once per PROPFIND (files tree
+    // only — staging entries are never indexed, so they never carry locks).
+    let locks: std::collections::HashMap<i64, locking::LockInfo> = if tree == DavTree::Files {
+        locking::user_lock_map(pool, &user.id).await?
+    } else {
+        std::collections::HashMap::new()
+    };
     // The PROPFIND target itself: one indexed lookup (files tree only).
     let target_rel = abs
         .strip_prefix(root)
@@ -1120,6 +1167,7 @@ async fn propfind(
             target_row,
             tree == DavTree::Staging,
             instance_id,
+            &locks,
         )
         .await?,
     );
@@ -1136,6 +1184,7 @@ async fn propfind(
             &target_rel,
             tree,
             instance_id,
+            &locks,
             depth_level,
             infinity,
             &mut xml,
@@ -1178,6 +1227,7 @@ async fn walk_subtree(
     parent_rel: &str,
     tree: DavTree,
     instance_id: &str,
+    locks: &std::collections::HashMap<i64, locking::LockInfo>,
     budget: u32,
     infinity: bool,
     xml: &mut String,
@@ -1237,6 +1287,7 @@ async fn walk_subtree(
                 row,
                 tree == DavTree::Staging,
                 instance_id,
+                locks,
             )
             .await?,
         );
@@ -1255,6 +1306,7 @@ async fn walk_subtree(
                 &child_rel,
                 tree,
                 instance_id,
+                locks,
                 budget - 1,
                 infinity,
                 xml,
@@ -1308,6 +1360,12 @@ async fn put(
             abs.display()
         )));
     }
+
+    // D21: advisory lock enforcement (files_lock `LockWrapper` parity): an
+    // overwrite of a file locked by another user answers 423. Checked after
+    // preconditions (412 wins, matching files_lock's ordering) and before
+    // the body streams (a rejected lock costs no I/O).
+    locking::check_write_lock(pool, user, root, abs, tree == DavTree::Files).await?;
 
     // C-4: reserve the upload's declared length atomically. `OC-Total-Length`
     // (chunked uploads: the whole file) wins over `Content-Length`; the
@@ -1582,6 +1640,9 @@ async fn delete(
             "cannot delete the files root".to_string(),
         ));
     }
+    // D21: advisory lock enforcement — a file locked by another user cannot
+    // be deleted (files_lock delete parity; token locks never block).
+    locking::check_write_lock(pool, user, root, abs, tree == DavTree::Files).await?;
     let meta = tokio::fs::metadata(abs)
         .await
         .map_err(|e| fs_error(e, abs))?;
@@ -1771,6 +1832,19 @@ async fn move_resource(
         .parent()
         .ok_or_else(|| AppError::NotFound("missing destination parent".to_string()))?;
     dest_parent_check(dest_parent).await?;
+
+    // D21: advisory lock enforcement (files_lock rename parity): the source
+    // and an existing destination each need a lock the requester holds.
+    // Staging sources are never indexed, so the source check is a no-op
+    // there; the destination always resolves in the files tree.
+    let src_root = match tree {
+        DavTree::Files => files_root.clone(),
+        DavTree::Staging => storage::user_uploads_root(config, &user.username),
+    };
+    locking::check_write_lock(pool, user, &src_root, abs, tree == DavTree::Files).await?;
+    if dest_abs.exists() {
+        locking::check_write_lock(pool, user, &files_root, &dest_abs, true).await?;
+    }
 
     // D14: DAV `Overwrite` header parity with sabre (Server.php:744-753):
     // `Overwrite: F` onto an existing destination answers 412 instead of
@@ -2056,6 +2130,12 @@ async fn copy_resource(
         .parent()
         .ok_or_else(|| AppError::NotFound("missing destination parent".to_string()))?;
     dest_parent_check(dest_parent).await?;
+    // D21: advisory lock enforcement (files_lock copy parity): an existing
+    // destination locked by another user answers 423. The source is only
+    // read by a COPY, so its lock never blocks.
+    if dest_abs.exists() {
+        locking::check_write_lock(pool, user, &files_root, &dest_abs, true).await?;
+    }
     // D14: DAV `Overwrite` header parity with sabre (Server.php:744-753):
     // `Overwrite: F` onto an existing destination answers 412; a missing
     // header or `T` overwrites. On overwrite, free the old destination's

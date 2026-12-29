@@ -73,6 +73,12 @@ pub struct ServerConfig {
     /// never hit this cap. Default 16 MiB — real DAV query bodies are
     /// property lists measured in KiB.
     pub max_dav_body_size_mb: u64,
+    /// Default lifetime (minutes) for WebDAV `LOCK` requests that carry no
+    /// timeout of their own (no `Lock-Timeout` header on the classic path;
+    /// the files_lock app protocol has no per-request timeout). `-1` (the
+    /// default, files_lock parity) means locks never expire; a positive
+    /// value makes new locks expire `now + N` minutes.
+    pub lock_timeout_minutes: i64,
 }
 
 impl Default for ServerConfig {
@@ -85,6 +91,7 @@ impl Default for ServerConfig {
             version: "30.0.0.1".to_string(),
             instance_id: String::new(),
             max_dav_body_size_mb: 16,
+            lock_timeout_minutes: -1,
         }
     }
 }

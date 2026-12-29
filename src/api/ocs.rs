@@ -167,9 +167,9 @@ fn ocs_reply(req: &HttpRequest, content_type: &str, body: String, with_etag: boo
 /// `GET /ocs/v1.php/cloud/capabilities` and `/ocs/v2.php/cloud/capabilities`
 ///
 /// Advertises the server capabilities Nextcloud clients use to decide how
-/// to sync: chunked uploads (`dav.chunking`), WebDAV root, no locking, and
-/// honest trashbin state. Responses are ETagged; a cached `If-None-Match`
-/// that still matches answers 304.
+/// to sync: chunked uploads (`dav.chunking`), WebDAV root, advisory file
+/// locking (`files.locking`), and honest trashbin state. Responses are
+/// ETagged; a cached `If-None-Match` that still matches answers 304.
 ///
 /// Rendered per request (cheap string formatting); the ETag/304 path in
 /// `ocs_response` is what keeps re-fetches cheap.
@@ -213,7 +213,9 @@ fn capabilities_payload(config: &AppConfig) -> (String, Value) {
              <files>\n  \
               <bigfilechunking>true</bigfilechunking>\n  \
               <unlimited_quota>{unlimited}</unlimited_quota>\n  \
-              <undelete>true</undelete>\n \
+              <undelete>true</undelete>\n  \
+              <locking>1.0</locking>\n  \
+              <api-feature-lock-type>true</api-feature-lock-type>\n \
              </files>\n \
              <files_sharing>\n  \
               <api_enabled>true</api_enabled>\n  \
@@ -266,6 +268,13 @@ fn capabilities_payload(config: &AppConfig) -> (String, Value) {
                 "bigfilechunking": true,
                 "unlimited_quota": unlimited,
                 "undelete": true,
+                // D21: advisory file locking. `files.locking` is the gate the
+                // desktop client reads (`capabilities.cpp` requires >= "1.0")
+                // and the one NextcloudKit decodes into `filesLockVersion`
+                // (the iOS lock/unlock menu needs it non-empty). Shape and
+                // values mirror the `files_lock` server app's Capability.php.
+                "locking": "1.0",
+                "api-feature-lock-type": true,
             },
             "files_sharing": {
                 "api_enabled": true,
