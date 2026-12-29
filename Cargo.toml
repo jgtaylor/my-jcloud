@@ -113,6 +113,9 @@ crc32fast = "1.4"
 
 # WebDAV
 mime_guess = "2.0"
+# statvfs for the D16 version-store space cap (pure-Rust alternative would
+# mean a sysinfo-style dep; libc is already in the tree via russh/image).
+libc = "0.2"
 
 # Media: server-side thumbnails. The metadata-extraction half moved to the
 # `jcloud-media` crate (crates/jcloud-media); `image` is shared via

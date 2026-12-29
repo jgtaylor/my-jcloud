@@ -18,7 +18,7 @@ use crate::{
     },
     config::AppConfig,
     error::AppError,
-    webdav::{dav_oc_id, reports, storage, storage::fs_error},
+    webdav::{dav_oc_id, reports, storage, storage::fs_error, versions},
 };
 
 /// The path arguments of a DAV dispatch, grouped so the adjacent
@@ -481,7 +481,7 @@ async fn dispatch_dav(
             };
             serve(&headers, &abs, ServeMode::Head, index.as_ref()).await
         }
-        "PUT" => put(payload, &headers, pool, &user, &root, &abs, tree).await,
+        "PUT" => put(payload, &headers, pool, config, &user, &root, &abs, tree).await,
         "MKCOL" => mkcol(pool, &user, &root, &abs, tree).await,
         "DELETE" => delete(pool, config, &user, tree, &root, &abs, &rel).await,
         "MOVE" => move_resource(req, pool, config, &user, &abs, &rel, tree).await,
@@ -1268,10 +1268,12 @@ async fn walk_subtree(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn put(
     mut payload: actix_web::web::Payload,
     headers: &HeaderMap,
     pool: &sqlx::SqlitePool,
+    config: &AppConfig,
     user: &UserRow,
     root: &Path,
     abs: &Path,
@@ -1338,9 +1340,18 @@ async fn put(
         0
     };
 
+    // D16: a PUT that replaces a non-empty file in the files tree versions
+    // the old content (snapshot below). The old bytes are RETAINED — moved
+    // to the version store, still charged — so the reservation covers the
+    // full declared length, not just the net delta; otherwise the retained
+    // version bytes would silently drop out of `used_bytes`.
+    let versioned = tree == DavTree::Files && existed && old_size > 0;
+
     let mut reserved: i64 = 0;
     if user.quota_bytes >= 0
-        && let Some(net) = declared.map(|total| total - old_size).filter(|n| *n > 0)
+        && let Some(net) = declared
+            .map(|total| if versioned { total } else { total - old_size })
+            .filter(|n| *n > 0)
     {
         if !storage::try_adjust_used_bytes(pool, &user.id, net).await? {
             return Err(AppError::InsufficientStorage(format!(
@@ -1356,6 +1367,20 @@ async fn put(
         .ok_or_else(|| AppError::NotFound("missing parent directory".to_string()))?;
     // Auto-create parents (required for chunked-upload staging dirs).
     tokio::fs::create_dir_all(parent).await?;
+
+    // D16: snapshot the old content before the overwrite. The rename is
+    // quota-neutral (the old bytes were already charged as the live file
+    // and stay charged as a version), and retention eviction runs here —
+    // before the new bytes land — so the caps are enforced before a write
+    // can overshoot them.
+    if versioned {
+        let rel = abs
+            .strip_prefix(root)
+            .unwrap_or(abs)
+            .to_string_lossy()
+            .to_string();
+        versions::snapshot(pool, config, &user.id, &user.username, &rel, abs, old_size).await?;
+    }
 
     // Stream the request body to disk. The quota was reserved atomically
     // above (C-4); an error or early client disconnect mid-body rolls back
@@ -1387,7 +1412,11 @@ async fn put(
         // C-4 abort rollback: release the reservation minus the bytes that
         // actually landed. Staging chunks are never counted toward quota,
         // so for them the whole reservation goes back.
-        let kept = if tree == DavTree::Files {
+        let kept = if versioned {
+            // The old bytes live in the version store regardless of how far
+            // the new body got; only the bytes that landed are kept.
+            written.max(0).min(reserved)
+        } else if tree == DavTree::Files {
             (written - old_size).max(0).min(reserved)
         } else {
             0
@@ -1418,7 +1447,13 @@ async fn put(
     // the reservation made for them is released in full. sync_entry
     // propagates the directory ETags incrementally.
     if tree == DavTree::Files {
-        let settle = written - old_size - reserved;
+        // D16: a versioned overwrite retains the old bytes as a version, so
+        // the whole written amount is new quota — not the net delta.
+        let settle = if versioned {
+            written - reserved
+        } else {
+            written - old_size - reserved
+        };
         if !storage::try_adjust_used_bytes(pool, &user.id, settle).await? {
             let _ = tokio::fs::remove_file(abs).await;
             if reserved > 0 {

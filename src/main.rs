@@ -331,6 +331,19 @@ async fn run() -> anyhow::Result<()> {
                     .route(web::post().to(api::apps::misc::direct)),
             )
             .service(
+                // D16: file versions (OCS files-app API).
+                web::resource("/ocs/v2.php/apps/files/api/v1/versions")
+                    .route(web::get().to(api::apps::versions::list)),
+            )
+            .service(
+                web::resource("/ocs/v2.php/apps/files/api/v1/versions/download")
+                    .route(web::get().to(api::apps::versions::download)),
+            )
+            .service(
+                web::resource("/ocs/v2.php/apps/files/api/v1/versions/restore")
+                    .route(web::post().to(api::apps::versions::restore)),
+            )
+            .service(
                 web::resource("/ocs/v2.php/apps/{tail:.*}")
                     .route(web::route().to(api::apps::unknown_app)),
             )

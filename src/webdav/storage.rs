@@ -1247,10 +1247,10 @@ pub async fn try_adjust_used_bytes(
 }
 
 /// Recalculate and persist `users.used_bytes` for a user from the index
-/// (single aggregate query over `files_metadata` plus the trashbin, whose
-/// bytes also count toward quota). One-shot reindex paths (rsync completion,
-/// admin re-index, web-UI bulk upload) use this; per-write paths use
-/// `adjust_used_bytes` deltas instead.
+/// (single aggregate query over `files_metadata` plus the trashbin and the
+/// version store, whose bytes also count toward quota). One-shot reindex
+/// paths (rsync completion, admin re-index, web-UI bulk upload) use this;
+/// per-write paths use `adjust_used_bytes` deltas instead.
 pub async fn recompute_used_bytes(pool: &SqlitePool, user_id: &str) -> Result<(), AppError> {
     let total: i64 = sqlx::query_scalar(
         "SELECT COALESCE(SUM(size_bytes), 0) FROM files_metadata \
@@ -1264,8 +1264,15 @@ pub async fn recompute_used_bytes(pool: &SqlitePool, user_id: &str) -> Result<()
             .bind(user_id)
             .fetch_one(pool)
             .await?;
+    // D16: version snapshots count toward quota too (see `webdav::versions`).
+    let versions: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(size_bytes), 0) FROM files_versions WHERE user_id = ?",
+    )
+    .bind(user_id)
+    .fetch_one(pool)
+    .await?;
     sqlx::query("UPDATE users SET used_bytes = ?, updated_at = ? WHERE id = ?")
-        .bind(total + trash)
+        .bind(total + trash + versions)
         .bind(now_utc())
         .bind(user_id)
         .execute(pool)

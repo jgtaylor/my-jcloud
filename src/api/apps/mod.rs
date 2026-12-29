@@ -9,6 +9,7 @@ pub mod direct_editing;
 pub mod misc;
 pub mod search_providers;
 pub mod sharing;
+pub mod versions;
 
 use actix_web::{HttpRequest, HttpResponse};
 

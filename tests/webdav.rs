@@ -145,6 +145,20 @@ async fn spawn_server_with(data_dir: PathBuf, version: Option<&str>) -> TestServ
                 web::resource("/ocs/v2.php/apps/dav/api/v1/direct")
                     .route(web::post().to(my_jcloud::api::apps::misc::direct)),
             )
+            // D16 file versions (mirrors main.rs; must precede the
+            // unknown-app catch-all below).
+            .service(
+                web::resource("/ocs/v2.php/apps/files/api/v1/versions")
+                    .route(web::get().to(my_jcloud::api::apps::versions::list)),
+            )
+            .service(
+                web::resource("/ocs/v2.php/apps/files/api/v1/versions/download")
+                    .route(web::get().to(my_jcloud::api::apps::versions::download)),
+            )
+            .service(
+                web::resource("/ocs/v2.php/apps/files/api/v1/versions/restore")
+                    .route(web::post().to(my_jcloud::api::apps::versions::restore)),
+            )
             // Public-link sharing (mirrors main.rs — the harness App
             // previously lacked these, so every shares probe fell through
             // to the unknown-app catch-all).
@@ -2502,7 +2516,9 @@ async fn incremental_etags_and_quota_deltas() {
     let etag_a_after = row_etag(&pool, &user_id, "dirA").await;
     assert_ne!(etag_a_after, etag_a_before, "dirA etag propagated");
 
-    // Overwrite: old size removed, new size added.
+    // Overwrite (D16): the old 5 bytes are RETAINED as a version and stay
+    // charged, so the settle is the full written size (not the net delta):
+    // used = 13 + 4 = 17 = live 12 (1 + 4 + 7) + version 5.
     let (status, _) = http(
         server.addr,
         "PUT",
@@ -2514,8 +2530,8 @@ async fn incremental_etags_and_quota_deltas() {
     assert_eq!(status, 204, "PUT overwrite");
     assert_eq!(
         used_bytes(&pool, &user_id).await,
-        12,
-        "quota after overwrite"
+        17,
+        "quota after overwrite (version retained)"
     );
 
     // Delete one file: it moves to the trashbin, so quota is unchanged
@@ -2531,7 +2547,7 @@ async fn incremental_etags_and_quota_deltas() {
     assert_eq!(status, 204, "DELETE f1");
     assert_eq!(
         used_bytes(&pool, &user_id).await,
-        12,
+        17,
         "quota unchanged (trashbin counts)"
     );
     let trash: i64 =
@@ -2554,7 +2570,7 @@ async fn incremental_etags_and_quota_deltas() {
     assert_eq!(status, 204, "DELETE dirA");
     assert_eq!(
         used_bytes(&pool, &user_id).await,
-        12,
+        17,
         "quota unchanged (subtree in trashbin)"
     );
     let gone: Option<i64> = sqlx::query_scalar(
@@ -2568,7 +2584,8 @@ async fn incremental_etags_and_quota_deltas() {
     .expect("gone query");
     assert!(gone.is_none(), "dirA subtree rows removed");
 
-    // Emptying the trashbin frees the quota.
+    // Emptying the trashbin frees the trashed bytes, but the retained
+    // version outlives it.
     let (status, _) = http(
         server.addr,
         "DELETE",
@@ -2580,8 +2597,8 @@ async fn incremental_etags_and_quota_deltas() {
     assert_eq!(status, 204, "DELETE trashbin root");
     assert_eq!(
         used_bytes(&pool, &user_id).await,
-        1,
-        "quota freed after trash purge"
+        6,
+        "quota after trash purge (versions outlive the trashbin)"
     );
     let trash_left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM trashbin WHERE user_id = ?")
         .bind(&user_id)
@@ -8257,6 +8274,311 @@ async fn d14_overwrite_header_on_move_and_copy() {
     let (status, _, _) = copy_to(&server, &username, &auth, Some("T")).await;
     assert_eq!(status, 201, "COPY with Overwrite:T overwrites");
     assert_eq!(used().await, 33, "copy-over-copy does not double-charge");
+
+    server._handle.abort();
+}
+
+/// D16: a WebDAV PUT that overwrites a non-empty file in the files tree
+/// snapshots the old content into the version store (a sibling of the files
+/// tree, invisible to PROPFIND), keeps the version bytes charged to quota,
+/// and exposes them through the OCS versions API — list, download, restore.
+#[actix_web::test]
+async fn d16_versions_snapshot_list_download_restore() {
+    let data_dir = temp_data_dir("d16-versions");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let (username, password, user_id) = seed_user(&server, "d16versions").await;
+    let auth = basic(&username, &password);
+    let auth_slice: &[(&str, &str)] = &[(auth.0.as_str(), auth.1.as_str())];
+    let ocs_headers: Vec<(&str, &str)> = vec![
+        ("OCS-APIRequest", "true"),
+        (auth.0.as_str(), auth.1.as_str()),
+    ];
+    let pool = db::init_pool(&server.data_dir).await.expect("pool");
+
+    let used = || async {
+        let used: i64 = sqlx::query_scalar("SELECT used_bytes FROM users WHERE id = ?")
+            .bind(&user_id)
+            .fetch_one(&pool)
+            .await
+            .expect("used_bytes");
+        used
+    };
+    let version_count = || async {
+        let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM files_versions WHERE user_id = ?")
+            .bind(&user_id)
+            .fetch_one(&pool)
+            .await
+            .expect("version count");
+        n
+    };
+    let put = |body: &'static [u8]| async {
+        http(
+            server.addr,
+            "PUT",
+            &format!("/remote.php/dav/files/{username}/note.txt"),
+            auth_slice,
+            body,
+        )
+        .await
+    };
+
+    // 1. The first PUT creates the file; there is nothing to version yet.
+    let (status, _) = put(b"first").await;
+    assert_eq!(status, 201, "first PUT");
+    assert_eq!(used().await, 5, "quota after first PUT");
+    assert_eq!(version_count().await, 0, "first PUT versions nothing");
+
+    // 2. Overwriting a non-empty file snapshots the old content. The old
+    //    bytes stay charged (they moved to the version store), so the settle
+    //    is the full written size: used = live 6 + version 5 = 11.
+    let (status, _) = put(b"second").await;
+    assert_eq!(status, 204, "overwrite PUT");
+    assert_eq!(used().await, 11, "version bytes stay charged");
+    assert_eq!(version_count().await, 1, "one version stored");
+
+    // 3. The version store is a sibling of the files tree and invisible to
+    //    PROPFIND; the stored bytes are the pre-overwrite content.
+    let vroot = server
+        .data_dir
+        .join("users")
+        .join(&username)
+        .join("files_versions");
+    let stored: Vec<String> = std::fs::read_dir(&vroot)
+        .expect("files_versions dir")
+        .map(|e| e.expect("entry").file_name().to_string_lossy().to_string())
+        .collect();
+    assert_eq!(stored.len(), 1, "one stored version: {stored:?}");
+    assert!(
+        stored[0].starts_with("note.txt.v"),
+        "Nextcloud .v<ts> layout: {stored:?}"
+    );
+    let (status, _, body) = http_with_headers(
+        server.addr,
+        "PROPFIND",
+        &format!("/remote.php/dav/files/{username}/"),
+        &[("Depth", "1"), (auth.0.as_str(), auth.1.as_str())],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 207, "PROPFIND root");
+    let text = String::from_utf8_lossy(&body).into_owned();
+    assert!(
+        !text.contains("files_versions"),
+        "the version store is invisible to PROPFIND"
+    );
+
+    // 4. The DB row records the snapshot.
+    let row: (i64, i64, String) = sqlx::query_as(
+        "SELECT version_ts, size_bytes, storage_path FROM files_versions \
+         WHERE user_id = ? AND rel_path = ?",
+    )
+    .bind(&user_id)
+    .bind("note.txt")
+    .fetch_one(&pool)
+    .await
+    .expect("version row");
+    let (version_ts, size_bytes, storage_path) = row;
+    assert_eq!(size_bytes, 5, "the version records the old size");
+    assert_eq!(
+        std::fs::read(&storage_path).expect("version bytes"),
+        b"first",
+        "the version holds the pre-overwrite content"
+    );
+
+    // 5. OCS list (v2 envelope, JSON): one entry, newest first.
+    let (status, _, body) = http_with_headers(
+        server.addr,
+        "GET",
+        "/ocs/v2.php/apps/files/api/v1/versions?path=note.txt&format=json",
+        &ocs_headers,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200, "versions list");
+    let json: serde_json::Value = serde_json::from_slice(&body).expect("versions json");
+    assert_eq!(json["ocs"]["meta"]["statuscode"], 200, "v2 statuscode");
+    let data = json["ocs"]["data"].as_array().expect("data array");
+    assert_eq!(data.len(), 1, "one version listed");
+    assert_eq!(data[0]["filename"], "note.txt");
+    assert_eq!(data[0]["version"], version_ts);
+    assert_eq!(data[0]["filesize"], 5);
+
+    // 6. OCS download streams the stored bytes raw.
+    let (status, _, body) = http_with_headers(
+        server.addr,
+        "GET",
+        &format!(
+            "/ocs/v2.php/apps/files/api/v1/versions/download?path=note.txt&version={version_ts}"
+        ),
+        &ocs_headers,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200, "version download");
+    assert_eq!(body, b"first", "download returns the stored bytes");
+
+    // 7. The OCS gate: without `OCS-APIRequest: true` the list answers 412.
+    let (status, _, _) = http_with_headers(
+        server.addr,
+        "GET",
+        "/ocs/v2.php/apps/files/api/v1/versions?path=note.txt",
+        auth_slice,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 412, "OCS gate without OCS-APIRequest");
+
+    // 8. Restore: the live content becomes a version, the requested version
+    //    returns to the live path, and the operation is quota-neutral.
+    let (status, _, body) = http_with_headers(
+        server.addr,
+        "POST",
+        &format!(
+            "/ocs/v2.php/apps/files/api/v1/versions/restore?path=note.txt&version={version_ts}&format=json"
+        ),
+        &ocs_headers,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200, "restore");
+    let json: serde_json::Value = serde_json::from_slice(&body).expect("restore json");
+    assert_eq!(json["ocs"]["meta"]["statuscode"], 200, "restore statuscode");
+
+    let (status, body) = http(
+        server.addr,
+        "GET",
+        &format!("/remote.php/dav/files/{username}/note.txt"),
+        auth_slice,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200, "GET after restore");
+    assert_eq!(body, b"first", "restore brings the version back");
+
+    // Quota-neutral: live "first" (5) + version "second" (6) = 11, and the
+    // pre-restore content is now the stored version.
+    assert_eq!(used().await, 11, "restore is quota-neutral");
+    assert_eq!(version_count().await, 1, "one version after restore");
+    let (status, _, _) = http_with_headers(
+        server.addr,
+        "GET",
+        &format!(
+            "/ocs/v2.php/apps/files/api/v1/versions/download?path=note.txt&version={version_ts}"
+        ),
+        &ocs_headers,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 404, "the restored version is gone");
+    let remaining: (i64, i64) =
+        sqlx::query_as("SELECT version_ts, size_bytes FROM files_versions WHERE user_id = ?")
+            .bind(&user_id)
+            .fetch_one(&pool)
+            .await
+            .expect("remaining version");
+    let (new_ts, new_size) = remaining;
+    assert_eq!(new_size, 6, "the pre-restore content is the new version");
+    assert_ne!(new_ts, version_ts, "the new version has its own timestamp");
+
+    server._handle.abort();
+}
+
+/// D16 retention rule 1: a file keeps at most `versions_per_file` (the
+/// shipped default is 30) versions; the snapshot that would exceed the cap
+/// evicts the oldest one — row, stored bytes and quota charge — while the
+/// newest versions and the live file are untouched.
+#[actix_web::test]
+async fn d16_versions_per_file_retention_evicts_oldest() {
+    let data_dir = temp_data_dir("d16-retention");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let (username, password, user_id) = seed_user(&server, "d16retention").await;
+    let auth = basic(&username, &password);
+    let auth_slice: &[(&str, &str)] = &[(auth.0.as_str(), auth.1.as_str())];
+    let pool = db::init_pool(&server.data_dir).await.expect("pool");
+
+    // 32 PUTs of 3-byte bodies: one create plus 31 overwrites, each of which
+    // snapshots the previous content. versions_per_file defaults to 30, so
+    // the 31st snapshot evicts the oldest.
+    for i in 0..32u8 {
+        let body = format!("v{i:02}");
+        let (status, _) = http(
+            server.addr,
+            "PUT",
+            &format!("/remote.php/dav/files/{username}/hot.txt"),
+            auth_slice,
+            body.as_bytes(),
+        )
+        .await;
+        assert_eq!(status, if i == 0 { 201 } else { 204 }, "PUT v{i:02}");
+    }
+
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM files_versions WHERE user_id = ?")
+        .bind(&user_id)
+        .fetch_one(&pool)
+        .await
+        .expect("version count");
+    assert_eq!(count, 30, "the per-file cap keeps the newest 30");
+
+    // live "v31" (3) + 30 versions x 3 bytes = 93; the evicted oldest
+    // version's bytes left the quota with it.
+    let used: i64 = sqlx::query_scalar("SELECT used_bytes FROM users WHERE id = ?")
+        .bind(&user_id)
+        .fetch_one(&pool)
+        .await
+        .expect("used_bytes");
+    assert_eq!(used, 93, "evicted versions release their quota");
+
+    // The version store holds exactly one file per retained version.
+    let vroot = server
+        .data_dir
+        .join("users")
+        .join(&username)
+        .join("files_versions");
+    let on_disk: Vec<String> = std::fs::read_dir(&vroot)
+        .expect("files_versions dir")
+        .map(|e| e.expect("entry").file_name().to_string_lossy().to_string())
+        .collect();
+    assert_eq!(on_disk.len(), 30, "one stored file per retained version");
+
+    // Oldest retained is the snapshot of "v01" (the "v00" snapshot was
+    // evicted); newest is the snapshot of "v30"; the live file is "v31".
+    let oldest: (i64, String) = sqlx::query_as(
+        "SELECT version_ts, storage_path FROM files_versions \
+         WHERE user_id = ? ORDER BY version_ts ASC LIMIT 1",
+    )
+    .bind(&user_id)
+    .fetch_one(&pool)
+    .await
+    .expect("oldest version");
+    assert_eq!(
+        std::fs::read(oldest.1.as_str()).expect("oldest bytes"),
+        b"v01",
+        "the oldest retained version is the v01 snapshot"
+    );
+    let newest: (i64, String) = sqlx::query_as(
+        "SELECT version_ts, storage_path FROM files_versions \
+         WHERE user_id = ? ORDER BY version_ts DESC LIMIT 1",
+    )
+    .bind(&user_id)
+    .fetch_one(&pool)
+    .await
+    .expect("newest version");
+    assert_eq!(
+        std::fs::read(newest.1.as_str()).expect("newest bytes"),
+        b"v30",
+        "the newest retained version is the v30 snapshot"
+    );
+
+    let (status, body) = http(
+        server.addr,
+        "GET",
+        &format!("/remote.php/dav/files/{username}/hot.txt"),
+        auth_slice,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200, "GET live file");
+    assert_eq!(body, b"v31", "the live file is the latest content");
 
     server._handle.abort();
 }

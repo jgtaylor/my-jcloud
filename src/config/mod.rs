@@ -29,7 +29,7 @@ pub struct AppConfig {
     pub auth: AuthConfig,
     /// `[ssh_rsync]` — the embedded rsync-over-SSH server.
     pub ssh_rsync: SshRsyncConfig,
-    /// `[retention]` — archive and trashbin purging windows.
+    /// `[retention]` — archive, trashbin and version retention windows.
     pub retention: RetentionConfig,
     /// `[tracing]` — log verbosity, output format and log file.
     pub tracing: TracingConfig,
@@ -160,6 +160,14 @@ pub struct RetentionConfig {
     /// Days a soft-deleted entry stays in the trashbin before it is purged
     /// (lazy purge on trashbin access; matches Nextcloud's 30-day default).
     pub trashbin_retention_days: u32,
+    /// D16: number of versions kept per file. Every WebDAV PUT overwrite
+    /// snapshots the old content; the oldest snapshots beyond this count
+    /// are evicted (bytes + quota). `0` disables versioning entirely.
+    pub versions_per_file: u32,
+    /// D16: total version storage is capped at this percentage of the free
+    /// space on the data volume; the oldest versions overall are evicted
+    /// first when it is exceeded. `0` disables the cap.
+    pub versions_space_percent: u64,
 }
 
 impl Default for RetentionConfig {
@@ -167,6 +175,8 @@ impl Default for RetentionConfig {
         Self {
             default_archive_days: 90,
             trashbin_retention_days: 30,
+            versions_per_file: 30,
+            versions_space_percent: 50,
         }
     }
 }

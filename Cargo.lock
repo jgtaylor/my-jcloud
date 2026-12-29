@@ -2288,6 +2288,7 @@ dependencies = [
  "hmac",
  "image",
  "jcloud-media",
+ "libc",
  "mime_guess",
  "quick-xml",
  "rand",

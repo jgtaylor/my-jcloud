@@ -6,6 +6,7 @@ pub mod proppatch;
 pub mod reports;
 pub mod storage;
 pub mod trashbin;
+pub mod versions;
 
 /// Canonical `<oc:id>` / `OC-FileID` value for a `files_metadata` row:
 /// the file id zero-padded to eight digits with the instance id appended
