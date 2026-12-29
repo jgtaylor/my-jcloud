@@ -1,6 +1,6 @@
 # ANDROID_CLIENT_TEST_PLAN — first on-device Android client testing
 
-> PLANNING · drafted 2026-12-29 for user review (not yet executed).
+> PLANNING · drafted 2026-12-29 for user review (STARTED: 16:53 29-12-2026).
 > Server: production `https://papertigerautomatons.ch` (cloud1, my-jcloud
 > **0.1.0-29**, Apache2 reverse proxy). Client: official Nextcloud Android
 > app (`nextcloud/android`). Accounts available: `jgtaylor` (admin),
@@ -47,11 +47,12 @@ logged with the exact request (method, path, status) from the journal.
 
 ### T0 — Connect via Login Flow v2 (highest risk; first Android contact)
 
-1. Add account, enter `https://papertigerautomatons.ch`.
+1. Add account, enter `https://papertigerautomatons.ch`. - [**DONE:**
+   Outcome: user `bob` now exists.]
 2. Expect: browser opens the approval page (`/index.php/login/v2/flow/…`),
-   renders as HTML, sign-in with the chosen account.
+   renders as HTML, sign-in with the chosen account. [**DONE:** Outcome: browser opens to the expected page, user signed in successfully.]
 3. Expect: app receives the one-shot app password via poll — **no spurious
-   error alert** during polling (the M9 404-pending semantics).
+   error alert** during polling (the M9 404-pending semantics) [**DONE:** Outcome: No abnormal errors were displayed to the client].
 4. Expect: account added; server journal shows `login flow approved` then
    `login flow completed` with the device name.
 - Watch item: unauthenticated OCS calls return 401 with a bare JSON body
