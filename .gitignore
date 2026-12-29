@@ -19,6 +19,9 @@ debian/*.debhelper
 debian/*.substvars
 debian/debhelper-build-stamp
 
+# ferrite
+docs/.ferrite
+
 # local agent directives
 .hermes/
 AGENTS.override.md
