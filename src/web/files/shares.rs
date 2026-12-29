@@ -15,7 +15,9 @@ use super::render_files;
 /// `POST /files/share` — create a public share link for one file.
 ///
 /// Optional `password` and `expires` (YYYY-MM-DD) fields protect the link;
-/// both are enforced on `/s/{token}/download` (403 / 410).
+/// both are enforced on `/s/{token}/download` (403 / 410). The optional
+/// `upload_only` flag (D17) turns the link into a "file drop": uploads are
+/// accepted, listing and downloads are refused.
 pub async fn create_share(
     req: HttpRequest,
     pool: web::Data<sqlx::SqlitePool>,
@@ -34,6 +36,7 @@ pub async fn create_share(
                     )?)
                 };
                 let expires_at = parse_share_expiry(&form.expires)?;
+                let upload_only = matches!(form.upload_only.trim(), "true" | "1" | "on");
                 let token = crate::auth::app_passwords::random_token(24);
                 let id = uuid::Uuid::now_v7().to_string();
                 // Numeric OCS share id (the official clients address shares
@@ -49,8 +52,8 @@ pub async fn create_share(
                 // round trip fewer (mirrors the OCS create path).
                 let inserted = sqlx::query(
                     "INSERT INTO public_shares (id, token, user_id, file_id, password_hash, \
-                     expires_at, seq, created_at) \
-                     SELECT ?, ?, ?, m.file_id, ?, ?, ?, ? \
+                     expires_at, seq, upload_only, created_at) \
+                     SELECT ?, ?, ?, m.file_id, ?, ?, ?, ?, ? \
                      FROM files_metadata m WHERE m.user_id = ? AND m.rel_path = ?",
                 )
                 .bind(&id)
@@ -59,6 +62,7 @@ pub async fn create_share(
                 .bind(password_hash)
                 .bind(expires_at)
                 .bind(seq)
+                .bind(upload_only as i64)
                 .bind(crate::auth::users::now_utc())
                 .bind(&user.id)
                 .bind(&rel)
@@ -108,8 +112,8 @@ pub async fn dismiss_share(
     }
 }
 
-/// Body of `POST /files/share` — the file to link, optional password and
-/// optional expiry date.
+/// Body of `POST /files/share` — the file to link, optional password,
+/// optional expiry date and the D17 upload-only ("file drop") flag.
 #[derive(serde::Deserialize)]
 pub struct ShareForm {
     #[serde(default)]
@@ -120,6 +124,11 @@ pub struct ShareForm {
     /// Optional expiry date (YYYY-MM-DD, end of that day UTC).
     #[serde(default)]
     expires: String,
+    /// D17: `true`/`1`/`on` marks the link upload-only ("file drop") — the
+    /// recipient may add files but never list or download them. Absent or
+    /// any other value keeps the normal read-only-downloadable link.
+    #[serde(default)]
+    upload_only: String,
 }
 
 /// Parse an optional share expiry date (`YYYY-MM-DD`) into the same
@@ -302,8 +311,8 @@ pub async fn shares_for(
                     .fetch_all(pool.get_ref())
                     .await?;
                     let external: Vec<serde_json::Value> =
-                        sqlx::query_as::<_, (String, Option<String>, Option<String>, String, i64)>(
-                            "SELECT token, password_hash, expires_at, created_at, download_count \
+                        sqlx::query_as::<_, (String, Option<String>, Option<String>, String, i64, i64)>(
+                            "SELECT token, password_hash, expires_at, created_at, download_count, upload_only \
                          FROM public_shares WHERE file_id = ? ORDER BY created_at",
                         )
                         .bind(file_id)
@@ -311,7 +320,7 @@ pub async fn shares_for(
                         .await?
                         .into_iter()
                         .map(
-                            |(token, password_hash, expires_at, created_at, download_count)| {
+                            |(token, password_hash, expires_at, created_at, download_count, upload_only)| {
                                 serde_json::json!({
                                     "token": token,
                                     "url": format!("{}/s/{}", config.server.external_url, token),
@@ -319,6 +328,7 @@ pub async fn shares_for(
                                     "expires_at": expires_at,
                                     "created_at": created_at,
                                     "download_count": download_count,
+                                    "upload_only": upload_only == 1,
                                 })
                             },
                         )

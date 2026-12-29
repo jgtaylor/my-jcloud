@@ -176,6 +176,7 @@
                 targets: { users: [], groups: [] },
                 internal: [], external: [],
                 targetId: '', permission: 'read', expires: '', password: '',
+                uploadOnly: false,
                 busy: false, error: '', token: '',
             },
 
@@ -1405,6 +1406,7 @@
                     targets: { users: [], groups: [] },
                     internal: [], external: [],
                     targetId: '', permission: 'read', expires: '', password: '',
+                    uploadOnly: false,
                     busy: false, error: '', token: '',
                 };
                 this.loadShareData();
@@ -1491,7 +1493,8 @@
                         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
                         body: 'file=' + encodeURIComponent(d.rel) +
                               '&password=' + encodeURIComponent(d.password) +
-                              '&expires=' + encodeURIComponent(d.expires),
+                              '&expires=' + encodeURIComponent(d.expires) +
+                              '&upload_only=' + (d.uploadOnly ? 'true' : ''),
                     });
                     d.token = res.url || res.token;
                     d.busy = false;

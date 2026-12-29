@@ -155,6 +155,11 @@
                                 <input type="date" id="share-expires" x-model="shareDialog.expires"
                                        class="px-gutter-md py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest font-body text-body-md text-light-on-surface dark:text-dark-on-surface focus:border-light-primary dark:focus:border-light-primary focus:outline-none">
                             </div>
+                            <label for="share-upload-only" class="inline-flex items-start gap-gutter-sm font-label text-label-lg text-light-on-surface dark:text-dark-on-surface">
+                                <input type="checkbox" id="share-upload-only" x-model="shareDialog.uploadOnly"
+                                       class="mt-0.5 w-4 h-4 shrink-0 rounded border border-light-outline-variant dark:border-dark-outline-variant accent-light-primary dark:accent-dark-primary">
+                                <span>Upload only (file drop) — recipients can add files; the contents stay hidden</span>
+                            </label>
                             <button type="button" @click="submitShare()" :disabled="shareDialog.busy"
                                     class="inline-flex items-center justify-center gap-gutter-sm px-gutter-lg py-gutter-sm rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary hover:opacity-90 disabled:opacity-60 font-label text-label-lg transition-opacity duration-[100ms] ease-state-change self-start">
                                 <span class="material-symbols-outlined text-[18px]" aria-hidden="true">link</span>
@@ -178,6 +183,9 @@
                                     <span class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">
                                         <template x-if="share.password_protected">
                                             <span>password · </span>
+                                        </template>
+                                        <template x-if="share.upload_only">
+                                            <span>upload only · </span>
                                         </template>
                                         <template x-if="share.expires_at">
                                             <span>expires <span x-text="fmtDate(share.expires_at)"></span> · </span>

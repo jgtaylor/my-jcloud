@@ -8582,3 +8582,103 @@ async fn d16_versions_per_file_retention_evicts_oldest() {
 
     server._handle.abort();
 }
+
+/// D17 OCS parity: `publicUpload=true` on share creation flags the link
+/// upload-only (and the share JSON reports `public_upload`), `PUT` with
+/// `publicUpload=false` flips it back, and a `PUT` with no settable field
+/// is rejected.
+#[actix_web::test]
+async fn ocs_public_upload_flags_file_drop_and_flips_back() {
+    let data_dir = temp_data_dir("ocs-public-upload");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let (username, password, _user_id) = seed_user(&server, "dropowner").await;
+    let auth = basic(&username, &password);
+    let ocs_headers = vec![
+        auth.clone(),
+        ("OCS-APIRequest".to_string(), "true".to_string()),
+        (
+            "Content-Type".to_string(),
+            "application/x-www-form-urlencoded".to_string(),
+        ),
+    ];
+
+    // Index a file through the WebDAV upload path.
+    let (status, _) = http(
+        server.addr,
+        "PUT",
+        "/remote.php/dav/files/dropowner/shared.txt",
+        std::slice::from_ref(&auth),
+        b"share me",
+    )
+    .await;
+    assert_eq!(status, 201, "PUT indexes the file");
+
+    // Create a file-drop link.
+    let (status, _, body) = http_with_headers(
+        server.addr,
+        "POST",
+        "/ocs/v2.php/apps/files_sharing/api/v1/shares?format=json",
+        &ocs_headers,
+        b"path=shared.txt&publicUpload=true",
+    )
+    .await;
+    assert_eq!(
+        status,
+        200,
+        "create file-drop share: {}",
+        String::from_utf8_lossy(&body)
+    );
+    let json: serde_json::Value = serde_json::from_slice(&body).expect("json envelope");
+    assert_eq!(
+        json["ocs"]["data"]["public_upload"],
+        serde_json::Value::Bool(true),
+        "share JSON reports the file-drop flag"
+    );
+    let share_id = json["ocs"]["data"]["id"].as_i64().expect("share id");
+
+    let pool = db::init_pool(&server.data_dir).await.expect("pool");
+    let upload_only: i64 = sqlx::query_scalar("SELECT upload_only FROM public_shares")
+        .fetch_one(&pool)
+        .await
+        .expect("upload_only");
+    assert_eq!(upload_only, 1, "the flag persists in the database");
+
+    // Flip it back with a PUT.
+    let (status, _, body) = http_with_headers(
+        server.addr,
+        "PUT",
+        &format!("/ocs/v2.php/apps/files_sharing/api/v1/shares/{share_id}?format=json"),
+        &ocs_headers,
+        b"publicUpload=false",
+    )
+    .await;
+    assert_eq!(status, 200, "flip back: {}", String::from_utf8_lossy(&body));
+    let json: serde_json::Value = serde_json::from_slice(&body).expect("json envelope");
+    assert_eq!(
+        json["ocs"]["data"]["public_upload"],
+        serde_json::Value::Bool(false),
+        "the flag is cleared"
+    );
+    let upload_only: i64 = sqlx::query_scalar("SELECT upload_only FROM public_shares")
+        .fetch_one(&pool)
+        .await
+        .expect("upload_only");
+    assert_eq!(upload_only, 0, "the flag clears in the database");
+
+    // A PUT with no settable field is rejected.
+    let (status, _, body) = http_with_headers(
+        server.addr,
+        "PUT",
+        &format!("/ocs/v2.php/apps/files_sharing/api/v1/shares/{share_id}?format=json"),
+        &ocs_headers,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 400, "empty PUT rejected");
+    assert!(
+        String::from_utf8_lossy(&body).contains("publicUpload"),
+        "the error mentions the accepted fields"
+    );
+
+    server._handle.abort();
+}

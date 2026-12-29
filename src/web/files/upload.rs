@@ -6,6 +6,11 @@
 //! and indexes everything. A staging failure part-way through the stream
 //! leaves the `.part` orphans in [`StagingScratch`], which the handler's
 //! error path cleans up.
+//!
+//! D17: `stage_multipart` takes a `locked_target` — an upload-only public
+//! share pins every part to its drop folder, and a client-supplied `dir`
+//! field cannot redirect the write (the anonymous file-drop handler in
+//! [`crate::web::share`] is the only caller that passes `Some`).
 use std::path::{Path, PathBuf};
 
 use actix_web::{HttpRequest, HttpResponse, ResponseError, web};
@@ -27,13 +32,16 @@ use super::{decode_rel, reauthenticate, render_files, resolve_dir, sanitize_rel_
 /// mid-stream (client cancel, stalled transfer, EOF without the closing
 /// boundary would otherwise orphan them — and a re-index in between would
 /// then index them as real files).
+///
+/// `pub(crate)` fields so the D17 file-drop handler in
+/// [`crate::web::share`] can read the staged orphans for its own cleanup.
 #[derive(Default)]
-struct StagingScratch {
+pub(crate) struct StagingScratch {
     /// Every staging temp file created during this request.
-    staged: Vec<PathBuf>,
+    pub(crate) staged: Vec<PathBuf>,
     /// The upload target directory — the walk boundary for pruning the
     /// staging directories created between it and the staged files.
-    target_dir: Option<PathBuf>,
+    pub(crate) target_dir: Option<PathBuf>,
 }
 
 /// One staged file part awaiting commit.
@@ -49,7 +57,8 @@ struct StagedFile {
 }
 
 /// Everything the commit phase needs from a successfully staged upload.
-struct StagedUpload {
+/// `pub(crate)`: the D17 file-drop handler consumes it after staging.
+pub(crate) struct StagedUpload {
     /// The target directory as the client sent it (decoded); echoed back in
     /// the JSON response.
     dir: String,
@@ -62,9 +71,9 @@ struct StagedUpload {
     /// file writes so directory etags reflect any files inside them.
     dnames: Vec<PathBuf>,
     /// Bytes overwritten at the targets (they come off the quota books).
-    overwritten: i64,
+    pub(crate) overwritten: i64,
     /// Bytes received this request (the final quota check).
-    incoming: i64,
+    pub(crate) incoming: i64,
 }
 
 /// Outcome of draining one multipart `file` field into its staging temp
@@ -87,7 +96,10 @@ enum StagingOutcome {
 /// so a parent becomes empty before its turn. A directory still holding
 /// content — user content merged with staging, or another in-flight upload's
 /// files — is left alone (its rmdir fails on ENOTEMPTY).
-fn prune_empty_staging_dirs(staged: &[PathBuf], target: &Path) {
+///
+/// `pub(crate)`: the D17 file-drop handler's error path prunes with the
+/// share's drop folder as the target.
+pub(crate) fn prune_empty_staging_dirs(staged: &[PathBuf], target: &Path) {
     let mut dirs: Vec<&Path> = Vec::new();
     for p in staged {
         let mut dir = p.parent();
@@ -141,10 +153,18 @@ fn track_touched_parent(touched: &mut Vec<String>, root: &Path, abs: &Path) {
 /// folders (which carry no file bytes) travel as `dname` fields with a
 /// relative path. A plain filename (`filename="note.md"`) behaves exactly
 /// as before.
-async fn stage_multipart(
+///
+/// **D17 locked target:** when `locked_target` is `Some`, every part lands
+/// in that directory (created at commit) and a client-supplied `dir` field
+/// is decoded for bookkeeping only — it cannot redirect the write. This is
+/// how an upload-only public share (file drop) pins anonymous uploads to
+/// its drop folder; the authenticated handler passes `None` and keeps the
+/// `dir`-field behaviour unchanged.
+pub(crate) async fn stage_multipart(
     multipart: &mut actix_multipart::Multipart,
     user: &UserRow,
     root: &Path,
+    locked_target: Option<&Path>,
     scratch: &mut StagingScratch,
 ) -> Result<StagedUpload, AppError> {
     let mut upload = StagedUpload {
@@ -181,7 +201,11 @@ async fn stage_multipart(
                         // decode exactly once here — the single decode
                         // point for multipart fields (triage #9).
                         upload.dir = decode_rel(&String::from_utf8_lossy(&buf));
-                        scratch.target_dir = Some(resolve_dir(root, &upload.dir).await?);
+                        // D17: with a locked target the share's drop folder
+                        // wins — a crafted `dir` cannot redirect the write.
+                        if locked_target.is_none() {
+                            scratch.target_dir = Some(resolve_dir(root, &upload.dir).await?);
+                        }
                     }
                     Some("mtime") => {
                         // Browsers cannot put per-file metadata in a
@@ -193,9 +217,13 @@ async fn stage_multipart(
                             .push(String::from_utf8_lossy(&buf).trim().to_string());
                     }
                     _ => {
-                        let target_dir = scratch.target_dir.as_ref().ok_or_else(|| {
-                            AppError::BadRequest("'dir' field missing".to_string())
-                        })?;
+                        let target_dir = scratch
+                            .target_dir
+                            .as_deref()
+                            .or(locked_target)
+                            .ok_or_else(|| {
+                                AppError::BadRequest("'dir' field missing".to_string())
+                            })?;
                         let rel = sanitize_rel_path(&decode_rel(&String::from_utf8_lossy(&buf)));
                         if rel.is_empty() {
                             continue;
@@ -210,9 +238,10 @@ async fn stage_multipart(
             Some("file") => {
                 let target_dir = scratch
                     .target_dir
-                    .as_ref()
+                    .as_deref()
+                    .or(locked_target)
                     .ok_or_else(|| AppError::BadRequest("'dir' field missing".to_string()))?
-                    .clone();
+                    .to_path_buf();
                 let raw_name = disposition_filename.unwrap_or_else(|| "upload.bin".to_string());
                 // Accept relative paths so a dropped folder tree lands
                 // with its structure intact; plain names behave as before.
@@ -309,8 +338,13 @@ async fn stage_multipart(
 
 /// Final quota check (D3): the incoming bytes must fit once the overwritten
 /// bytes of every target are accounted for. Overwrites that shrink a file
-/// may pass even when the user is already over quota.
-fn check_upload_quota(user: &UserRow, incoming: i64, overwritten: i64) -> Result<(), AppError> {
+/// may pass even when the user is already over quota. `pub(crate)`: the D17
+/// file-drop handler runs the same gate against the share owner's books.
+pub(crate) fn check_upload_quota(
+    user: &UserRow,
+    incoming: i64,
+    overwritten: i64,
+) -> Result<(), AppError> {
     if user.quota_bytes >= 0 && user.used_bytes + incoming - overwritten > user.quota_bytes {
         return Err(AppError::InsufficientStorage(format!(
             "upload of {incoming} bytes exceeds quota (limit {} bytes, {} used)",
@@ -324,7 +358,11 @@ fn check_upload_quota(user: &UserRow, incoming: i64, overwritten: i64) -> Result
 /// directory, so atomic), prune the staging directories, create the empty
 /// folders, restore the client-supplied mtimes, index every entry and
 /// propagate the directory ETags. Returns the saved file names.
-async fn commit_upload(
+///
+/// `pub(crate)`: the D17 file-drop handler commits through this same path
+/// (the staged bytes are charged to the share owner's quota by
+/// [`crate::storage::adjust_used_bytes`] inside it).
+pub(crate) async fn commit_upload(
     pool: &sqlx::SqlitePool,
     user: &UserRow,
     root: &Path,
@@ -351,9 +389,11 @@ async fn commit_upload(
     // The renames emptied the staging directories created for this
     // upload (the first path segment of each relative file name, e.g.
     // `.2025/`, plus any intermediate segments): remove them so a
-    // successful upload leaves nothing behind. `target_dir` is always
-    // `Some` here — a file can only be staged after `dir` was seen — but
-    // the root is the conservative boundary if that ever changes.
+    // successful upload leaves nothing behind. `target_dir` is `Some` for
+    // a normal upload (a file can only be staged after `dir` was seen) and
+    // `None` for a D17 locked-target upload, where the user root is again
+    // the conservative boundary — the locked drop folder only holds the
+    // committed files at this point, so the prune stops there.
     prune_empty_staging_dirs(
         &scratch.staged,
         scratch.target_dir.as_deref().unwrap_or(root),
@@ -441,7 +481,7 @@ pub async fn upload(
 
     let mut scratch = StagingScratch::default();
     let result: Result<(Vec<String>, String), AppError> = async {
-        let upload = stage_multipart(&mut multipart, &user, &root, &mut scratch).await?;
+        let upload = stage_multipart(&mut multipart, &user, &root, None, &mut scratch).await?;
         let dir = upload.dir.clone();
         check_upload_quota(&user, upload.incoming, upload.overwritten)?;
         let saved = commit_upload(pool.get_ref(), &user, &root, &upload, &scratch).await?;

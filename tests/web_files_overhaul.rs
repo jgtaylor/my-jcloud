@@ -254,6 +254,7 @@ async fn spawn_server(data_dir: PathBuf) -> TestServer {
                 web::resource("/s/{token}/download.zip")
                     .route(web::get().to(ui::share::download_zip)),
             )
+            .service(web::resource("/s/{token}/upload").route(web::post().to(ui::share::upload)))
             .service(web::resource("/settings").route(web::get().to(ui::settings::show)))
             .service(web::resource("/help").route(web::get().to(ui::help::show)))
             .service(
@@ -2386,4 +2387,519 @@ async fn help_page_renders_all_documentation_sections() {
         page.contains("http://jcloud.test"),
         "external_url interpolated"
     );
+}
+
+// ---- D17: upload-only public shares ("file drop") -------------------------
+
+/// Anonymous file-drop upload: a multipart POST with only `file` fields —
+/// the landing form has no `dir` field because the drop folder is pinned
+/// server-side.
+fn drop_upload_request(filename: &str, content: &[u8]) -> (Vec<(String, String)>, Vec<u8>) {
+    let boundary = "----jclouddropboundary";
+    let mut body: Vec<u8> = Vec::new();
+    body.extend_from_slice(
+        format!("--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{filename}\"\r\nContent-Type: text/plain\r\n\r\n").as_bytes(),
+    );
+    body.extend_from_slice(content);
+    body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+    let headers = vec![(
+        "Content-Type".to_string(),
+        format!("multipart/form-data; boundary={boundary}"),
+    )];
+    (headers, body)
+}
+
+/// Like [`drop_upload_request`] but also sends a `dir` field — a client
+/// trying to redirect the upload elsewhere; the locked target must win.
+fn drop_upload_request_with_dir(
+    dir: &str,
+    filename: &str,
+    content: &[u8],
+) -> (Vec<(String, String)>, Vec<u8>) {
+    let boundary = "----jclouddropboundary";
+    let mut body: Vec<u8> = Vec::new();
+    body.extend_from_slice(
+        format!("--{boundary}\r\nContent-Disposition: form-data; name=\"dir\"\r\n\r\n{dir}\r\n")
+            .as_bytes(),
+    );
+    body.extend_from_slice(
+        format!("--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{filename}\"\r\nContent-Type: text/plain\r\n\r\n").as_bytes(),
+    );
+    body.extend_from_slice(content);
+    body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+    let headers = vec![(
+        "Content-Type".to_string(),
+        format!("multipart/form-data; boundary={boundary}"),
+    )];
+    (headers, body)
+}
+
+/// Creates one public share from the given form fields and returns its
+/// token (the share table is the only place the token surfaces).
+async fn create_share_token(
+    server: &TestServer,
+    user: &str,
+    email: &str,
+    pairs: &[(&str, &str)],
+) -> String {
+    let (status, _) = http(
+        server.addr,
+        "POST",
+        "/files/share",
+        &headers(user, email),
+        &form_body(pairs),
+    )
+    .await;
+    assert_eq!(status, 200, "share created");
+    let pool = db::init_pool(&server.data_dir).await.expect("pool");
+    sqlx::query_scalar::<_, String>("SELECT token FROM public_shares")
+        .fetch_one(&pool)
+        .await
+        .expect("share token")
+}
+
+/// The upload-only landing page is an upload form: it renders the drop form
+/// (posting to `/s/{token}/upload`) and never lists or offers the contents.
+#[actix_web::test]
+async fn upload_only_share_landing_renders_upload_form() {
+    let data_dir = temp_data_dir("d17-landing");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let h = headers("dropper", "dropper@example.com");
+
+    // A folder with a file inside — the contents must stay hidden.
+    let (status, _) = http(
+        server.addr,
+        "POST",
+        "/files/mkdir",
+        &h,
+        &form_body(&[("dir", ""), ("name", "Drop")]),
+    )
+    .await;
+    assert_eq!(status, 200, "mkdir");
+    let (uh, ubody) = upload_request("dropper", "Drop", "inside.txt", b"hidden");
+    let (status, _) = http(server.addr, "POST", "/files/upload", &uh, &ubody).await;
+    assert_eq!(status, 200, "upload");
+
+    let token = create_share_token(
+        &server,
+        "dropper",
+        "dropper@example.com",
+        &[("file", "Drop"), ("upload_only", "true")],
+    )
+    .await;
+
+    let (status, body) = http(
+        server.addr,
+        "GET",
+        &format!("/s/{token}"),
+        &[] as &[(String, String)],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200, "landing page");
+    let page = String::from_utf8_lossy(&body);
+    assert!(
+        page.contains(&format!("action=\"/s/{token}/upload\"")),
+        "upload form posts to the file-drop route"
+    );
+    assert!(
+        page.contains("accepts uploads only"),
+        "upload-only footer explains the restriction"
+    );
+    assert!(
+        !page.contains("inside.txt"),
+        "the folder contents are not listed"
+    );
+
+    // The listing endpoint answers with a message fragment, not the contents.
+    let (status, body) = http(
+        server.addr,
+        "GET",
+        &format!("/s/{token}/children"),
+        &[] as &[(String, String)],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200, "children fragment");
+    assert!(
+        String::from_utf8_lossy(&body).contains("upload-only"),
+        "children fragment explains the share is upload-only"
+    );
+
+    server._handle.abort();
+}
+
+/// `/download` and `/download.zip` refuse an upload-only share with 403.
+#[actix_web::test]
+async fn upload_only_share_refuses_downloads() {
+    let data_dir = temp_data_dir("d17-refuse");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let h = headers("dropper", "dropper@example.com");
+
+    let (status, _) = http(
+        server.addr,
+        "POST",
+        "/files/mkdir",
+        &h,
+        &form_body(&[("dir", ""), ("name", "Drop")]),
+    )
+    .await;
+    assert_eq!(status, 200, "mkdir");
+
+    let token = create_share_token(
+        &server,
+        "dropper",
+        "dropper@example.com",
+        &[("file", "Drop"), ("upload_only", "true")],
+    )
+    .await;
+
+    let (status, body) = http(
+        server.addr,
+        "GET",
+        &format!("/s/{token}/download"),
+        &[] as &[(String, String)],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 403, "download refused on an upload-only share");
+    assert!(
+        String::from_utf8_lossy(&body).contains("upload-only"),
+        "403 body explains the restriction"
+    );
+
+    let (status, _) = http(
+        server.addr,
+        "GET",
+        &format!("/s/{token}/download.zip"),
+        &[] as &[(String, String)],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 403, "zip refused on an upload-only share");
+
+    server._handle.abort();
+}
+
+/// An anonymous multipart upload lands in the share's drop folder and is
+/// charged to the owner's quota; a client-supplied `dir` field cannot
+/// redirect it.
+#[actix_web::test]
+async fn upload_only_anonymous_upload_lands_in_drop_folder() {
+    let data_dir = temp_data_dir("d17-drop");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let h = headers("dropper", "dropper@example.com");
+    let files = data_dir.path().join("users/dropper/files");
+
+    for name in ["Drop", "Reports"] {
+        let (status, _) = http(
+            server.addr,
+            "POST",
+            "/files/mkdir",
+            &h,
+            &form_body(&[("dir", ""), ("name", name)]),
+        )
+        .await;
+        assert_eq!(status, 200, "mkdir {name}");
+    }
+
+    let token = create_share_token(
+        &server,
+        "dropper",
+        "dropper@example.com",
+        &[("file", "Drop"), ("upload_only", "true")],
+    )
+    .await;
+
+    let pool = db::init_pool(&server.data_dir).await.expect("pool");
+    let used_before: i64 =
+        sqlx::query_scalar("SELECT used_bytes FROM users WHERE username = 'dropper'")
+            .fetch_one(&pool)
+            .await
+            .expect("used_bytes");
+
+    // The plain drop upload.
+    let (uh, ubody) = drop_upload_request("note.txt", b"hello drop");
+    let (status, body) = http(
+        server.addr,
+        "POST",
+        &format!("/s/{token}/upload"),
+        &uh,
+        &ubody,
+    )
+    .await;
+    assert_eq!(
+        status,
+        200,
+        "drop upload: {}",
+        String::from_utf8_lossy(&body)
+    );
+    let landed = std::fs::read(files.join("Drop/note.txt")).expect("dropped file");
+    assert_eq!(landed, b"hello drop", "bytes land intact");
+
+    // A `dir` field cannot redirect the upload out of the drop folder.
+    let (uh, ubody) = drop_upload_request_with_dir("Reports", "sneaky.txt", b"sneak");
+    let (status, body) = http(
+        server.addr,
+        "POST",
+        &format!("/s/{token}/upload"),
+        &uh,
+        &ubody,
+    )
+    .await;
+    assert_eq!(
+        status,
+        200,
+        "dir-redirected upload: {}",
+        String::from_utf8_lossy(&body)
+    );
+    assert_eq!(
+        std::fs::read(files.join("Drop/sneaky.txt")).expect("redirected file"),
+        b"sneak",
+        "the locked target wins over the client `dir` field"
+    );
+    assert!(
+        !files.join("Reports/sneaky.txt").exists(),
+        "the client `dir` field did not redirect the upload"
+    );
+
+    // Both uploads charge the share owner's quota.
+    let used_after: i64 =
+        sqlx::query_scalar("SELECT used_bytes FROM users WHERE username = 'dropper'")
+            .fetch_one(&pool)
+            .await
+            .expect("used_bytes");
+    assert_eq!(
+        used_after - used_before,
+        ("hello drop".len() + "sneak".len()) as i64,
+        "the drop bytes charge the share owner"
+    );
+
+    server._handle.abort();
+}
+
+/// A password-protected file drop: the landing page shows the password
+/// form, uploads refuse until unlocked, and the unlock cookie then carries
+/// the anonymous upload.
+#[actix_web::test]
+async fn upload_only_password_protected_file_drop() {
+    let data_dir = temp_data_dir("d17-pw");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let h = headers("dropper", "dropper@example.com");
+    let files = data_dir.path().join("users/dropper/files");
+
+    let (status, _) = http(
+        server.addr,
+        "POST",
+        "/files/mkdir",
+        &h,
+        &form_body(&[("dir", ""), ("name", "Drop")]),
+    )
+    .await;
+    assert_eq!(status, 200, "mkdir");
+
+    let token = create_share_token(
+        &server,
+        "dropper",
+        "dropper@example.com",
+        &[
+            ("file", "Drop"),
+            ("password", "drop-pw"),
+            ("upload_only", "true"),
+        ],
+    )
+    .await;
+
+    // Locked landing page: the password form, not the upload form.
+    let (status, body) = http(
+        server.addr,
+        "GET",
+        &format!("/s/{token}"),
+        &[] as &[(String, String)],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200, "locked landing page");
+    let page = String::from_utf8_lossy(&body);
+    assert!(page.contains("name=\"password\""), "password form rendered");
+    assert!(page.contains("Unlock Uploads"), "unlock submit label");
+    assert!(
+        !page.contains("action=\"/s/{token}/upload\""),
+        "no upload form while locked"
+    );
+
+    // Upload refuses while locked.
+    let (uh, ubody) = drop_upload_request("note.txt", b"locked");
+    let (status, _) = http(
+        server.addr,
+        "POST",
+        &format!("/s/{token}/upload"),
+        &uh,
+        &ubody,
+    )
+    .await;
+    assert_eq!(status, 403, "upload refuses while locked");
+
+    // Unlock via the landing-page POST: the response sets the unlock cookie.
+    let unlock_headers = vec![(
+        "Content-Type".to_string(),
+        "application/x-www-form-urlencoded".to_string(),
+    )];
+    let raw = http_raw(
+        server.addr,
+        "POST",
+        &format!("/s/{token}"),
+        &unlock_headers,
+        b"password=drop-pw",
+    )
+    .await;
+    let cookie = set_cookie(&raw).expect("unlock cookie set on POST");
+    assert_eq!(
+        status_check(&raw),
+        200,
+        "unlock POST re-renders the landing page"
+    );
+
+    // The cookie carries the upload through.
+    let mut uh2 = uh.clone();
+    uh2.push((
+        "Cookie".to_string(),
+        cookie.split(';').next().unwrap().trim().to_string(),
+    ));
+    let (status, body) = http(
+        server.addr,
+        "POST",
+        &format!("/s/{token}/upload"),
+        &uh2,
+        &ubody,
+    )
+    .await;
+    assert_eq!(
+        status,
+        200,
+        "unlocked drop upload: {}",
+        String::from_utf8_lossy(&body)
+    );
+    assert_eq!(
+        std::fs::read(files.join("Drop/note.txt")).expect("dropped file"),
+        b"locked",
+        "bytes land intact"
+    );
+
+    server._handle.abort();
+}
+
+fn status_check(raw: &str) -> u16 {
+    raw.split("\r\n")
+        .next()
+        .unwrap_or("0")
+        .split_whitespace()
+        .nth(1)
+        .unwrap_or("0")
+        .parse::<u16>()
+        .unwrap_or(0)
+}
+
+/// An upload-only share on a single FILE collects uploads next to it (the
+/// file-drop variant for a file link).
+#[actix_web::test]
+async fn upload_only_file_share_collects_uploads_next_to_the_file() {
+    let data_dir = temp_data_dir("d17-file-share");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let h = headers("dropper", "dropper@example.com");
+    let files = data_dir.path().join("users/dropper/files");
+
+    let (status, _) = http(
+        server.addr,
+        "POST",
+        "/files/mkdir",
+        &h,
+        &form_body(&[("dir", ""), ("name", "Reports")]),
+    )
+    .await;
+    assert_eq!(status, 200, "mkdir");
+    let (uh, ubody) = upload_request("dropper", "Reports", "quarter.txt", b"Q3");
+    let (status, _) = http(server.addr, "POST", "/files/upload", &uh, &ubody).await;
+    assert_eq!(status, 200, "upload");
+
+    let token = create_share_token(
+        &server,
+        "dropper",
+        "dropper@example.com",
+        &[("file", "Reports/quarter.txt"), ("upload_only", "true")],
+    )
+    .await;
+
+    let (uh, ubody) = drop_upload_request("sibling.txt", b"next to it");
+    let (status, body) = http(
+        server.addr,
+        "POST",
+        &format!("/s/{token}/upload"),
+        &uh,
+        &ubody,
+    )
+    .await;
+    assert_eq!(
+        status,
+        200,
+        "file-share drop upload: {}",
+        String::from_utf8_lossy(&body)
+    );
+    assert_eq!(
+        std::fs::read(files.join("Reports/sibling.txt")).expect("sibling file"),
+        b"next to it",
+        "uploads land next to the shared file"
+    );
+
+    server._handle.abort();
+}
+
+/// A normal (non-upload-only) share refuses the file-drop route with 403.
+#[actix_web::test]
+async fn normal_share_refuses_uploads() {
+    let data_dir = temp_data_dir("d17-normal");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let h = headers("dropper", "dropper@example.com");
+
+    let (status, _) = http(
+        server.addr,
+        "POST",
+        "/files/mkdir",
+        &h,
+        &form_body(&[("dir", ""), ("name", "Drop")]),
+    )
+    .await;
+    assert_eq!(status, 200, "mkdir");
+
+    let token = create_share_token(
+        &server,
+        "dropper",
+        "dropper@example.com",
+        &[("file", "Drop")],
+    )
+    .await;
+
+    let (uh, ubody) = drop_upload_request("note.txt", b"nope");
+    let (status, body) = http(
+        server.addr,
+        "POST",
+        &format!("/s/{token}/upload"),
+        &uh,
+        &ubody,
+    )
+    .await;
+    assert_eq!(status, 403, "a normal share accepts no uploads");
+    assert!(
+        String::from_utf8_lossy(&body).contains("upload"),
+        "403 body explains the refusal"
+    );
+    assert!(
+        !data_dir
+            .path()
+            .join("users/dropper/files/Drop/note.txt")
+            .exists(),
+        "nothing landed"
+    );
+
+    server._handle.abort();
 }

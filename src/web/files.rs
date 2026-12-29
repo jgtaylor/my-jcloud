@@ -15,7 +15,9 @@ mod media;
 mod office;
 mod shares;
 mod thumbs;
-mod upload;
+// D17: `pub(crate)` so the anonymous file-drop upload handler in
+// `crate::web::share` can reuse the staging/commit pipeline.
+pub(crate) mod upload;
 
 pub use actions::{delete, mkdir, move_entry, rename};
 pub use api::{meta_json, tree_json};

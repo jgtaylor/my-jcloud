@@ -474,6 +474,9 @@ async fn run() -> anyhow::Result<()> {
                 web::resource("/s/{token}/download.zip")
                     .route(web::get().to(ui::share::download_zip)),
             )
+            // D17 file drop: the anonymous multipart upload for an
+            // upload-only share (the handler rejects non-upload-only tokens).
+            .service(web::resource("/s/{token}/upload").route(web::post().to(ui::share::upload)))
             .service(web::resource("/settings").route(web::get().to(ui::settings::show)))
             .service(web::resource("/help").route(web::get().to(ui::help::show)))
             .service(

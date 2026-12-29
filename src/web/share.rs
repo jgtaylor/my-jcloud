@@ -6,12 +6,19 @@ use actix_web::{HttpRequest, HttpResponse, ResponseError, web};
 use askama::Template;
 
 use crate::{
-    auth::app_passwords,
+    auth::{app_passwords, users},
     config::AppConfig,
     error::AppError,
     telemetry,
-    web::{render, size_display},
+    web::{render, size_display, wants_json},
     webdav::storage,
+};
+
+// D17: the anonymous file-drop upload reuses the authenticated upload
+// pipeline (stage → quota check → commit) against the share owner's files
+// tree and quota.
+use super::files::upload::{
+    StagingScratch, check_upload_quota, commit_upload, prune_empty_staging_dirs, stage_multipart,
 };
 
 use super::zip::{ChannelStream, zip_tree};
@@ -45,6 +52,21 @@ struct ShareFolderTemplate {
     entries: Vec<ShareEntry>,
 }
 
+#[derive(Template)]
+#[template(path = "share_upload.html")]
+/// D17 upload-only ("file drop") landing page: an upload form for the
+/// shared item. `needs_password` renders the password form instead of the
+/// upload form; `message` carries the post-upload confirmation.
+struct ShareUploadTemplate {
+    token: String,
+    /// Name of the shared item — the folder uploads go into, or the file
+    /// uploads land next to.
+    item_name: String,
+    owner: String,
+    needs_password: bool,
+    message: String,
+}
+
 /// One listing row, shared by the folder page and the `/children` fragment.
 struct ShareEntry {
     name: String,
@@ -63,14 +85,23 @@ struct ShareEntriesTemplate {
     entries: Vec<ShareEntry>,
 }
 
-/// Row shape of the public-share lookup
-/// (`owner, rel_path, size_bytes, expires_at, download_count, password_hash`).
-type ShareQueryRow = (String, String, i64, Option<String>, i64, Option<String>);
+/// Row shape of the public-share lookup (`owner_id, owner, rel_path,
+/// size_bytes, expires_at, download_count, password_hash, upload_only`).
+type ShareQueryRow = (
+    String,
+    String,
+    String,
+    i64,
+    Option<String>,
+    i64,
+    Option<String>,
+    i64,
+);
 
 async fn lookup_share(pool: &sqlx::SqlitePool, token: &str) -> Result<ShareQueryRow, AppError> {
     sqlx::query_as::<_, ShareQueryRow>(
-        "SELECT u.username, fm.rel_path, fm.size_bytes, ps.expires_at, \
-         ps.download_count, ps.password_hash \
+        "SELECT u.id, u.username, fm.rel_path, fm.size_bytes, ps.expires_at, \
+         ps.download_count, ps.password_hash, ps.upload_only \
          FROM public_shares ps \
          JOIN users u ON u.id = ps.user_id \
          JOIN files_metadata fm ON fm.file_id = ps.file_id \
@@ -284,10 +315,11 @@ pub async fn show(
 ) -> HttpResponse {
     let token = token.into_inner();
     let result = async { lookup_share(pool.get_ref(), &token).await }.await;
-    let (owner, rel_path, size_bytes, expires_at, downloads, password_hash) = match result {
-        Ok(row) => row,
-        Err(err) => return err.error_response(),
-    };
+    let (_owner_id, owner, rel_path, size_bytes, expires_at, downloads, password_hash, upload_only) =
+        match result {
+            Ok(row) => row,
+            Err(err) => return err.error_response(),
+        };
 
     let file_name = storage::percent_decode(rel_path.rsplit('/').next().unwrap_or(&rel_path));
 
@@ -311,6 +343,24 @@ pub async fn show(
         .map(|m| m.is_dir())
         .unwrap_or(false);
     let unlocked = share_unlocked(&req, &body, &token, &password_hash, config.get_ref());
+
+    // D17 upload-only ("file drop"): the recipient may add files to the
+    // shared folder but never list or download it. The landing page becomes
+    // an upload form (the password form included when the link is
+    // protected); `/children`, `/download` and `/download.zip` refuse
+    // below. A file share collects uploads next to the shared file.
+    if upload_only == 1 {
+        let needs_password = password_hash.is_some() && unlocked.is_none();
+        let mut response = render(ShareUploadTemplate {
+            token: token.clone(),
+            item_name: file_name,
+            owner,
+            needs_password,
+            message: String::new(),
+        });
+        set_unlock_cookie(&mut response, &req, &token, &unlocked);
+        return response;
+    }
 
     if is_dir {
         if password_hash.is_some() && unlocked.is_none() {
@@ -419,7 +469,8 @@ pub async fn children(
         Ok(row) => row,
         Err(err) => return err.error_response(),
     };
-    let (owner, rel_path, _size, expires_at, _downloads, password_hash) = row;
+    let (_owner_id, owner, rel_path, _size, expires_at, _downloads, password_hash, upload_only) =
+        row;
     if share_expired(&expires_at) {
         return AppError::Gone("this share link has expired".to_string()).error_response();
     }
@@ -434,6 +485,16 @@ pub async fn children(
             token,
             message: "This folder is password protected — open the share link to unlock it."
                 .to_string(),
+            entries: Vec::new(),
+        });
+    }
+
+    // D17: an upload-only share never lists its contents — recipients get
+    // the upload page, not the folder.
+    if upload_only == 1 {
+        return render(ShareEntriesTemplate {
+            token,
+            message: "This folder is upload-only — its contents are hidden.".to_string(),
             entries: Vec::new(),
         });
     }
@@ -504,10 +565,15 @@ pub async fn download(
         Ok(row) => row,
         Err(err) => return err.error_response(),
     };
-    let (owner, rel_path, _size, expires_at, _downloads, password_hash) = row;
+    let (_owner_id, owner, rel_path, _size, expires_at, _downloads, password_hash, upload_only) =
+        row;
 
     if share_expired(&expires_at) {
         return AppError::Gone("this share link has expired".to_string()).error_response();
+    }
+    // D17: an upload-only share accepts uploads but never serves downloads.
+    if upload_only == 1 {
+        return AppError::Forbidden("this share is upload-only".to_string()).error_response();
     }
     if password_hash.is_some()
         && share_unlocked(&req, &body, &token, &password_hash, config.get_ref()).is_none()
@@ -664,10 +730,15 @@ pub async fn download_zip(
         Ok(row) => row,
         Err(err) => return err.error_response(),
     };
-    let (owner, rel_path, _size, expires_at, _downloads, password_hash) = row;
+    let (_owner_id, owner, rel_path, _size, expires_at, _downloads, password_hash, upload_only) =
+        row;
 
     if share_expired(&expires_at) {
         return AppError::Gone("this share link has expired".to_string()).error_response();
+    }
+    // D17: an upload-only share accepts uploads but never serves zips.
+    if upload_only == 1 {
+        return AppError::Forbidden("this share is upload-only".to_string()).error_response();
     }
     if password_hash.is_some()
         && share_unlocked(&req, &[], &token, &password_hash, config.get_ref()).is_none()
@@ -711,6 +782,126 @@ pub async fn download_zip(
         .content_type("application/zip")
         .insert_header(("Content-Disposition", zip_disposition(&dir_name)))
         .streaming(ChannelStream(rx))
+}
+
+/// `POST /s/{token}/upload` — D17 file drop: an anonymous multipart upload
+/// into an upload-only share's drop folder.
+///
+/// The share must be upload-only (403 otherwise), unexpired (410) and, when
+/// password-protected, unlocked — the multipart body is not parsed as a
+/// form, so the unlock arrives as the unlock cookie set by the landing page
+/// or as `?password=<pw> The bytes are staged and committed through the
+/// authenticated upload pipeline ([`stage_multipart`] with a locked target,
+/// then [`check_upload_quota`] and [`commit_upload`]) against the share
+/// **owner's** files tree and quota. A folder share collects uploads into
+/// the shared folder; a file share collects them next to the shared file.
+pub async fn upload(
+    req: HttpRequest,
+    pool: web::Data<sqlx::SqlitePool>,
+    config: web::Data<AppConfig>,
+    token: web::Path<String>,
+    mut multipart: actix_multipart::Multipart,
+) -> HttpResponse {
+    let token = token.into_inner();
+    let result = async { lookup_share(pool.get_ref(), &token).await }.await;
+    let (owner_id, owner, rel_path, _size, expires_at, _downloads, password_hash, upload_only) =
+        match result {
+            Ok(row) => row,
+            Err(err) => return err.error_response(),
+        };
+
+    if upload_only != 1 {
+        return AppError::Forbidden("this share accepts no uploads".to_string()).error_response();
+    }
+    if share_expired(&expires_at) {
+        return AppError::Gone("this share link has expired".to_string()).error_response();
+    }
+    if password_hash.is_some()
+        && share_unlocked(&req, &[], &token, &password_hash, config.get_ref()).is_none()
+    {
+        return AppError::Forbidden("this share is password protected".to_string())
+            .error_response();
+    }
+
+    // The drop folder: the shared entry itself for a folder share, else the
+    // shared file's parent (a file-drop link on a single file collects
+    // uploads next to it). The owner's files tree is the source of truth.
+    let owner_root = storage::user_root(&config, &owner);
+    let share_path = owner_root.join(&rel_path);
+    let drop_root = if std::fs::metadata(&share_path)
+        .map(|m| m.is_dir())
+        .unwrap_or(false)
+    {
+        share_path
+    } else {
+        share_path
+            .parent()
+            .unwrap_or(owner_root.as_path())
+            .to_path_buf()
+    };
+
+    // Anonymous uploads are charged to the share owner's quota.
+    let owner_user = match users::get_user_by_id(pool.get_ref(), &owner_id).await {
+        Ok(Some(user)) => user,
+        Ok(None) => {
+            return AppError::NotFound("share owner is missing".to_string()).error_response();
+        }
+        Err(err) => return err.error_response(),
+    };
+
+    let mut scratch = StagingScratch::default();
+    let result: Result<Vec<String>, AppError> = async {
+        let upload = stage_multipart(
+            &mut multipart,
+            &owner_user,
+            &owner_root,
+            Some(&drop_root),
+            &mut scratch,
+        )
+        .await?;
+        check_upload_quota(&owner_user, upload.incoming, upload.overwritten)?;
+        commit_upload(pool.get_ref(), &owner_user, &owner_root, &upload, &scratch).await
+    }
+    .await;
+
+    // Mirror the authenticated upload handler's error path: a failed request
+    // must not leave `.part` orphans behind (the client re-sends the whole
+    // drop). On a partial commit the staging temps have already been renamed
+    // onto their targets, so these removes are no-ops and the committed
+    // files stay.
+    if result.is_err() {
+        for path in &scratch.staged {
+            let _ = tokio::fs::remove_file(path).await;
+        }
+        prune_empty_staging_dirs(&scratch.staged, &drop_root);
+    }
+
+    match result {
+        Ok(saved) => {
+            if wants_json(&req) {
+                return HttpResponse::Ok().json(serde_json::json!({
+                    "ok": true,
+                    "saved": saved,
+                }));
+            }
+            let count = saved.len();
+            let message = if count == 1 {
+                "1 file uploaded.".to_string()
+            } else {
+                format!("{count} files uploaded.")
+            };
+            render(ShareUploadTemplate {
+                token,
+                item_name: storage::percent_decode(
+                    rel_path.rsplit('/').next().unwrap_or(rel_path.as_str()),
+                ),
+                owner,
+                needs_password: false,
+                message,
+            })
+        }
+        Err(err) => err.error_response(),
+    }
 }
 
 /// `Content-Disposition` for a zip: an ASCII fallback plus the RFC 5987

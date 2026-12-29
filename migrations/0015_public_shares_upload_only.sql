@@ -1,0 +1,11 @@
+-- 0015_public_shares_upload_only.sql: upload-only ("file drop") links (D17)
+--
+-- An upload-only public link lets the recipient add files to the shared
+-- folder without ever listing or downloading its contents (Nextcloud's
+-- "file drop"). Set from the share dialog (POST /files/share) or the OCS
+-- shares API (publicUpload); the DEFAULT keeps every existing link
+-- read-only-downloadable. Enforcement lives in src/web/share.rs: the
+-- landing page renders an upload form, POST /s/{token}/upload accepts the
+-- anonymous multipart POST (bytes charge to the share owner's quota), and
+-- /s/{token}/download(.zip) answer 403.
+ALTER TABLE public_shares ADD COLUMN upload_only INTEGER NOT NULL DEFAULT 0;

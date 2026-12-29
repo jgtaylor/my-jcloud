@@ -8,7 +8,9 @@
 //! (the same shares the `/s/{token}` web pages serve). User and group
 //! shares are not supported yet — `POST` answers a clear OCS error for
 //! them — and the share id is the numeric `seq` column (migration 0007),
-//! because clients address shares by integer id.
+//! because clients address shares by integer id. D17: `POST`/`PUT` accept
+//! `publicUpload=true` to create/update an upload-only ("file drop") link,
+//! and the share JSON reports `public_upload`.
 
 use actix_web::{HttpRequest, HttpResponse, web};
 use serde_json::json;
@@ -26,6 +28,8 @@ struct ShareRow {
     password_hash: Option<String>,
     expires_at: Option<String>,
     created_at: String,
+    /// D17: `1` for an upload-only ("file drop") link.
+    upload_only: i64,
     rel_path: String,
     mime_type: String,
     is_dir: i64,
@@ -52,6 +56,10 @@ pub struct ShareForm {
     password: Option<String>,
     #[serde(default)]
     expire_date: Option<String>,
+    /// D17: `publicUpload=true` creates (or turns into) an upload-only
+    /// ("file drop") link; `false` turns it back into a normal link.
+    #[serde(default)]
+    public_upload: Option<bool>,
 }
 
 /// `GET /ocs/v2.php/apps/files_sharing/api/v1/shares`
@@ -68,7 +76,7 @@ pub async fn list_shares(
     let user = authenticate_dav(&req, pool.get_ref(), &config).await?;
     let rows: Vec<ShareRow> = sqlx::query_as(
         "SELECT s.seq, s.token, s.file_id, s.password_hash, s.expires_at, s.created_at, \
-         m.rel_path, m.mime_type, m.is_dir \
+         s.upload_only, m.rel_path, m.mime_type, m.is_dir \
          FROM public_shares s JOIN files_metadata m \
            ON m.file_id = s.file_id AND m.user_id = s.user_id \
          WHERE s.user_id = ? ORDER BY s.seq",
@@ -118,7 +126,7 @@ pub async fn create_share(
     // The share must point at an indexed file (or folder) of this user.
     let row: Option<ShareRow> = sqlx::query_as(
         "SELECT s.seq, s.token, s.file_id, s.password_hash, s.expires_at, s.created_at, \
-         m.rel_path, m.mime_type, m.is_dir \
+         s.upload_only, m.rel_path, m.mime_type, m.is_dir \
          FROM public_shares s JOIN files_metadata m \
            ON m.file_id = s.file_id AND m.user_id = s.user_id \
          WHERE s.user_id = ? AND m.rel_path = ?",
@@ -136,6 +144,7 @@ pub async fn create_share(
         Some(p) if !p.is_empty() => Some(crate::auth::app_passwords::hash_app_password(p)?),
         _ => None,
     };
+    let upload_only = form.public_upload.unwrap_or(false);
     let expires_at = form
         .expire_date
         .as_deref()
@@ -157,8 +166,8 @@ pub async fn create_share(
     // check used to raise.
     let inserted = sqlx::query(
         "INSERT INTO public_shares (id, token, user_id, file_id, password_hash, \
-         expires_at, seq, created_at) \
-         SELECT ?, ?, ?, m.file_id, ?, ?, ?, ? \
+         expires_at, seq, upload_only, created_at) \
+         SELECT ?, ?, ?, m.file_id, ?, ?, ?, ?, ? \
          FROM files_metadata m WHERE m.user_id = ? AND m.rel_path = ?",
     )
     .bind(&id)
@@ -167,6 +176,7 @@ pub async fn create_share(
     .bind(password_hash)
     .bind(expires_at)
     .bind(seq)
+    .bind(upload_only as i64)
     .bind(crate::auth::users::now_utc())
     .bind(&user.id)
     .bind(&rel)
@@ -177,7 +187,7 @@ pub async fn create_share(
     }
     let row: ShareRow = sqlx::query_as(
         "SELECT s.seq, s.token, s.file_id, s.password_hash, s.expires_at, s.created_at, \
-         m.rel_path, m.mime_type, m.is_dir \
+         s.upload_only, m.rel_path, m.mime_type, m.is_dir \
          FROM public_shares s JOIN files_metadata m \
            ON m.file_id = s.file_id AND m.user_id = s.user_id \
          WHERE s.user_id = ? AND s.token = ?",
@@ -191,9 +201,9 @@ pub async fn create_share(
 
 /// `PUT /ocs/v2.php/apps/files_sharing/api/v1/shares/{id}`
 ///
-/// Updates a public link's password and expiry. Omitted fields are left
-/// unchanged; an empty `password` removes the password, an empty
-/// `expireDate` removes the expiry.
+/// Updates a public link's password, expiry and D17 upload-only flag.
+/// Omitted fields are left unchanged; an empty `password` removes the
+/// password, an empty `expireDate` removes the expiry.
 pub async fn update_share(
     req: HttpRequest,
     pool: web::Data<sqlx::SqlitePool>,
@@ -215,6 +225,7 @@ pub async fn update_share(
     let mut set_sql = String::new();
     let mut pw: Option<Option<String>> = None; // None = unchanged
     let mut exp: Option<Option<String>> = None;
+    let mut up: Option<i64> = None;
     if let Some(p) = form.password.as_deref().map(str::trim) {
         set_sql.push_str("password_hash = ?, ");
         pw = Some(if p.is_empty() {
@@ -231,22 +242,29 @@ pub async fn update_share(
             Some(parse_expiry(d)?)
         });
     }
+    if let Some(u) = form.public_upload {
+        set_sql.push_str("upload_only = ?, ");
+        up = Some(u as i64);
+    }
     if set_sql.is_empty() {
         return Err(AppError::BadRequest(
-            "'password' or 'expireDate' is required".into(),
+            "'password', 'expireDate' or 'publicUpload' is required".into(),
         ));
     }
     set_sql.truncate(set_sql.len() - 2);
     let sql = format!("UPDATE public_shares SET {set_sql} WHERE user_id = ? AND seq = ?");
     // Injection audit: `set_sql` is assembled only from the fixed
-    // literals "password_hash = ?, " / "expires_at = ?, "; every value
-    // goes in as a bind parameter below.
+    // literals "password_hash = ?, " / "expires_at = ?, " /
+    // "upload_only = ?, "; every value goes in as a bind parameter below.
     let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
     if let Some(pw) = &pw {
         query = query.bind(pw.as_deref().map(str::to_string));
     }
     if let Some(exp) = &exp {
         query = query.bind(exp.as_deref());
+    }
+    if let Some(up) = &up {
+        query = query.bind(up);
     }
     query
         .bind(&user.id)
@@ -340,7 +358,7 @@ async fn fetch_share(
 ) -> Result<Option<ShareRow>, AppError> {
     let row = sqlx::query_as(
         "SELECT s.seq, s.token, s.file_id, s.password_hash, s.expires_at, s.created_at, \
-         m.rel_path, m.mime_type, m.is_dir \
+         s.upload_only, m.rel_path, m.mime_type, m.is_dir \
          FROM public_shares s JOIN files_metadata m \
            ON m.file_id = s.file_id AND m.user_id = s.user_id \
          WHERE s.user_id = ? AND s.seq = ?",
@@ -408,6 +426,7 @@ fn share_json(
         "can_delete": true,
         "hide_download": false,
         "password_used": row.password_hash.is_some(),
+        "public_upload": row.upload_only == 1,
         "attributes": "",
     })
 }
