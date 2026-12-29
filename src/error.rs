@@ -58,6 +58,12 @@ pub enum AppError {
     #[error("precondition failed: {0}")]
     PreconditionFailed(String),
 
+    /// The target node is not of the required type, e.g. a MOVE/COPY
+    /// destination parent that exists but is not a collection (HTTP 415;
+    /// sabre convention, D4).
+    #[error("unsupported media type: {0}")]
+    UnsupportedMediaType(String),
+
     /// The write would exceed the user's quota (HTTP 507).
     #[error("insufficient storage: {0}")]
     InsufficientStorage(String),
@@ -94,6 +100,7 @@ impl AppError {
             | AppError::MethodNotAllowed(m)
             | AppError::BadRequest(m)
             | AppError::PreconditionFailed(m)
+            | AppError::UnsupportedMediaType(m)
             | AppError::InsufficientStorage(m)
             | AppError::RequestEntityTooLarge(m)
             | AppError::NotImplemented(m)
@@ -120,6 +127,7 @@ impl ResponseError for AppError {
             AppError::MethodNotAllowed(_) => StatusCode::METHOD_NOT_ALLOWED,
             AppError::BadRequest(_) => StatusCode::BAD_REQUEST,
             AppError::PreconditionFailed(_) => StatusCode::PRECONDITION_FAILED,
+            AppError::UnsupportedMediaType(_) => StatusCode::UNSUPPORTED_MEDIA_TYPE,
             AppError::InsufficientStorage(_) => StatusCode::INSUFFICIENT_STORAGE,
             AppError::RequestEntityTooLarge(_) => StatusCode::PAYLOAD_TOO_LARGE,
             AppError::NotImplemented(_) => StatusCode::NOT_IMPLEMENTED,
@@ -150,6 +158,7 @@ impl ResponseError for AppError {
                 AppError::MethodNotAllowed(_) => "method not allowed",
                 AppError::BadRequest(_) => "bad request",
                 AppError::PreconditionFailed(_) => "precondition failed",
+                AppError::UnsupportedMediaType(_) => "unsupported media type",
                 AppError::InsufficientStorage(_) => "insufficient storage",
                 AppError::RequestEntityTooLarge(_) => "payload too large",
                 AppError::NotImplemented(_) => "not implemented",

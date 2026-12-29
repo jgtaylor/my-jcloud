@@ -2903,6 +2903,158 @@ async fn head_on_collection_200_and_mkcol_exists_405() {
     server._handle.abort();
 }
 
+/// D4 (sabre error-code alignment): the codes sabre's `CorePlugin` and
+/// `Server::getCopyAndMoveInfo`/`createCollection` answer — PUT onto a
+/// collection is 409, MKCOL with a missing or non-collection parent is 409,
+/// and MOVE/COPY with a missing destination parent is 409 or a
+/// non-collection destination parent is 415. Verified against the sabre
+/// sources (`CorePlugin.php:486-487`, `Server.php:726-800`,
+/// `Server.php:1175-1205`).
+#[actix_web::test]
+async fn d4_sabre_error_codes() {
+    let data_dir = temp_data_dir("d4-codes");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let (username, password, _user_id) = seed_user(&server, "d4user").await;
+    let auth = basic(&username, &password);
+    let auth_slice: [(String, String); 1] = [(auth.0.clone(), auth.1.clone())];
+
+    // PUT onto an existing directory: 409 Conflict (was 403).
+    let (status, _) = http(
+        server.addr,
+        "MKCOL",
+        "/remote.php/dav/files/d4user/dir",
+        &auth_slice,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 201, "MKCOL dir");
+    let (status, _) = http(
+        server.addr,
+        "PUT",
+        "/remote.php/dav/files/d4user/dir",
+        &auth_slice,
+        b"payload",
+    )
+    .await;
+    assert_eq!(status, 409, "PUT onto directory");
+
+    // MKCOL with a missing parent: 409 (was 404).
+    let (status, _) = http(
+        server.addr,
+        "MKCOL",
+        "/remote.php/dav/files/d4user/nope/deep",
+        &auth_slice,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 409, "MKCOL missing parent");
+
+    // A file to use as a non-collection parent below.
+    let (status, _) = http(
+        server.addr,
+        "PUT",
+        "/remote.php/dav/files/d4user/afile",
+        &auth_slice,
+        b"x",
+    )
+    .await;
+    assert_eq!(status, 201, "PUT afile");
+
+    // MKCOL whose parent exists but is a file: 409 (sabre: the parent node
+    // is not a collection).
+    let (status, body) = http(
+        server.addr,
+        "MKCOL",
+        "/remote.php/dav/files/d4user/afile/child",
+        &auth_slice,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 409, "MKCOL non-collection parent");
+    assert!(
+        String::from_utf8_lossy(&body).contains("not a collection"),
+        "MKCOL 409 body: {body:?}"
+    );
+
+    // COPY with a missing destination parent: 409 (was 404).
+    let (status, body) = http(
+        server.addr,
+        "COPY",
+        "/remote.php/dav/files/d4user/afile",
+        &[
+            (auth.0.as_str(), auth.1.as_str()),
+            ("Destination", "/remote.php/dav/files/d4user/nope/copy"),
+        ],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 409, "COPY missing dest parent");
+    assert!(
+        String::from_utf8_lossy(&body).contains("\"conflict\""),
+        "COPY 409 body: {body:?}"
+    );
+
+    // COPY whose destination parent is a file: 415.
+    let (status, body) = http(
+        server.addr,
+        "COPY",
+        "/remote.php/dav/files/d4user/afile",
+        &[
+            (auth.0.as_str(), auth.1.as_str()),
+            ("Destination", "/remote.php/dav/files/d4user/afile/copy"),
+        ],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 415, "COPY non-collection dest parent");
+    assert!(
+        String::from_utf8_lossy(&body).contains("unsupported media type"),
+        "COPY 415 body: {body:?}"
+    );
+
+    // MOVE with a missing destination parent: 409 (the parent used to be
+    // auto-created, answering 201).
+    let (status, _) = http(
+        server.addr,
+        "MOVE",
+        "/remote.php/dav/files/d4user/afile",
+        &[
+            (auth.0.as_str(), auth.1.as_str()),
+            ("Destination", "/remote.php/dav/files/d4user/nope/moved"),
+        ],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 409, "MOVE missing dest parent");
+
+    // MOVE whose destination parent is a file: 415.
+    let (status, _) = http(
+        server.addr,
+        "MOVE",
+        "/remote.php/dav/files/d4user/afile",
+        &[
+            (auth.0.as_str(), auth.1.as_str()),
+            ("Destination", "/remote.php/dav/files/d4user/afile/moved"),
+        ],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 415, "MOVE non-collection dest parent");
+
+    // The failed operations left the tree untouched.
+    let (status, _) = http(
+        server.addr,
+        "GET",
+        "/remote.php/dav/files/d4user/afile",
+        &auth_slice,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200, "afile survives the failed MOVE/COPY");
+
+    server._handle.abort();
+}
+
 /// DAV-root discovery: `/` and the `/remote.php/dav[/files[/]]` anchors answer
 /// DAV methods as the authenticated user's files root (anonymous → 401 +
 /// Basic challenge, so KIO/Dolphin's credential prompt fires), and storage

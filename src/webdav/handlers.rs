@@ -1241,7 +1241,10 @@ async fn put(
     tree: DavTree,
 ) -> Result<HttpResponse, AppError> {
     if abs.exists() && abs.is_dir() {
-        return Err(AppError::Forbidden(format!(
+        // Sabre parity (D4): PUT onto a collection is 409 Conflict —
+        // sabre's CorePlugin::putFile throws `Exception\Conflict` for a
+        // non-file target (CorePlugin.php:486-487).
+        return Err(AppError::Conflict(format!(
             "cannot PUT onto directory {}",
             abs.display()
         )));
@@ -1426,11 +1429,25 @@ async fn mkcol(
     let parent = abs
         .parent()
         .ok_or_else(|| AppError::NotFound("missing parent directory".to_string()))?;
-    if !parent.exists() {
-        return Err(AppError::NotFound(format!(
-            "parent directory '{}' does not exist (MKCOL it first)",
-            parent.display()
-        )));
+    // Sabre parity (D4): `Server::createCollection` answers 409 both when
+    // the parent node is missing and when it exists but is not a
+    // collection (previously only the missing case was checked, and it
+    // answered 404).
+    match tokio::fs::metadata(parent).await {
+        Ok(meta) if meta.is_dir() => {}
+        Ok(_) => {
+            return Err(AppError::Conflict(format!(
+                "parent '{}' is not a collection",
+                parent.display()
+            )));
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Err(AppError::Conflict(format!(
+                "parent directory '{}' does not exist (MKCOL it first)",
+                parent.display()
+            )));
+        }
+        Err(e) => return Err(fs_error(e, parent)),
     }
     tokio::fs::create_dir(abs).await?;
     // Staging dirs (created by the client's MKCOL-with-Destination that
@@ -1527,6 +1544,27 @@ fn parse_destination(req: &HttpRequest, username: &str) -> Result<(String, Strin
     ))
 }
 
+/// Sabre parity (D4): `Server::getCopyAndMoveInfo` answers 409 Conflict
+/// when a MOVE/COPY destination parent does not exist and 415 Unsupported
+/// Media Type when it exists but is not a collection. Previously MOVE
+/// auto-created the parent and COPY answered 404; both now match sabre —
+/// the official clients create parent folders before moving into them, as
+/// they must against real Nextcloud.
+async fn dest_parent_check(parent: &Path) -> Result<(), AppError> {
+    match tokio::fs::metadata(parent).await {
+        Ok(meta) if meta.is_dir() => Ok(()),
+        Ok(_) => Err(AppError::UnsupportedMediaType(format!(
+            "destination parent '{}' is not a collection",
+            parent.display()
+        ))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(AppError::Conflict(format!(
+            "destination parent '{}' does not exist",
+            parent.display()
+        ))),
+        Err(e) => Err(fs_error(e, parent)),
+    }
+}
+
 async fn move_resource(
     req: HttpRequest,
     pool: &sqlx::SqlitePool,
@@ -1610,7 +1648,7 @@ async fn move_resource(
     let dest_parent = dest_abs
         .parent()
         .ok_or_else(|| AppError::NotFound("missing destination parent".to_string()))?;
-    tokio::fs::create_dir_all(dest_parent).await?;
+    dest_parent_check(dest_parent).await?;
 
     if tree == DavTree::Staging && (virtual_file_node || is_dir) {
         // Concatenate the numbered chunk siblings in order into the
@@ -1840,12 +1878,7 @@ async fn copy_resource(
     let dest_parent = dest_abs
         .parent()
         .ok_or_else(|| AppError::NotFound("missing destination parent".to_string()))?;
-    if !dest_parent.exists() {
-        return Err(AppError::NotFound(format!(
-            "destination parent '{}' does not exist",
-            dest_parent.display()
-        )));
-    }
+    dest_parent_check(dest_parent).await?;
     if dest_abs.exists() {
         return Err(AppError::Conflict(format!(
             "destination '{}' already exists",
