@@ -2,11 +2,13 @@
 
 > **Status:** REFERENCE · edit in place, keep in sync with code.
 > **Authoritative for:** every HTTP endpoint and its JSON/XML contract.
-> **Last verified:** 2026-12-29 · commit `a15a03b` (main; D12 — the OCS
-> user profile carries `language`, `timezone` and `additional_mail`).
-> Earlier: 2026-12-29 · `1adb061` (D4 error-code alignment — kind→status
-> table gains `method not allowed` 405, `payload too large` 413,
-> `unsupported media type` 415, `not implemented` 501).
+> **Last verified:** 2026-12-29 · commit `136f8ae` (main; D13 — propstat
+> emits `<oc:checksums>` + `d:quota-*`; `OC-Checksum` PUT header stored).
+> Previous: 2026-12-29 · `a15a03b` (D12 — the OCS user profile carries
+> `language`, `timezone` and `additional_mail`); `1adb061` (D4 error-code
+> alignment — kind→status table gains `method not allowed` 405,
+> `payload too large` 413, `unsupported media type` 415, `not implemented`
+> 501).
 
 This document is the authoritative inventory of every HTTP surface `my-jcloud`
 exposes, with request/response details for the endpoints that carry structured
@@ -310,7 +312,11 @@ A download (root file, child file, or folder zip) increments the share's
 - `GET /status.php` — installation status (`installed=true`).
 - `/remote.php/dav/files/{username}/**` — files tree (PROPFIND/GET/PUT/HEAD/
   DELETE/MKCOL/MOVE/COPY/POST file-moves, ranges, `If`/`If-Match`/
-  `If-None-Match`, ETag + `oc:fileid` properties). GET additionally accepts
+  `If-None-Match`, ETag + `oc:fileid` properties). Propstat also emits
+  `<oc:checksums>` (content `SHA256:<hex>`, omitted when not indexed) and
+  `d:quota-used-bytes`/`d:quota-available-bytes` (unlimited = `-3`); a
+  client `OC-Checksum` PUT header is stored verbatim (D13, `136f8ae`).
+  GET additionally accepts
   a stateless `nc-token` query token for headerless players (see
   `docs/reference/CLIENT_REFERENCE.md` §10.1): the token is verified
   against the `files_metadata` index, so a tokenized direct URL requires

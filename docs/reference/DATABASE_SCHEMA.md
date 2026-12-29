@@ -2,13 +2,14 @@
 
 > **Status:** REFERENCE · edit in place, keep in sync with code.
 > **Authoritative for:** the SQLite schema — tables, indexes, migration order.
-> **Last verified:** 2026-12-28 · commit `54fee9f` (main; web-UI overhaul —
-> migration 0011 tables documented in §4; new cascade targets added to §5).
-> Previous: commits `944415a` + `6d39844` (hardening batch 2 — migration
-> 0009 drops two shadowed indexes; migration 0010 adds `idx_files_search_sort`
-> backing the SEARCH ORDER BY). Earlier: `adee3a5` (main; F-2 photos albums —
-> `photos_albums` / `photos_album_members`, FK cascades, reindex
-> snapshot/restore).
+> **Last verified:** 2026-12-29 · commit `136f8ae` (main; D13 — migration
+> 0013 adds `files_metadata.checksum`, documented in §2).
+> Previous: 2026-12-28 · `54fee9f` (web-UI overhaul — migration 0011
+> tables documented in §4; new cascade targets added to §5); `944415a` +
+> `6d39844` (hardening batch 2 — migration 0009 drops two shadowed indexes;
+> migration 0010 adds `idx_files_search_sort` backing the SEARCH ORDER BY).
+> Earlier: `adee3a5` (main; F-2 photos albums — `photos_albums` /
+> `photos_album_members`, FK cascades, reindex snapshot/restore).
 
 ## 1. Connection & Engine Configuration
 `my-jcloud` uses **SQLite** via **`sqlx` `0.9.1`** with embedded migrations (`sqlx::migrate!("./migrations")`).
@@ -148,6 +149,7 @@ CREATE TABLE files_metadata (
     updated_at TEXT NOT NULL,
     mtime INTEGER NOT NULL DEFAULT 0,          -- Filesystem mtime, epoch seconds; 0 = unknown (migration 0006)
     favorite INTEGER NOT NULL DEFAULT 0,       -- 1 = user favorite; PROPPATCH <oc:favorite> toggles (migration 0005)
+    checksum TEXT,                             -- `ALGO:hex` content checksum; NULL = not computed (migration 0013)
     UNIQUE(user_id, rel_path)
 );
 
@@ -188,6 +190,15 @@ on the index row: PROPPATCH `<oc:favorite>` toggles it and REPORT
 `oc:filter-files` with `<oc:favorite>1</oc:favorite>` filters on it. The
 partial index `idx_files_user_favorite` keeps that filter cheap — only
 favorite rows are ever scanned.
+
+`checksum` (migration `0013_files_checksum.sql`, D13 `136f8ae`) stores the
+content checksum as `ALGO:hex` (server-computed `SHA256:<hex>` or a client
+`OC-Checksum` PUT value stored verbatim, as Nextcloud does). It is computed
+from file content at index time by both index writers (`sync_entry_row`,
+`sync_subtree`/`flush_index_rows`) and recomputed on every re-index, so it
+can never go stale against content; directories carry none. PROPFIND emits
+it as `<oc:checksums><oc:checksum>ALGO:hex</oc:checksum></oc:checksums>`;
+`NULL` simply omits the property.
 
 ### `photos_albums` / `photos_album_members`
 

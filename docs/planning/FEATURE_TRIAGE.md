@@ -299,9 +299,12 @@ degrades a core feature; the rest fix documented-but-unwired behavior.
   and `additional_mail` (JSON-array storage, `<element>` XML / JSON array
   output, self-service `POST /settings/profile` setter with validation and
   audit diff, migration 0012) landed in `a15a03b`.
-- **D13. `oc:checksums`, `oc:quota-*` PROPFIND properties** — client
-  tolerates absence; transmission checksum verification would use the
-  former.
+- **D13. `oc:checksums`, `oc:quota-*` PROPFIND properties** — **DONE**
+  (`136f8ae`): `files_metadata.checksum` (migration 0013), SHA-256
+  computed from content at index time in both index writers,
+  `<oc:checksums>` + `d:quota-used-bytes`/`d:quota-available-bytes`
+  emitted on every propstat (unlimited = `-3`), client `OC-Checksum`
+  PUT header stored verbatim.
 - **D14. `Overwrite` header on MOVE/COPY** — our always-overwrite MOVE can
   silently clobber where NC returns 412 (`Overwrite: F` + existing dest).
   Low-probability sync edge, **UNVERIFIED** impact.
