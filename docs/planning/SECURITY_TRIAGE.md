@@ -266,18 +266,33 @@ handles are replaced by a logged 255 exit. `resolve_jail_path`'s silent
 `.ok()?` and the host-key `tighten_to_0600` `let _ =` now log their
 failures.
 
-## Medium / Low (not re-verified; triage when scheduling)
+## Medium / Low — all FIXED (2026-12-29)
 
-Chunked-upload quota bypass, symlink-loop walks (`sync_subtree`/`etag_of`/
-`copy_tree`), no login rate limiting or password policy, no CSRF tokens
-(`GET /logout` is state-changing), share-unlock cookie stores plaintext,
-error-message leakage (sqlx/Io `to_string()` to clients), unbounded payload
-sizes, `jcloud-media::gather()` whole-file RAM reads, `THUMB_FLIGHTS` growth,
-heavy `std::fs` on async workers. Low items (OCS `id` escaping, login-flow
-HTML interpolation, `files.html` `x-init` JS-context XSS, bootstrap race,
-`OnceLock` capabilities) ride along with the fixes above where touched — the
-`..` strictness from #2 also neutralises reflected-XSS vectors that needed
-`..`-shaped payloads.
+The 2026-12-23 triage list, item by item (each verified against the code
+before fixing; hashes are the fixing commits):
+
+| Item | Fix |
+|---|---|
+| Chunked-upload quota bypass | `3614ee7` |
+| Symlink-loop walks (`sync_subtree`/`etag_of`/`copy_tree`) | `7534af5` (+ `copy_tree` symlinks-as-symlinks) |
+| No login rate limiting | `8c12a03` (20 attempts/5 min, 15 min lockout) |
+| No password policy | `ea60dc4` — `check_policy`, ≥ 8 chars at every set-site |
+| No CSRF tokens (`GET /logout` state-changing) | `ecc1593` (POST-only logout) |
+| Share-unlock cookie stores plaintext | `de9213` (hashed) |
+| Error-message leakage (sqlx/Io `to_string()` to clients) | `45f3760` (generic client message; detail logged) |
+| Unbounded payload sizes | `325658a` (DAV XML 16 MiB → 413), `cf754ef` (thumbs 512 MB) |
+| `jcloud-media::gather()` whole-file RAM reads | RC-7 (64 MiB inline cap) |
+| `cover_art()` unbounded read | `45f3760` (skipped above `GATHER_INLINE_LIMIT`) |
+| `THUMB_FLIGHTS` growth | `4729c9c` (1024-cap eviction) |
+| Heavy `std::fs` on async workers | `spawn_blocking` on share/files-api/thumbs/external-logs + `copy_tree` |
+| OCS `id` escaping; `OnceLock` capabilities | `9151ae1` |
+| Login-flow HTML interpolation | `ea333ab` (`page_html` escapes title + message) |
+| `files.html` `x-init` JS-context XSS | `ea333ab` (`js_escape` in `render_files`, all nine callers) |
+| Bootstrap race (two concurrent first logins both admin) | `ea60dc4` (`claim_first_password`, one conditional UPDATE) |
+
+Gates at `45f3760`: fmt/clippy clean, 305 passed / 0 failed / 1 ignored
+(`cargo test --workspace`). The `..` strictness from #2 also neutralised
+reflected-XSS vectors that needed `..`-shaped payloads.
 
 ## Review checklist
 
@@ -293,3 +308,6 @@ HTML interpolation, `files.html` `x-init` JS-context XSS, bootstrap race,
 - [x] #8–#9 from the 2026-12-23 errors audit: fixed `a2118e7`.
 - [x] #10–#14 from the 2026-12-23 errors audit: fixed `35ac3aa` — gates
   fmt/clippy clean, 104/104 workspace tests.
+- [x] Medium/Low list: all items fixed (`ea333ab`, `ea60dc4`, `45f3760` +
+  the earlier hashes above) — gates fmt/clippy clean, 305 passed /
+  0 failed / 1 ignored at `45f3760`.

@@ -1,8 +1,8 @@
 # STATUS — my-jcloud snapshot
 
-> Living snapshot (≤ 100 lines). Last verified: 2026-12-29 · commit `bc24319`
-> — **0.1.0-28 deployed + verified on cloud1** (D21 locking + D23
-> offboarding lifecycle; gate 299/0/1 at `82ee831`). History:
+> Living snapshot (≤ 100 lines). Last verified: 2026-12-29 · commit `45f3760`
+> — SECURITY_TRIAGE Medium/Low backlog fully fixed (gate 305/0/1);
+> production remains 0.1.0-28 (`bc24319`, deployed + verified). History:
 > `history/PROJECT_STATUS.md`, `history/plans/`, `history/reviews/`.
 
 ## Release & production
@@ -67,13 +67,22 @@
   `8ef6798`, `76c82d6`+`14f79d8`); image-format Batch 1 `8c39ef8` + Batch 2
   `621ca83`; Batch 3 (IF-9/10/11) open.
 
+## SECURITY_TRIAGE Medium/Low (2026-12-29) — DONE
+
+- All six remaining review items fixed: HTML escaping (`ea333ab`), password
+  policy + atomic bootstrap claim (`ea60dc4`), generic client error messages
+  + bounded `cover_art()` read (`45f3760`). Gate at `45f3760`: **305 passed
+  / 0 failed / 1 ignored**, clippy 0, fmt clean. Every Medium/Low fix is
+  recorded with its hash in `planning/SECURITY_TRIAGE.md`.
+
 ## Backlog
 
 - FEATURE_TRIAGE: DONE D4 (`1adb061`), D10 (`448493d`), D12–D14, D16,
   D17, D20 (`e2b8f6f`), D21 (`8e74707`+`f605637`), D23 (`82ee831`);
   0.1.0-28 deployed (`bc24319`); D19/D22 Nice-to-Have; D15 user-closed
   (`b259bab`); V4 CLOSED 2026-12-28; V5 on hold.
-- SECURITY_TRIAGE remainder; dogfood V4 member-removal confirmed (`7cfdc05`).
+- SECURITY_TRIAGE: fully delivered (see above); 0.1.0-29 packaging queued.
+- Dogfood V4 member-removal confirmed (`7cfdc05`).
 - Image-format support backlog: `planning/IMAGE_FORMAT_SUPPORT.md` (IF-*).
 
 ## Conventions (carry forward)
