@@ -150,7 +150,7 @@ async fn spawn_server_with(data_dir: PathBuf, version: Option<&str>) -> TestServ
             )
             .service(
                 web::resource("/ocs/v2.php/apps/activity/api/v2/activity/{tail:.*}")
-                    .route(web::get().to(my_jcloud::api::apps::misc::activity_list)),
+                    .route(web::get().to(my_jcloud::api::apps::activity::list)),
             )
             .service(
                 web::resource("/ocs/v2.php/apps/{tail:.*}")

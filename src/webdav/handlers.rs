@@ -1465,6 +1465,21 @@ async fn put(
             )));
         }
         storage::sync_entry(pool, &user.id, root, abs).await?;
+        // D20: feed the activity log — a PUT that indexed a path which did
+        // not exist before is a creation; an overwrite is a change.
+        crate::db::activity::record_file_event(
+            pool,
+            &user.id,
+            &user.username,
+            if existed {
+                crate::db::activity::action::FILE_CHANGED
+            } else {
+                crate::db::activity::action::FILE_CREATED
+            },
+            &abs.strip_prefix(root).unwrap_or(abs).display().to_string(),
+            None,
+        )
+        .await;
         // D13: honor a client-supplied `OC-Checksum` header, stored verbatim
         // as Nextcloud does (validation is the bulk-upload path's job). The
         // next re-index recomputes from content and replaces it.
@@ -1577,7 +1592,19 @@ async fn delete(
     // Staging-tree deletes are hard deletes (chunks are throwaway data and
     // were never indexed or counted).
     if tree == DavTree::Files {
+        // D20: resolve the object id BEFORE the trashbin move indexes the
+        // row out; record only once the move succeeded.
+        let file_id = crate::db::activity::file_id_for(pool, &user.id, rel).await;
         crate::webdav::trashbin::move_to_trash(pool, user, config, root, rel, abs).await?;
+        crate::db::activity::record_file_event(
+            pool,
+            &user.id,
+            &user.username,
+            crate::db::activity::action::FILE_DELETED,
+            rel,
+            file_id,
+        )
+        .await;
         return Ok(HttpResponse::NoContent().finish());
     }
 
@@ -1882,6 +1909,17 @@ async fn move_resource(
         if mtime.is_some() {
             response.insert_header(("X-OC-MTime", "accepted"));
         }
+        // D20: assembly MOVE — same feed event as any rename, with the
+        // object id the OC-FileID header already resolved.
+        crate::db::activity::record_file_event(
+            pool,
+            &user.id,
+            &user.username,
+            crate::db::activity::action::FILE_RENAMED,
+            &dest_rel,
+            file_id,
+        )
+        .await;
         return Ok(response.finish());
     }
 
@@ -1940,6 +1978,17 @@ async fn move_resource(
     crate::webdav::albums::restore_memberships_renamed(pool, &user.id, &members, rel, &dest_rel)
         .await?;
     storage::propagate_etags(pool, &user.id, &files_root, &dest_rel).await?;
+    // D20: the rename is a feed event; the destination row exists after
+    // the re-sync, so the object id resolves from it.
+    crate::db::activity::record_file_event(
+        pool,
+        &user.id,
+        &user.username,
+        crate::db::activity::action::FILE_RENAMED,
+        &dest_rel,
+        None,
+    )
+    .await;
     Ok(moved_response(mtime))
 }
 
@@ -2100,6 +2149,16 @@ async fn copy_resource(
             user.quota_bytes
         )));
     }
+    // D20: a copy lands a new path — a creation in the feed.
+    crate::db::activity::record_file_event(
+        pool,
+        &user.id,
+        &user.username,
+        crate::db::activity::action::FILE_CREATED,
+        &dest_rel,
+        None,
+    )
+    .await;
     Ok(HttpResponse::Created().finish())
 }
 

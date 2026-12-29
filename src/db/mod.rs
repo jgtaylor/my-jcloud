@@ -1,4 +1,6 @@
 //! SQLite connection pool bootstrap and embedded-migration application.
+pub mod activity;
+
 use std::{path::Path, str::FromStr};
 
 use sqlx::{

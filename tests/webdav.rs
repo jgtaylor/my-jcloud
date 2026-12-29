@@ -138,8 +138,12 @@ async fn spawn_server_with(data_dir: PathBuf, version: Option<&str>) -> TestServ
                     .route(web::put().to(my_jcloud::api::apps::misc::push_register)),
             )
             .service(
+                web::resource("/ocs/v2.php/apps/activity/api/v2/activity")
+                    .route(web::get().to(my_jcloud::api::apps::activity::list)),
+            )
+            .service(
                 web::resource("/ocs/v2.php/apps/activity/api/v2/activity/{tail:.*}")
-                    .route(web::get().to(my_jcloud::api::apps::misc::activity_list)),
+                    .route(web::get().to(my_jcloud::api::apps::activity::list)),
             )
             .service(
                 web::resource("/ocs/v2.php/apps/dav/api/v1/direct")
@@ -5420,8 +5424,9 @@ async fn photos_album_membership_rename_remap() {
     server._handle.abort();
 }
 
-/// Push registration and the activity feed answer protocol-valid
-/// empty OCS data instead of 405/404.
+/// Push registration answers protocol-valid empty OCS data instead of
+/// 405/404, and the D20 activity feed answers an authenticated request
+/// with a valid (empty) feed instead of 404/405.
 #[actix_web::test]
 async fn push_and_activity_stubs_answer_ocs() {
     let data_dir = temp_data_dir("push-activity");
@@ -5436,11 +5441,13 @@ async fn push_and_activity_stubs_answer_ocs() {
     .await;
     assert_eq!(status, 200);
     assert!(String::from_utf8_lossy(&body).contains("\"ocs\""));
+    let (username, password, _user_id) = seed_user(&server, "pushuser").await;
+    let auth = basic(&username, &password);
     let (status, body) = http(
         server.addr,
         "GET",
         "/ocs/v2.php/apps/activity/api/v2/activity/all?format=json&limit=200&since=0",
-        &[("OCS-APIRequest", "true")],
+        &[auth, ("OCS-APIRequest".to_string(), "true".to_string())],
         b"",
     )
     .await;
@@ -8678,6 +8685,234 @@ async fn ocs_public_upload_flags_file_drop_and_flips_back() {
     assert!(
         String::from_utf8_lossy(&body).contains("publicUpload"),
         "the error mentions the accepted fields"
+    );
+
+    server._handle.abort();
+}
+
+/// D20: the activity feed tracks the file lifecycle — DAV PUT/MOVE/COPY/
+/// DELETE and OCS share creation land as feed events and are served with
+/// the NextcloudKit wire contract: desc order, integer timestamps,
+/// `X-Activity-Last-Given` for `?since=` scrolling, the per-file
+/// `filter` endpoint and the `filters` menu.
+#[actix_web::test]
+async fn activity_feed_tracks_file_lifecycle() {
+    let data_dir = temp_data_dir("activity-feed");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let (username, password, _user_id) = seed_user(&server, "feeduser").await;
+    let auth = basic(&username, &password);
+    let ocs_headers = vec![
+        auth.clone(),
+        ("OCS-APIRequest".to_string(), "true".to_string()),
+    ];
+
+    // A full lifecycle on one file: create, change, rename, copy, delete.
+    let (status, _) = http(
+        server.addr,
+        "PUT",
+        "/remote.php/dav/files/feeduser/a.txt",
+        std::slice::from_ref(&auth),
+        b"v1",
+    )
+    .await;
+    assert_eq!(status, 201, "fresh PUT creates");
+    let (status, _) = http(
+        server.addr,
+        "PUT",
+        "/remote.php/dav/files/feeduser/a.txt",
+        std::slice::from_ref(&auth),
+        b"v2-longer",
+    )
+    .await;
+    assert_eq!(status, 204, "overwrite updates");
+    let (status, _) = http(
+        server.addr,
+        "MOVE",
+        "/remote.php/dav/files/feeduser/a.txt",
+        &[
+            auth.clone(),
+            (
+                "Destination".to_string(),
+                "http://jcloud.test/remote.php/dav/files/feeduser/b.txt".to_string(),
+            ),
+        ],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 201, "rename moves");
+    let (status, _) = http(
+        server.addr,
+        "COPY",
+        "/remote.php/dav/files/feeduser/b.txt",
+        &[
+            auth.clone(),
+            (
+                "Destination".to_string(),
+                "http://jcloud.test/remote.php/dav/files/feeduser/c.txt".to_string(),
+            ),
+        ],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 201, "copy creates");
+    let (status, _) = http(
+        server.addr,
+        "DELETE",
+        "/remote.php/dav/files/feeduser/c.txt",
+        std::slice::from_ref(&auth),
+        b"",
+    )
+    .await;
+    assert_eq!(status, 204, "delete removes");
+
+    // The share link on b.txt is the sixth event.
+    let mut share_headers = ocs_headers.clone();
+    share_headers.push((
+        "Content-Type".to_string(),
+        "application/x-www-form-urlencoded".to_string(),
+    ));
+    let (status, _, share_body) = http_with_headers(
+        server.addr,
+        "POST",
+        "/ocs/v2.php/apps/files_sharing/api/v1/shares",
+        &share_headers,
+        b"path=b.txt&share_type=3",
+    )
+    .await;
+    assert_eq!(
+        status,
+        200,
+        "share creation answers OCS 200: {}",
+        String::from_utf8_lossy(&share_body)
+    );
+
+    // The global feed: six events, newest first, integer timestamps.
+    let (status, headers, body) = http_with_headers(
+        server.addr,
+        "GET",
+        "/ocs/v2.php/apps/activity/api/v2/activity?format=json&limit=50",
+        &ocs_headers,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200);
+    let v: serde_json::Value = serde_json::from_slice(&body).expect("feed JSON");
+    let items = v["ocs"]["data"].as_array().expect("data array");
+    assert_eq!(items.len(), 6, "one event per lifecycle step");
+    let ids: Vec<i64> = items
+        .iter()
+        .map(|i| i["activity_id"].as_i64().expect("activity_id"))
+        .collect();
+    assert!(
+        ids.windows(2).all(|w| w[0] > w[1]),
+        "feed is newest-first: {ids:?}"
+    );
+    assert!(
+        items.iter().all(|i| i["timestamp"].as_i64().is_some()),
+        "timestamps are unix seconds"
+    );
+    // Newest first: the share event; the subject reads from the
+    // viewer's own perspective.
+    assert_eq!(items[0]["type"], "file_shared");
+    assert_eq!(items[0]["subject"], "You shared b.txt");
+    assert_eq!(items[0]["object_type"], "files");
+    // The scroll-back header carries the lowest id on the page.
+    let min_id = ids.iter().copied().min().expect("min id");
+    assert!(
+        headers
+            .to_lowercase()
+            .contains(&format!("x-activity-last-given: {min_id}")),
+        "X-Activity-Last-Given missing: {headers}"
+    );
+
+    // `?since=` scrolls to strictly older items only.
+    let (status, _, body) = http_with_headers(
+        server.addr,
+        "GET",
+        &format!(
+            "/ocs/v2.php/apps/activity/api/v2/activity?format=json&since={}",
+            min_id + 2
+        ),
+        &ocs_headers,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200);
+    let v: serde_json::Value = serde_json::from_slice(&body).expect("feed JSON");
+    let older = v["ocs"]["data"].as_array().expect("data array");
+    assert_eq!(older.len(), 2, "since filters to older items");
+    assert!(
+        older
+            .iter()
+            .all(|i| i["activity_id"].as_i64().expect("id") < min_id + 2),
+        "since boundary honoured"
+    );
+
+    // The per-file filter answers only that file's events (the rename
+    // and the share — both point at b.txt).
+    let pool = db::init_pool(&server.data_dir).await.expect("second pool");
+    let b_id: i64 = sqlx::query_scalar(
+        "SELECT file_id FROM files_metadata WHERE user_id = \
+         (SELECT id FROM users WHERE username = 'feeduser') AND rel_path = 'b.txt'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("b.txt indexed");
+    let (status, _, body) = http_with_headers(
+        server.addr,
+        "GET",
+        &format!(
+            "/ocs/v2.php/apps/activity/api/v2/activity/filter?format=json&object_type=files&object_id={b_id}"
+        ),
+        &ocs_headers,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200);
+    let v: serde_json::Value = serde_json::from_slice(&body).expect("feed JSON");
+    let per_file = v["ocs"]["data"].as_array().expect("data array");
+    assert_eq!(per_file.len(), 2, "rename + share on b.txt");
+    let types: Vec<&str> = per_file
+        .iter()
+        .map(|i| i["type"].as_str().expect("type"))
+        .collect();
+    assert!(
+        types.contains(&"file_renamed") && types.contains(&"file_shared"),
+        "per-file events: {types:?}"
+    );
+
+    // The `self` filter matches the viewer's own events (all of them).
+    let (status, _, body) = http_with_headers(
+        server.addr,
+        "GET",
+        "/ocs/v2.php/apps/activity/api/v2/activity/self?format=json",
+        &ocs_headers,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200);
+    let v: serde_json::Value = serde_json::from_slice(&body).expect("feed JSON");
+    assert_eq!(v["ocs"]["data"].as_array().expect("data array").len(), 6);
+
+    // The filters menu lists the server-side filters.
+    let (status, _, body) = http_with_headers(
+        server.addr,
+        "GET",
+        "/ocs/v2.php/apps/activity/api/v2/activity/filters?format=json",
+        &ocs_headers,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200);
+    let v: serde_json::Value = serde_json::from_slice(&body).expect("filters JSON");
+    let filters = v["ocs"]["data"].as_array().expect("data array");
+    let filter_ids: Vec<&str> = filters
+        .iter()
+        .map(|f| f["id"].as_str().expect("filter id"))
+        .collect();
+    assert!(
+        filter_ids.contains(&"all") && filter_ids.contains(&"files"),
+        "filters menu: {filter_ids:?}"
     );
 
     server._handle.abort();

@@ -4,6 +4,7 @@
 //! `crate::api::ocs`. No plugin system, no dynamic loading — the single
 //! binary simply answers the same URL conventions as Nextcloud for the
 //! apps it ships, and a proper OCS 404 envelope for the rest.
+pub mod activity;
 pub mod dashboard;
 pub mod direct_editing;
 pub mod misc;

@@ -276,7 +276,8 @@ async fn run() -> anyhow::Result<()> {
                     .route(web::get().to(api::ocs::ocs_user_by_id)),
             )
             // OCS apps (CS4): dashboard stub + unified-search providers,
-            // push/activity stubs, then the unknown-app OCS 404 catch-all.
+            // the activity feed, the push stub, then the unknown-app OCS
+            // 404 catch-all.
             // All methods: a POST/PUT/DELETE probe at an unimplemented app
             // path must answer the OCS 404 envelope, not actix's bare 405
             // (IRL test 2026-12-25 — the iOS client probes
@@ -291,8 +292,12 @@ async fn run() -> anyhow::Result<()> {
                     .route(web::put().to(api::apps::misc::push_register)),
             )
             .service(
+                web::resource("/ocs/v2.php/apps/activity/api/v2/activity")
+                    .route(web::get().to(api::apps::activity::list)),
+            )
+            .service(
                 web::resource("/ocs/v2.php/apps/activity/api/v2/activity/{tail:.*}")
-                    .route(web::get().to(api::apps::misc::activity_list)),
+                    .route(web::get().to(api::apps::activity::list)),
             )
             // Direct editing (the built-in text editor) and public-link
             // sharing — the official mobile clients' "Text" settings row

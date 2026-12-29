@@ -330,5 +330,15 @@ pub async fn restore(
             .await?;
     }
     storage::sync_entry(pool, user_id, &root, &abs).await?;
+    // D20: restoring a version replaces the live bytes — a change event.
+    crate::db::activity::record_file_event(
+        pool,
+        user_id,
+        username,
+        crate::db::activity::action::FILE_RESTORED,
+        rel,
+        None,
+    )
+    .await;
     Ok(())
 }

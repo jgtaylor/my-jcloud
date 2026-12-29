@@ -185,6 +185,16 @@ pub async fn create_share(
     if inserted.rows_affected() == 0 {
         return Err(AppError::NotFound(format!("'{rel}' is not indexed yet")));
     }
+    // D20: a new link is a feed event on the shared file.
+    crate::db::activity::record_file_event(
+        pool.get_ref(),
+        &user.id,
+        &user.username,
+        crate::db::activity::action::FILE_SHARED,
+        &rel,
+        None,
+    )
+    .await;
     let row: ShareRow = sqlx::query_as(
         "SELECT s.seq, s.token, s.file_id, s.password_hash, s.expires_at, s.created_at, \
          s.upload_only, m.rel_path, m.mime_type, m.is_dir \

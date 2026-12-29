@@ -1,12 +1,13 @@
 //! OCS stubs for apps my-jcloud does not run: push-notification
-//! registration and the activity feed. Both answer protocol-valid
-//! empty data so official clients stop logging failures instead of
-//! getting a bare 404/405 from the unknown-app catch-all. Plus the
+//! registration answers protocol-valid empty data so official clients
+//! stop logging failures instead of getting a bare 404/405 from the
+//! unknown-app catch-all. (The activity feed moved to
+//! `crate::api::apps::activity` — D20 made it a real endpoint.) Plus the
 //! `dav/api/v1/direct` probe NextcloudKit fires before a media
 //! download, which we answer with the plain WebDAV URL.
 
 use actix_web::{HttpRequest, HttpResponse, ResponseError, web};
-use serde_json::{Value, json};
+use serde_json::json;
 
 use crate::{
     api::ocs::ocs_response, auth::extractor::authenticate_dav, config::AppConfig, error::AppError,
@@ -83,10 +84,4 @@ pub async fn direct(
 /// accepted and dropped (the app keeps polling instead).
 pub async fn push_register(req: HttpRequest) -> HttpResponse {
     ocs_response(&req, "", &json!({}), false)
-}
-
-/// `GET /ocs/v2.php/apps/activity/api/v2/activity/<filter>` — the
-/// activity feed. No activity log exists, so the feed is empty.
-pub async fn activity_list(req: HttpRequest) -> HttpResponse {
-    ocs_response(&req, "", &Value::Array(vec![]), false)
 }

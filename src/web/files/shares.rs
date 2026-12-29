@@ -71,6 +71,16 @@ pub async fn create_share(
                 if inserted.rows_affected() == 0 {
                     return Err(AppError::NotFound(format!("'{rel}' is not indexed yet")));
                 }
+                // D20: a new link is a feed event on the shared file.
+                crate::db::activity::record_file_event(
+                    pool.get_ref(),
+                    &user.id,
+                    &user.username,
+                    crate::db::activity::action::FILE_SHARED,
+                    &rel,
+                    None,
+                )
+                .await;
                 Ok(token)
             }
             .await;

@@ -373,12 +373,16 @@ pub(crate) async fn commit_upload(
     // temp over its final path (same directory, so atomic).
     let mut saved: Vec<String> = Vec::new();
     let mut saved_paths: Vec<PathBuf> = Vec::new();
+    // D20: per-file existence must be read BEFORE the rename — it decides
+    // whether the feed event is a creation or a change.
+    let mut saved_existed: Vec<bool> = Vec::new();
     for file in &upload.files {
         if let Some(parent) = file.path.parent()
             && !parent.exists()
         {
             std::fs::create_dir_all(parent)?;
         }
+        saved_existed.push(file.path.exists());
         std::fs::rename(&file.tmp, &file.path).map_err(|e| {
             let _ = std::fs::remove_file(&file.tmp);
             AppError::Io(e)
@@ -459,6 +463,29 @@ pub(crate) async fn commit_upload(
     // Net delta: replaced bytes of overwritten files come off the books,
     // so an overwrite can neither inflate nor deflate `used_bytes`.
     storage::adjust_used_bytes(pool, &user.id, upload.incoming - upload.overwritten).await?;
+    // D20: feed the activity log — one event per committed file. This
+    // covers the web upload, the D17 file-drop anonymous uploads (which
+    // commit through this same function against the owner's tree) and any
+    // other staging commit path.
+    for (path, existed) in saved_paths.iter().zip(saved_existed.iter()) {
+        crate::db::activity::record_file_event(
+            pool,
+            &user.id,
+            &user.username,
+            if *existed {
+                crate::db::activity::action::FILE_CHANGED
+            } else {
+                crate::db::activity::action::FILE_CREATED
+            },
+            &path
+                .strip_prefix(root)
+                .unwrap_or(path)
+                .display()
+                .to_string(),
+            None,
+        )
+        .await;
+    }
     Ok(saved)
 }
 

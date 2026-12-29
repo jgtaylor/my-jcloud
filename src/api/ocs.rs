@@ -226,6 +226,11 @@ fn capabilities_payload(config: &AppConfig) -> (String, Value) {
                <expire_date><enforced>false</enforced><days>7</days></expire_date>\n  \
               </public>\n \
              </files_sharing>\n \
+             <activity>\n \
+              <apiv2>filters</apiv2>\n \
+              <apiv2>previews</apiv2>\n \
+              <apiv2>rich-strings</apiv2>\n \
+             </activity>\n \
              <dav>\n  \
               <chunking>1.0</chunking>\n \
              </dav>\n \
@@ -272,6 +277,9 @@ fn capabilities_payload(config: &AppConfig) -> (String, Value) {
                     "password": {"enforced": false},
                     "expire_date": {"enforced": false, "days": 7},
                 },
+            },
+            "activity": {
+                "apiv2": ["filters", "previews", "rich-strings"],
             },
             "dav": { "chunking": "1.0" },
             "passwords": { "recovery_methods": ["email"] },
