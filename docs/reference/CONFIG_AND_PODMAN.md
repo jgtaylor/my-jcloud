@@ -2,9 +2,11 @@
 
 > **Status:** REFERENCE · edit in place, keep in sync with code.
 > **Authoritative for:** configuration keys, env overrides, and the container deployment.
-> **Last verified:** 2026-12-28 · commit `54fee9f` (main; web-UI overhaul —
+> **Last verified:** 2026-12-29 · commit `8e74707` (main; D21 —
+> `[server].lock_timeout_minutes` documented in the sample config).
+> Previous: 2026-12-28 · `54fee9f` (main; web-UI overhaul —
 > `[branding]`, `[admin_logs]`, `[integrations]` documented, Collabora/CODE
-> guide added as §2b). Previous: commit `388b3e1` (main; docs-audit sync —
+> guide added as §2b); commit `388b3e1` (main; docs-audit sync —
 > Debian package section, Containerfile healthcheck, deploy-file table,
 > `external_url` trailing-slash trim).
 
@@ -33,6 +35,10 @@ data_dir = "/data"
 # Version reported by /status.php and OCS capabilities (client feature gates
 # compare it against their minimum-supported version).
 version = "30.0.0.1"
+# Default lifetime (minutes) applied to WebDAV LOCK requests that carry no
+# Lock-Timeout of their own; -1 (default) = locks never expire (files_lock
+# parity). A positive value makes new locks expire N minutes after creation.
+# lock_timeout_minutes = -1
 
 [auth]
 # Trust Remote-User / Remote-Email / Remote-Groups from Caddy + Authelia.

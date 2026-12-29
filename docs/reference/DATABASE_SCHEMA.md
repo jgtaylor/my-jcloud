@@ -2,10 +2,11 @@
 
 > **Status:** REFERENCE · edit in place, keep in sync with code.
 > **Authoritative for:** the SQLite schema — tables, indexes, migration order.
-> **Last verified:** 2026-12-29 · commit `e2b8f6f` (main; D20 — migration
-> 0016 adds the activity-feed columns/indexes on `lifecycle_audit_log`,
-> documented in §4).
-> Previous: 2026-12-29 · `136f8ae` (D13 — migration 0013 adds
+> **Last verified:** 2026-12-29 · commit `8e74707` (main; D21 — migration
+> 0017 adds `dav_locks` + `idx_dav_locks_owner`, documented in §4).
+> Previous: 2026-12-29 · `e2b8f6f` (D20 — migration 0016 adds the
+> activity-feed columns/indexes on `lifecycle_audit_log`, documented in
+> §4); 2026-12-29 · `136f8ae` (D13 — migration 0013 adds
 > `files_metadata.checksum`, documented in §2); 2026-12-28 · `54fee9f`
 > (web-UI overhaul — migration 0011
 > tables documented in §4; new cascade targets added to §5); `944415a` +
@@ -562,11 +563,32 @@ CREATE TABLE wopi_locks (
 );
 ```
 
+### `dav_locks`
+WebDAV advisory file locks (D21, `8e74707`; migration
+`0017_dav_locks.sql`) — one active lock per file (`file_id` PK). Both lock
+protocols (the `X-User-Lock` app protocol and classic RFC 4918 `LOCK`)
+write here; expired rows are filtered on read and overwritten by the next
+`LOCK`. Enforcement is exact-path (files_lock `LockWrapper` parity).
+
+```sql
+CREATE TABLE IF NOT EXISTS dav_locks (
+    file_id    INTEGER PRIMARY KEY REFERENCES files_metadata(file_id) ON DELETE CASCADE,
+    owner_id   TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    lock_type  INTEGER NOT NULL DEFAULT 0,   -- 0 = user, 1 = app, 2 = token (NKLockType)
+    token      TEXT NOT NULL,                -- opaque token, e.g. `files_lock/<uuid>`
+    created_at INTEGER NOT NULL,             -- epoch seconds (`nc:lock-time`)
+    expires_at INTEGER,                      -- epoch seconds; NULL = never expires
+    depth      INTEGER NOT NULL DEFAULT 0    -- 0 = resource only, -1 = infinity
+);
+
+CREATE INDEX IF NOT EXISTS idx_dav_locks_owner ON dav_locks(owner_id);
+```
+
 ---
 
 ## 5. State Transitions & Cascading Rules
 1. **Active -> Offboarded:** `POST /admin/offboard` tar+zstd-archives the user's files tree into `/data/archives/<username>-<ts>.tar.zstd`, records it in `user_archives` (the SHA-256 is computed while the archive is written — no read-back of the finished file), and sets `users.status = 'offboarded'` with `offboarded_at`. Non-`active` users are rejected by every auth channel (UI, WebDAV/OCS, rsync) immediately.
 2. **Offboarded -> Active:** `POST /admin/onboard` re-enables the account (`status = 'active'`, `offboarded_at = NULL`). The edit page (`/admin/edit`) lets admins adjust profile/role/quota for offboarded accounts but keeps their lifecycle status; the suspend toggle (`active <-> suspended`) applies to non-offboarded accounts and revokes the user's sessions on suspend.
 3. **Delete -> Trashbin -> Purge:** deleting a file or directory moves it into the user's `trashbin` table (bytes stay under `<data>/users/<username>/trashbin/.trash-<nanos>` and still count against quota) until retention purges it or the user empties the trash from the Web UI. Expired entries are purged lazily — throttled to roughly hourly inside the delete path, unconditionally whenever the trashbin itself is viewed, emptied, or purged.
-4. **Final Purge:** Deleting the `users` row cascades automatically (`ON DELETE CASCADE`) to `app_passwords`, `ssh_keys`, `files_metadata`, `public_shares`, `trashbin`, `user_archives`, `session_revocations`, `user_notifications`, `group_members`, `internal_shares` (as owner), and `wopi_locks`, while leaving `lifecycle_audit_log`, `http_access_log`, and `auth_events` intact for compliance history. Deleting a `files_metadata` row additionally cascades its `internal_shares` and `wopi_locks` rows via `file_id`.
+4. **Final Purge:** Deleting a `users` row cascades automatically (`ON DELETE CASCADE`) to `app_passwords`, `ssh_keys`, `files_metadata`, `public_shares`, `trashbin`, `user_archives`, `session_revocations`, `user_notifications`, `group_members`, `internal_shares` (as owner), `wopi_locks`, and `dav_locks`, while leaving `lifecycle_audit_log`, `http_access_log`, and `auth_events` intact for compliance history. Deleting a `files_metadata` row additionally cascades its `internal_shares`, `wopi_locks`, and `dav_locks` rows via `file_id`.
 

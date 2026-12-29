@@ -1,7 +1,7 @@
 # STATUS — my-jcloud snapshot
 
-> Living snapshot (≤ 100 lines). Last verified: 2026-12-29 · commit `e2b8f6f`
-> (D20 activity feed delivered, gate 294/0/1; production still 0.1.0-27
+> Living snapshot (≤ 100 lines). Last verified: 2026-12-29 · commit `8e74707`
+> (D21 file locking delivered, gate 296/0/1; production still 0.1.0-27
 > `1bf62e4`). History:
 > `history/PROJECT_STATUS.md`, `history/plans/`, `history/reviews/`.
 
@@ -86,8 +86,8 @@
 
 - FEATURE_TRIAGE (re-prioritised 2026-12-28): DONE D4 (`1adb061`), D12 (`a15a03b`),
   D13 (`136f8ae`), D14 (`cd0775c`), D16 (`8f35384`), D17 (`188fc23`), D20 (`e2b8f6f`),
-  D10 (C-7 `448493d`); queue D21 → deploy 0.1.0-28; D19/D22 Nice-to-Have;
-  D15 user-closed (`b259bab`); V4 CLOSED 2026-12-28 (Apache2 stays); V5 on hold.
+  D21 (`8e74707`), D10 (C-7 `448493d`); queue deploy 0.1.0-28; D19/D22
+  Nice-to-Have; D15 user-closed (`b259bab`); V4 CLOSED 2026-12-28; V5 on hold.
 - SECURITY_TRIAGE remainder; dogfood V4 member-removal confirmed (`7cfdc05`).
 - Image-format support backlog: `planning/IMAGE_FORMAT_SUPPORT.md` (IF-*).
 

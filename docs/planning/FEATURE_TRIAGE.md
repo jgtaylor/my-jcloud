@@ -344,10 +344,14 @@ degrades a core feature; the rest fix documented-but-unwired behavior.
   PUT/DELETE/MOVE/COPY, web-upload commit, version restore and share
   creation. (Earlier partial state, re-verified at `388b3e1`: the log
   received `ONBOARD`/`SET_PASSWORD`/`USER_EDIT` rows, `f10f4d9`.)
-- **D21. File locking (LOCK/UNLOCK + `d:lockdiscovery`)** — advisory only;
-  client resolves conflicts itself and never probes locks while
-  `files.locking` is unadvertised. (**UNVERIFIED:** desktop still reads
-  the capability; origin in current server master not found.)
+- **D21. File locking (LOCK/UNLOCK + `d:lockdiscovery`)** — **DONE**
+  (`8e74707`): advisory locking, one active lock per file (`dav_locks`,
+  migration 0017); `X-User-Lock` app protocol (files_lock parity,
+  `nc:lock*` properties) + classic RFC 4918 `LOCK`/`UNLOCK`
+  (`Lock-Timeout`; `If` token conditionals refresh on match, 412 stale;
+  `d:lockdiscovery`); held locks make writes 423; capabilities advertise
+  `files.locking` 1.0 + `api-feature-lock-type`. (**UNVERIFIED:** desktop
+  still reads the capability; origin in current server master not found.)
 - **D23. Complete the offboarding lifecycle** — archiving works (real
   `tar`+`zstd` streaming to `<data>/archives/<user>-<stamp>.tar.zst`,
   sha256 stored in `user_archives`) but diverges from

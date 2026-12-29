@@ -2,11 +2,14 @@
 
 > **Status:** REFERENCE · edit in place, keep in sync with code.
 > **Authoritative for:** every HTTP endpoint and its JSON/XML contract.
-> **Last verified:** 2026-12-29 · commit `e2b8f6f` (main; D20 — activity
-> feed: OCS v2 `apps/activity/api/v2/activity` endpoints over
-> `lifecycle_audit_log` file-event rows, migration 0016).
-> Previous: 2026-12-29 · `188fc23` (D17 — file drop: upload-only public
-> links, `POST /s/{token}/upload`, OCS `publicUpload`); `8f35384` (D16 —
+> **Last verified:** 2026-12-29 · commit `8e74707` (main; D21 — file
+> locking: DAV `LOCK`/`UNLOCK` over both protocols, migration 0017, OCS
+> `files.locking` capability).
+> Previous: 2026-12-29 · `e2b8f6f` (D20 — activity feed: OCS v2
+> `apps/activity/api/v2/activity` endpoints over `lifecycle_audit_log`
+> file-event rows, migration 0016); 2026-12-29 · `188fc23` (D17 — file
+> drop: upload-only public links, `POST /s/{token}/upload`, OCS
+> `publicUpload`); `8f35384` (D16 —
 > file versioning: DAV PUT
 > overwrites snapshot to `files_versions/`, quota-charged, per-file +
 > %-of-free-space retention, OCS v2 versions list/download/restore);
@@ -320,8 +323,9 @@ the existing contents stay hidden; only uploads are accepted.
   `HEALTHCHECK` (`src/api/status.rs`).
 - `GET /status.php` — installation status (`installed=true`).
 - `/remote.php/dav/files/{username}/**` — files tree (PROPFIND/GET/PUT/HEAD/
-  DELETE/MKCOL/MOVE/COPY/POST file-moves, ranges, `If`/`If-Match`/
-  `If-None-Match`, ETag + `oc:fileid` properties). Propstat also emits
+  DELETE/MKCOL/MOVE/COPY/LOCK/UNLOCK/POST file-moves, ranges,
+  `If`/`If-Match`/`If-None-Match`, ETag + `oc:fileid` properties). Propstat
+  also emits
   `<oc:checksums>` (content `SHA256:<hex>`, omitted when not indexed) and
   `d:quota-used-bytes`/`d:quota-available-bytes` (unlimited = `-3`); a
   client `OC-Checksum` PUT header is stored verbatim (D13, `136f8ae`).
@@ -336,6 +340,18 @@ the existing contents stay hidden; only uploads are accepted.
   against the `files_metadata` index, so a tokenized direct URL requires
   the file to be indexed — an existing-but-unindexed file answers 403
   (C-8; normal flows always index before issuing a token).
+  Advisory file locking (D21, `8e74707`): `LOCK`/`UNLOCK` on the files tree —
+  one active lock per file (`dav_locks`, migration 0017), enforced on
+  PUT/DELETE/MOVE/COPY as 423 (`Locked`). Two protocols share the
+  endpoints: the `X-User-Lock` app protocol (desktop/iOS files_lock parity —
+  responses carry `nc:lock*` properties, 423 + the existing lock's
+  properties when a user lock blocks another client) and classic RFC 4918
+  (`Lock-Timeout` parsing; `If` lock-token conditionals — bare `<token>` or
+  `(<token>)` — refresh on a match, 412 on a stale token; `d:lockdiscovery`
+  responses). A user lock blocks non-owners, an app lock blocks everyone,
+  token locks never block. `[server].lock_timeout_minutes` (default -1 =
+  never expire) sets the default lifetime; capabilities advertise
+  `files.locking` = `1.0`.
 - `/` and `/remote.php/dav[/files[/]]` — DAV-root discovery anchors: DAV
   methods answer as the authenticated user's files root (anonymous → 401 +
   Basic challenge, so clients prompt); `GET /` keeps 307-redirecting to
@@ -401,7 +417,11 @@ the existing contents stay hidden; only uploads are accepted.
   NextcloudKit's decoder requires both. `capabilities` carries a
   `files_sharing` block (`api_enabled`, public-link config) in both the
   XML and JSON payloads so clients unlock the share sheet (CS7,
-  `103b42f`).
+  `103b42f`). The `files` block also carries `locking` = `"1.0"` and
+  `api-feature-lock-type` = true (D21, `8e74707`): the desktop client
+  gates its lock/unlock menu on `files.locking` >= "1.0", and
+  NextcloudKit decodes it into `filesLockVersion` (the iOS lock menu
+  needs it non-empty).
 - `/ocs/v2.php/apps/files/api/v1/versions` (`GET`) + `.../versions/download`
   + `.../versions/restore` (`GET`/`POST`, `path` + `version` query params) —
   file versioning (D16, `8f35384`): every DAV PUT overwrite of a non-empty
