@@ -68,10 +68,40 @@ pub(crate) async fn reauthenticate(
         .ok_or_else(|| AppError::Unauthorized("login required".to_string()))
 }
 
+/// Escape a value for embedding inside the single-quoted JavaScript string
+/// literal that `templates/files.html` renders into
+/// `x-init="startTree('{{ initial_dir }}')"`.
+///
+/// HTML escaping alone is not enough: the browser decodes entities before
+/// Alpine evaluates the attribute, so a `'` in `?dir=` would close the JS
+/// string and inject. Escape for the JS parser itself (quote, backslash,
+/// line separators); askama then HTML-escapes the attribute layer, and the
+/// browser's decode restores the JS-escaped text — so Alpine evaluates back
+/// to the exact original path.
+fn js_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '\'' => out.push_str("\\'"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\u{2028}' => out.push_str("\\u2028"),
+            '\u{2029}' => out.push_str("\\u2029"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
 pub(crate) fn render_files(user: &UserRow, initial_dir: &str) -> HttpResponse {
     render(FilesTemplate {
         page: PageContext::from_user(user, "files"),
-        initial_dir: initial_dir.to_string(),
+        // SEC-ARCH: the value lands in a JS string inside `x-init`; HTML
+        // escaping alone lets the browser decode a `'` back into the JS
+        // parser (reflected XSS via `?dir=`). Escape for the JS parser.
+        initial_dir: js_escape(initial_dir),
     })
 }
 

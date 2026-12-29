@@ -310,13 +310,42 @@ pub struct LoginBrowserQuery {
 fn render_page(status: StatusCode, title: &str, message: &str) -> HttpResponse {
     HttpResponse::build(status)
         .content_type("text/html; charset=utf-8")
-        .body(format!(
-            "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\">\
-             <title>my-jcloud — {title}</title></head>\
-             <body style=\"font-family: sans-serif; display: grid; place-items: center; height: 100vh; margin: 0;\">\
-             <div style=\"text-align: center; max-width: 32rem; padding: 2rem;\">\
-             <h1 style=\"font-size: 1.5rem;\">{title}</h1>\
-             <p>{message}</p>\
-             <p style=\"color: #666;\">my-jcloud</p></div></body></html>"
-        ))
+        .body(page_html(title, message))
+}
+
+/// Render the login-flow status document.
+///
+/// SEC-ARCH: the approval-complete page interpolates the user display
+/// name, so both fields are escaped as HTML text — a crafted name must
+/// not be able to inject markup (or a script) into the page.
+fn page_html(title: &str, message: &str) -> String {
+    let title = crate::webdav::handlers::xml_escape(title);
+    let message = crate::webdav::handlers::xml_escape(message);
+    format!(
+        "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\">\
+         <title>my-jcloud — {title}</title></head>\
+         <body style=\"font-family: sans-serif; display: grid; place-items: center; height: 100vh; margin: 0;\">\
+         <div style=\"text-align: center; max-width: 32rem; padding: 2rem;\">\
+         <h1 style=\"font-size: 1.5rem;\">{title}</h1>\
+         <p>{message}</p>\
+         <p style=\"color: #666;\">my-jcloud</p></div></body></html>"
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// SEC-ARCH: the approval page interpolates the display name; the
+    /// fields must be HTML-escaped, not passed through raw.
+    #[test]
+    fn page_html_escapes_title_and_message() {
+        let html = page_html("Ti<tle>", "Signed in as <b>admin</b> & friends.");
+        assert!(html.contains("Ti&lt;tle&gt;"), "title escaped: {html}");
+        assert!(
+            html.contains("Signed in as &lt;b&gt;admin&lt;/b&gt; &amp; friends."),
+            "message escaped: {html}"
+        );
+        assert!(!html.contains("<b>admin</b>"), "no raw markup: {html}");
+    }
 }
