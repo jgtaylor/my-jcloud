@@ -7963,3 +7963,129 @@ async fn login_rate_limit_locks_out_after_threshold() {
 
     server._handle.abort();
 }
+
+/// D13: PROPFIND exposes `oc:checksums` (SHA-256 over the file content,
+/// computed at index time) and `d:quota-used-bytes` /
+/// `d:quota-available-bytes` (unlimited = `-3`). A client `OC-Checksum`
+/// PUT header is stored verbatim, as Nextcloud does.
+#[actix_web::test]
+async fn d13_checksums_and_quota_properties() {
+    let data_dir = temp_data_dir("d13checksum");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let (username, password, user_id) = seed_user(&server, "d13checksum").await;
+    let auth = basic(&username, &password);
+    let auth_slice: [(String, String); 1] = [(auth.0.clone(), auth.1.clone())];
+    let pool = db::init_pool(&server.data_dir).await.expect("pool");
+
+    let body = b"d13 checksum probe\n";
+    let expected = "SHA256:a7ab2e34f8ab8f76745e359b6e34512b993cd1a1b6b1fcde05fd05b68177d318";
+
+    // PUT a file; the index writer must compute the content checksum.
+    let (status, _) = http(
+        server.addr,
+        "PUT",
+        "/remote.php/dav/files/d13checksum/probe.bin",
+        &auth_slice,
+        body,
+    )
+    .await;
+    assert_eq!(status, 201, "PUT probe file, got {status}");
+
+    let stored: Option<String> = sqlx::query_scalar(
+        "SELECT checksum FROM files_metadata WHERE user_id = ? AND rel_path = ?",
+    )
+    .bind(&user_id)
+    .bind("probe.bin")
+    .fetch_one(&pool)
+    .await
+    .expect("checksum row");
+    assert_eq!(
+        stored.as_deref(),
+        Some(expected),
+        "indexed checksum matches content hash"
+    );
+
+    // PROPFIND exposes the checksum and the quota properties.
+    let (status, resp) = http(
+        server.addr,
+        "PROPFIND",
+        "/remote.php/dav/files/d13checksum",
+        &[("Depth", "1"), (auth.0.as_str(), auth.1.as_str())],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 207, "PROPFIND, got {status}");
+    let xml = String::from_utf8_lossy(&resp);
+    assert!(
+        xml.contains(&format!(
+            "<oc:checksums><oc:checksum>{expected}</oc:checksum></oc:checksums>"
+        )),
+        "oc:checksums carries the content hash: {xml}"
+    );
+    // Directories carry no checksum: exactly one element for one file.
+    assert_eq!(
+        xml.matches("<oc:checksums>").count(),
+        1,
+        "only the file carries a checksum element: {xml}"
+    );
+    assert!(
+        xml.contains("<d:quota-used-bytes>19</d:quota-used-bytes>"),
+        "quota-used-bytes reflects the uploaded size: {xml}"
+    );
+    assert!(
+        xml.contains("<d:quota-available-bytes>"),
+        "quota-available-bytes present: {xml}"
+    );
+
+    // Unlimited quota is reported as -3 — the same negative sentinel the
+    // server's own quota checks use (`quota_bytes < 0` = unlimited).
+    sqlx::query("UPDATE users SET quota_bytes = -1 WHERE id = ?")
+        .bind(&user_id)
+        .execute(&pool)
+        .await
+        .expect("unlimited quota");
+    let (status, resp) = http(
+        server.addr,
+        "PROPFIND",
+        "/remote.php/dav/files/d13checksum",
+        &[("Depth", "1"), (auth.0.as_str(), auth.1.as_str())],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 207, "PROPFIND after unlimited quota, got {status}");
+    let xml = String::from_utf8_lossy(&resp);
+    assert!(
+        xml.contains("<d:quota-available-bytes>-3</d:quota-available-bytes>"),
+        "unlimited quota reports -3: {xml}"
+    );
+
+    // A client-supplied OC-Checksum header is stored verbatim (Nextcloud
+    // parity); the next re-index recomputes from content and replaces it.
+    let (status, _head, _resp) = http_with_headers(
+        server.addr,
+        "PUT",
+        "/remote.php/dav/files/d13checksum/client.bin",
+        &[
+            (auth.0.as_str(), auth.1.as_str()),
+            ("OC-Checksum", "SHA1:deadbeefdeadbeefdeadbeefdeadbeefdeadbe"),
+        ],
+        b"client checksum probe\n",
+    )
+    .await;
+    assert_eq!(status, 201, "PUT with OC-Checksum, got {status}");
+    let stored: Option<String> = sqlx::query_scalar(
+        "SELECT checksum FROM files_metadata WHERE user_id = ? AND rel_path = ?",
+    )
+    .bind(&user_id)
+    .bind("client.bin")
+    .fetch_one(&pool)
+    .await
+    .expect("checksum row");
+    assert_eq!(
+        stored.as_deref(),
+        Some("SHA1:deadbeefdeadbeefdeadbeefdeadbeefdeadbe"),
+        "OC-Checksum stored verbatim"
+    );
+
+    server._handle.abort();
+}

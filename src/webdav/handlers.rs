@@ -867,6 +867,8 @@ struct ListingRow {
     is_dir: bool,
     mime_type: String,
     mtime: i64,
+    /// D13: `ALGO:hex` content checksum (`oc:checksums`), NULL when unset.
+    checksum: Option<String>,
 }
 
 /// Build one `<d:response>` propstat block for an entry. `prefix` is the
@@ -922,7 +924,7 @@ async fn propstat(
     // that `refresh_dir_etag` writes for propagated-ETag-only dirs. A
     // stale row is repaired by the next re-index; there is deliberately no
     // stat-reconciliation layer here.
-    let (is_dir, size, content_type, last_modified, etag, file_id, favorite) = match row {
+    let (is_dir, size, content_type, last_modified, etag, file_id, favorite, checksum) = match row {
         Some(r) => {
             let is_dir = r.is_dir;
             let size = if is_dir { 0 } else { r.size_bytes };
@@ -951,6 +953,7 @@ async fn propstat(
                 r.etag,
                 Some(r.file_id),
                 r.favorite,
+                r.checksum,
             )
         }
         None => {
@@ -973,7 +976,16 @@ async fn propstat(
             } else {
                 storage::etag_of(abs).await?
             };
-            (is_dir, size, content_type, last_modified, etag, None, 0)
+            (
+                is_dir,
+                size,
+                content_type,
+                last_modified,
+                etag,
+                None,
+                0,
+                None,
+            )
         }
     };
     // Nextcloud permission letters (real server: DavUtil::getDavPermissions):
@@ -1003,6 +1015,28 @@ async fn propstat(
     } else {
         "<d:resourcetype/>"
     };
+    // D13: `oc:checksums` — the ownCloud-namespace container holding one
+    // `<oc:checksum>` element per algorithm (`ALGO:hex`). Omitted entirely
+    // when the row carries no checksum (directories, never-indexed entries);
+    // the desktop client tolerates absence (FEATURE_TRIAGE D13).
+    let checksums = match checksum {
+        Some(c) => format!(
+            "<oc:checksums><oc:checksum>{}</oc:checksum></oc:checksums>",
+            xml_escape(&c)
+        ),
+        None => String::new(),
+    };
+    // D13: quota properties, emitted on every propstat response (the simplest
+    // superset; clients read them from the Files root). Unlimited quota uses
+    // the same negative sentinel the server's own quota checks use
+    // (`quota_bytes < 0` in `src/web/mod.rs` / `src/web/files/actions.rs`),
+    // reported as Nextcloud's `-3`.
+    let quota_used = user.used_bytes;
+    let quota_available = if user.quota_bytes < 0 {
+        -3
+    } else {
+        user.quota_bytes.saturating_sub(user.used_bytes)
+    };
 
     Ok(format!(
         "<d:response><d:href>{href}</d:href><d:propstat><d:prop>\
@@ -1015,8 +1049,11 @@ async fn propstat(
          <oc:size>{size}</oc:size>\
          {oc_id}\
          {oc_fileid}\
+         {checksums}\
          <oc:favorite>{favorite}</oc:favorite>\
          <oc:owner-id>{owner}</oc:owner-id>\
+         <d:quota-used-bytes>{quota_used}</d:quota-used-bytes>\
+         <d:quota-available-bytes>{quota_available}</d:quota-available-bytes>\
          </d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>\n",
         owner = xml_escape(&user.username)
     ))
@@ -1062,7 +1099,7 @@ async fn propfind(
         .to_string();
     let target_row = if tree == DavTree::Files && !target_rel.is_empty() {
         sqlx::query_as::<_, ListingRow>(
-            "SELECT rel_path, file_id, etag, favorite, size_bytes, is_dir, mime_type, mtime \
+            "SELECT rel_path, file_id, etag, favorite, size_bytes, is_dir, mime_type, mtime, checksum \
              FROM files_metadata WHERE user_id = ? AND rel_path = ?",
         )
         .bind(&user.id)
@@ -1161,7 +1198,7 @@ async fn walk_subtree(
     // entry (and the UI polls these constantly).
     let child_rows: std::collections::HashMap<String, ListingRow> = if tree == DavTree::Files {
         sqlx::query_as::<_, ListingRow>(
-            "SELECT rel_path, file_id, etag, favorite, size_bytes, is_dir, mime_type, mtime \
+            "SELECT rel_path, file_id, etag, favorite, size_bytes, is_dir, mime_type, mtime, checksum \
                  FROM files_metadata \
                  WHERE user_id = ? AND parent_path = ?",
         )
@@ -1393,6 +1430,29 @@ async fn put(
             )));
         }
         storage::sync_entry(pool, &user.id, root, abs).await?;
+        // D13: honor a client-supplied `OC-Checksum` header, stored verbatim
+        // as Nextcloud does (validation is the bulk-upload path's job). The
+        // next re-index recomputes from content and replaces it.
+        if let Some(value) = headers
+            .get("OC-Checksum")
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+        {
+            let rel = abs
+                .strip_prefix(root)
+                .unwrap_or(abs)
+                .to_string_lossy()
+                .to_string();
+            sqlx::query(
+                "UPDATE files_metadata SET checksum = ? WHERE user_id = ? AND rel_path = ?",
+            )
+            .bind(value)
+            .bind(&user.id)
+            .bind(&rel)
+            .execute(pool)
+            .await?;
+        }
     } else if reserved > 0 {
         storage::adjust_used_bytes(pool, &user.id, -reserved).await?;
     }

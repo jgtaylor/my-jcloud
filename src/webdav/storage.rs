@@ -222,6 +222,34 @@ fn file_etag(meta: &std::fs::Metadata) -> String {
     format!("\"{}\"", short_hash(&format!("{}|{}", mtime, meta.len())))
 }
 
+/// D13: SHA-256 of a regular file's content, in the `ALGO:hex` wire shape
+/// the `oc:checksums` PROPFIND property carries (the desktop client's
+/// transfer verification reads exactly this shape). `None` when the file
+/// cannot be read — the row is still indexed and the property is simply
+/// absent, which clients tolerate.
+///
+/// Computed at index time (inside `sync_entry_row` and the `sync_subtree`
+/// walk) rather than carried across MOVE/COPY: the checksum is then always
+/// a function of the content on disk, so no edit path can leave a stale
+/// value and out-of-band re-indexes (the post-rsync re-index, admin
+/// `sync_tree`) heal it for free. The cost is one content read per indexed
+/// file; a PUT pays a second read of the bytes it just wrote, which is
+/// I/O-cheap next to the upload itself.
+pub async fn content_checksum(abs: &Path) -> Option<String> {
+    use tokio::io::AsyncReadExt;
+    let mut file = tokio::fs::File::open(abs).await.ok()?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        match file.read(&mut buf).await {
+            Ok(0) => break,
+            Ok(n) => hasher.update(&buf[..n]),
+            Err(_) => return None,
+        }
+    }
+    Some(format!("SHA256:{}", hex::encode(hasher.finalize())))
+}
+
 /// Compute the (weak) ETag of a filesystem entry.
 ///
 /// Files: hash of (mtime, size) — one `stat`, O(1). Directories: hash of the
@@ -515,18 +543,26 @@ pub async fn sync_entry_row(
     } else {
         mime_for(abs_path)
     };
+    // D13: content-derived checksum for the `oc:checksums` PROPFIND
+    // property. Directories carry none. Recomputed on every re-index so no
+    // write or edit path can leave a stale value (see `content_checksum`).
+    let checksum = if is_dir == 1 {
+        None
+    } else {
+        content_checksum(abs_path).await
+    };
     let now = now_utc();
     let mtime = mtime_epoch(&meta);
 
     sqlx::query(
         "INSERT INTO files_metadata (user_id, rel_path, parent_path, etag, mime_type, \
-         size_bytes, is_dir, updated_at, mtime) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) \
+         size_bytes, is_dir, updated_at, mtime, checksum) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
          ON CONFLICT(user_id, rel_path) DO UPDATE SET \
          parent_path = excluded.parent_path, etag = excluded.etag, \
          mime_type = excluded.mime_type, size_bytes = excluded.size_bytes, \
          is_dir = excluded.is_dir, updated_at = excluded.updated_at, \
-         mtime = excluded.mtime",
+         mtime = excluded.mtime, checksum = excluded.checksum",
     )
     .bind(user_id)
     .bind(&rel_path)
@@ -537,6 +573,7 @@ pub async fn sync_entry_row(
     .bind(is_dir)
     .bind(&now)
     .bind(mtime)
+    .bind(&checksum)
     .execute(pool)
     .await?;
 
@@ -561,7 +598,7 @@ pub async fn sync_entry(
 }
 
 /// Rows per multi-row INSERT statement in the batched index paths. 500 rows
-/// × 9 columns = 4500 bind variables — far under SQLite's 250000-variable
+/// × 10 columns = 5000 bind variables — far under SQLite's 250000-variable
 /// limit — and large enough to amortise parse/plan cost per chunk. Shared
 /// by [`sync_subtree`], [`restore_shares`] and the album membership
 /// restores (hardening batch 2, item 1).
@@ -576,6 +613,9 @@ struct IndexRow {
     size: i64,
     is_dir: bool,
     mtime: i64,
+    /// D13: `ALGO:hex` content checksum for files; `None` for directories
+    /// and for entries the walk could not read (healed by the next re-index).
+    checksum: Option<String>,
 }
 
 /// Flush gathered rows into `files_metadata` as multi-row INSERTs of at
@@ -592,20 +632,20 @@ async fn flush_index_rows(
     for chunk in rows.chunks(INDEX_BATCH_CHUNK) {
         let mut sql = String::from(
             "INSERT INTO files_metadata (user_id, rel_path, parent_path, etag, mime_type, \
-             size_bytes, is_dir, updated_at, mtime) VALUES ",
+             size_bytes, is_dir, updated_at, mtime, checksum) VALUES ",
         );
         for (i, _) in chunk.iter().enumerate() {
             if i > 0 {
                 sql.push(',');
             }
-            sql.push_str("(?, ?, ?, ?, ?, ?, ?, ?, ?)");
+            sql.push_str("(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
         }
         sql.push_str(
             " ON CONFLICT(user_id, rel_path) DO UPDATE SET \
              parent_path = excluded.parent_path, etag = excluded.etag, \
              mime_type = excluded.mime_type, size_bytes = excluded.size_bytes, \
              is_dir = excluded.is_dir, updated_at = excluded.updated_at, \
-             mtime = excluded.mtime",
+             mtime = excluded.mtime, checksum = excluded.checksum",
         );
         let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
         for row in chunk {
@@ -618,7 +658,8 @@ async fn flush_index_rows(
                 .bind(row.size)
                 .bind(row.is_dir as i8)
                 .bind(now)
-                .bind(row.mtime);
+                .bind(row.mtime)
+                .bind(&row.checksum);
         }
         query.execute(&mut *conn).await?;
     }
@@ -742,6 +783,14 @@ pub async fn sync_subtree(
             } else {
                 mime_for(&entry)
             };
+            // D13: content checksum for files (directories carry none). A
+            // file that races away mid-walk yields None and indexes without
+            // the property — the next re-index heals it (C-3).
+            let checksum = if is_dir {
+                None
+            } else {
+                content_checksum(&entry).await
+            };
             batch.push(IndexRow {
                 rel_path: rel.clone(),
                 parent_path,
@@ -750,6 +799,7 @@ pub async fn sync_subtree(
                 size: if is_dir { 0 } else { meta.len() as i64 },
                 is_dir,
                 mtime: mtime_epoch(&meta),
+                checksum,
             });
             if batch.len() >= INDEX_BATCH_CHUNK {
                 flush_index_rows(&mut tx, user_id, &now, &batch).await?;
