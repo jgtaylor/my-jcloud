@@ -14,8 +14,8 @@
 >
 > **2026-12-27 batch-2 update:** items 3, 8, 9 and 10 are DONE via hardening
 > batch 2 (dav-core queue `19f55f8..53163bf` merged `0e9526b`; web-api queue
-> `d996ca8..f3e266f` merged `f6ad3ef`; docs slice `0b97a4c`). The full audit
-> backlog is delivered except O-7, parked with a recorded deferral. Per-item
+> `d996ca8..f3e266f` merged `f6ad3ef`; docs slice `0b97a4c`). The full
+> audit backlog is delivered — O-7 closed `9cd89e3` (2026-12-29). Per-item
 > hashes: `history/planning/HARDENING-2026-12-27-BATCH2-PLAN.md`.
 
 ## Ranked follow-ups (impact/effort)

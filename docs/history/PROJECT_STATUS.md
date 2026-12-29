@@ -1560,3 +1560,23 @@ Fix chain: plan `e1627be`; implementation `82ee831`; plan archived to `history/p
 Verdict: 0.1.0-28 ships D21 WebDAV file locking (`8e74707` + docs `f605637`) and the D23 offboarding lifecycle (`82ee831` + docs `4664837`) on top of 0.1.0-27. Changelog-only packaging bump `bc24319` enumerates both chains; `dpkg-buildpackage -b -us -uc` produced `my-jcloud_0.1.0-28_amd64.deb` (7.9 MB). Deployed to cloud1.lan 2026-12-29: pre-upgrade DB backup `jcloud.db.pre-0.1.0-28-20261229T132242` (`PRAGMA integrity_check` = ok, kept), clean `dpkg -i` upgrade 0.1.0-27 → 0.1.0-28, conffile preserved (site-specific diff untouched).
 Evidence: post-install — dpkg `ii 0.1.0-28`; service active, NRestarts 0, zero journal warnings since the upgrade; migrations 17 (`dav_locks`) + 18 (offboarding state) applied successfully on first start (`_sqlx_migrations` 17|1, 18|1); `status.php` 200 (`installed: true`); login page 200 `text/html` (root 307 → login); 8080 + 2222 listeners up. The single prod user remains `active` (no legacy `offboarded` rows to remap). D21 + D23 are live in production.
 Fix chain: packaging bump `bc24319`; deploy verified on cloud1 2026-12-29 13:22 UTC.
+
+### 2026-12-29 — Audit O-7 closed: the 2026-12-27 audit backlog is now fully delivered
+Verdict: O-7 (PROPFIND href building churns Vecs, low) confirmed still open
+in code, then resolved — `9cd89e3`. The flagged pattern
+(`rel.split('/').map(percent_encode_segment).collect::<Vec<String>>().join("/")`)
+existed at three sites, not one: `propstat` (handlers.rs), SEARCH report
+hits (reports.rs), album member hrefs (albums.rs).
+Fix: `storage::percent_encode_segment_into` (appends into a caller buffer;
+escaped bytes written from a const HEX table instead of per-byte `format!`)
++ `storage::encode_path_segments` (whole rel path into one pre-sized
+buffer, separators preserved); `percent_encode_segment` delegates to the
+into-variant so encoding rules stay single-sourced. Per child this drops a
+Vec allocation + N segment Strings + a join String.
+Evidence: new regression test
+`encode_path_segments_matches_segmentwise_encoding` pins the old join
+behaviour (trailing separator, empty segments, append semantics); gate
+`cargo test --workspace` 300 passed / 0 failed / 1 ignored, clippy 0,
+fmt clean. Docs: O-7 entry marked DONE, FOLLOWUPS + STATUS backlog lines
+updated — the 2026-12-27 audit backlog is fully delivered.
+Fix chain: code `9cd89e3`; docs sync (this commit).

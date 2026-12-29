@@ -43,7 +43,8 @@
   (all rows DONE with hashes). dav-core 15 items (`19f55f8..53163bf`,
   merged `0e9526b`); web-api 14 commits (`d996ca8..f3e266f`, merged
   `f6ad3ef`); docs slice `0b97a4c`. Gate at merge: **207/0**, clippy 0,
-  fmt clean. Audit backlog delivered except O-7 (parked).
+  fmt clean. Audit backlog fully delivered (O-7 closed `9cd89e3`,
+  2026-12-29).
 
 ## Security / client posture
 

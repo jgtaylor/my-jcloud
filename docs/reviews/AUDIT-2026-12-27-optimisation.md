@@ -86,6 +86,17 @@ C-1..C-11 or security findings.
 - **Evidence:** `rel.split('/').map(percent_encode_segment)
   .collect::<Vec<String>>().join("/")` per child — Vec churn avoidable by
   encoding straight into the response String.
+- **DONE `9cd89e3` (2026-12-29):** resolved at all three sites carrying the
+  pattern — `propstat` (handlers.rs), SEARCH report hits (reports.rs),
+  album member hrefs (albums.rs). New `storage::percent_encode_segment_into`
+  (appends into a caller buffer; escaped bytes written from a const HEX
+  table instead of per-byte `format!`) + `storage::encode_path_segments`
+  (whole rel path into one pre-sized buffer, separators preserved);
+  `percent_encode_segment` now delegates to the into-variant so the
+  encoding rules stay single-sourced. Regression test
+  `encode_path_segments_matches_segmentwise_encoding` pins the old
+  join behaviour (trailing separator, empty segments, append semantics).
+  Gate: 300/0/1, clippy 0, fmt clean.
 
 ### O-8 (low) — `ocs_reply` hashes the body even without If-None-Match
 
