@@ -1,3 +1,26 @@
+my-jcloud (0.1.0-28) unstable; urgency=medium
+
+  * D21 WebDAV file locking and the D23 offboarding lifecycle state
+    machine, on top of 0.1.0-27. Gate at 82ee831: 299 workspace tests /
+    0 failed / 1 ignored, clippy 0 warnings, fmt clean.
+
+    D21 file locking (8e74707 + f605637): advisory locking, one active
+    lock per file (dav_locks, migration 0017); X-User-Lock app protocol
+    (files_lock parity, nc:lock* properties) + classic RFC 4918
+    LOCK/UNLOCK (Lock-Timeout; If token conditionals refresh on match,
+    412 stale; d:lockdiscovery); held locks make writes 423; capabilities
+    advertise files.locking 1.0 + api-feature-lock-type.
+
+    D23 offboarding lifecycle (82ee831 + 4664837): active -> offboarding
+    -> archived -> purged state machine (migration 0018 remaps legacy
+    offboarded rows); offboard = suspend step with app-password
+    revocation; /admin/archive verifies archive contents by decompress
+    round-trip, wipes the user root, writes retain_until; /admin/purge
+    terminal purge; lazy retention sweep on admin-page render;
+    OFFBOARD/ARCHIVE/PURGE/REINDEX audit rows.
+
+ -- Hermes Agent <hermes-agent@nousresearch.com>  Tue, 29 Dec 2026 14:20:15 +0100
+
 my-jcloud (0.1.0-27) unstable; urgency=medium
 
   * Image-format batches 1+2 and the 0.1.0-26 click-through fixes
