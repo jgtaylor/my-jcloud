@@ -939,11 +939,12 @@ async fn propstat(
     let href = if rel.is_empty() {
         format!("{prefix}/")
     } else {
-        let encoded: Vec<String> = rel
-            .split('/')
-            .map(storage::percent_encode_segment)
-            .collect();
-        format!("{prefix}/{}", xml_escape(&encoded.join("/")))
+        // O-7: encode straight into one buffer — no per-child Vec of
+        // segment Strings.
+        format!(
+            "{prefix}/{}",
+            xml_escape(&storage::encode_path_segments(&rel))
+        )
     };
 
     // P-3/C-2: the index is the listing's source of truth. An indexed row

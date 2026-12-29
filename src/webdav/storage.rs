@@ -43,17 +43,44 @@ pub fn user_uploads_root(config: &AppConfig, username: &str) -> PathBuf {
         .join("uploads")
 }
 
-/// Percent-decode a captured URL path segment (spaces, unicode, etc.).
-/// RFC 3986 percent-encode one path segment (unreserved bytes pass through).
-pub fn percent_encode_segment(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
+const HEX_UPPER: &[u8; 16] = b"0123456789ABCDEF";
+
+/// RFC 3986 percent-encode one path segment (unreserved bytes pass through),
+/// appending into `out` so a caller can encode many segments into one buffer
+/// (O-7: no per-segment intermediate `String` allocation).
+pub fn percent_encode_segment_into(s: &str, out: &mut String) {
     for &b in s.as_bytes() {
         match b {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
                 out.push(b as char)
             }
-            _ => out.push_str(&format!("%{b:02X}")),
+            _ => {
+                out.push('%');
+                out.push(HEX_UPPER[(b >> 4) as usize] as char);
+                out.push(HEX_UPPER[(b & 0x0F) as usize] as char);
+            }
         }
+    }
+}
+
+/// RFC 3986 percent-encode one path segment (unreserved bytes pass through).
+pub fn percent_encode_segment(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    percent_encode_segment_into(s, &mut out);
+    out
+}
+
+/// Percent-encode every segment of a `/`-joined relative path, keeping the
+/// separators (O-7: encodes straight into one buffer — replaces the old
+/// `split('/').map(percent_encode_segment).collect::<Vec<_>>().join("/")`
+/// Vec churn in the PROPFIND/SEARCH/album href builders).
+pub fn encode_path_segments(rel: &str) -> String {
+    let mut out = String::with_capacity(rel.len());
+    for (i, segment) in rel.split('/').enumerate() {
+        if i > 0 {
+            out.push('/');
+        }
+        percent_encode_segment_into(segment, &mut out);
     }
     out
 }
@@ -1656,5 +1683,27 @@ mod jail_tests {
         );
         assert_eq!(percent_encode_segment("a/b"), "a%2Fb");
         assert_eq!(percent_encode_segment("100%"), "100%25");
+    }
+
+    #[test]
+    fn encode_path_segments_matches_segmentwise_encoding() {
+        // O-7 regression: the buffer-encoding path helper must produce
+        // exactly what the old split/map/collect/join chain produced.
+        assert_eq!(
+            encode_path_segments("26-12-25 00-50-33 5683.jpg"),
+            "26-12-25%2000-50-33%205683.jpg"
+        );
+        assert_eq!(
+            encode_path_segments("Photos/2026/e%12.dat"),
+            "Photos/2026/e%2512.dat"
+        );
+        // Trailing separator is preserved (old join("/") behaviour).
+        assert_eq!(encode_path_segments("dir/sub/"), "dir/sub/");
+        // Empty segments between slashes stay empty.
+        assert_eq!(encode_path_segments("a//b"), "a//b");
+        // The into-variant appends rather than replaces.
+        let mut buf = String::from("prefix:");
+        percent_encode_segment_into("a b", &mut buf);
+        assert_eq!(buf, "prefix:a%20b");
     }
 }

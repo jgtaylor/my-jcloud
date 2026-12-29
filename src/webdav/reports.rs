@@ -596,11 +596,8 @@ fn render_multistatus(
     for hit in hits {
         let href = format!(
             "/remote.php/dav/files/{username}/{}",
-            hit.rel_path
-                .split('/')
-                .map(storage::percent_encode_segment)
-                .collect::<Vec<_>>()
-                .join("/")
+            // O-7: encode straight into one buffer (no per-hit Vec churn).
+            storage::encode_path_segments(&hit.rel_path)
         );
         let name = hit.rel_path.rsplit('/').next().unwrap_or(&hit.rel_path);
         let resourcetype = if hit.is_dir {

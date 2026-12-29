@@ -16,7 +16,9 @@ use crate::{
         dav_oc_id,
         handlers::xml_escape,
         reports::http_date_from_epoch,
-        storage::{INDEX_BATCH_CHUNK, percent_decode, percent_encode_segment},
+        storage::{
+            INDEX_BATCH_CHUNK, encode_path_segments, percent_decode, percent_encode_segment,
+        },
     },
 };
 
@@ -645,12 +647,8 @@ pub async fn album_entry(
                         let href = format!(
                             "/remote.php/dav/files/{}/{}",
                             user.username,
-                            member
-                                .rel_path
-                                .split('/')
-                                .map(percent_encode_segment)
-                                .collect::<Vec<_>>()
-                                .join("/")
+                            // O-7: encode straight into one buffer.
+                            encode_path_segments(&member.rel_path)
                         );
                         let has_preview = member.mime_type.starts_with("image/")
                             || member.mime_type.starts_with("video/");
