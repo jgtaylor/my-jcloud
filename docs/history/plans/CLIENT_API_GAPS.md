@@ -3,6 +3,9 @@
 > **Status:** PLANNING · backlog; item = one ID (CS1–CS9).
 > **Authoritative for:** closing the client-visible 404 gap observed on
 > production, with acceptance criteria.
+> **2026-12-29:** remaining open item (CS6 residual) consolidated into
+> `docs/planning/OPEN_ITEMS.md`; this doc archived under
+> `docs/history/plans/`.
 
 Date: 2026-12-24 · Tree: `37db201` · Trigger: production log
 `jcloud-3-2.log` (2026-12-24) — iOS client (Nextcloud-iOS 35.3.1,
@@ -258,22 +261,18 @@ Today `path_fallback` resolves *any* GET into the user's files tree, so
   before files-tree resolution; KIO bare-path behavior unchanged
   (`tests/webdav.rs::path_fallback_api_prefixes_404_structured`).
 
-### CS6. Docs + production re-verification — ongoing
+### CS6. Docs + production re-verification
 
-> **Triage:** V5 (FEATURE_TRIAGE.md verification plan, added 2026-12-24).
-> **Blocked by:** — (CS1–CS4 landed: `05cbd7f`, `028fdf2`, `2b9f9e5`,
-> `782cce9`; what remains is the production deploy + the V5 on-device
-> observation).
-- Update `docs/reference/API_SPEC.md` **in the same commit** as each
-  endpoint (repo rule), plus `TESTING_CHECKLISTS.md`; append work-log
-  entries to `docs/history/PROJECT_STATUS.md`; refresh `STATUS.md` per
-  the repo-docs-sync conventions (hash-cited claims).
-- New verification item **V5** (open, gated on the production deploy +
-  on-device observation — CS1–CS4 have landed): re-run
-  the iOS client against production and confirm the avatar, search, and
-  dashboard endpoints no longer 404 and the features work. Keep it open
-  until the user confirms on device — the gate is the observation, not
-  the deploy.
+Docs-alignment rule: ongoing — update `docs/reference/API_SPEC.md` **in
+the same commit** as each endpoint (repo rule), plus
+`TESTING_CHECKLISTS.md`; append work-log entries to
+`docs/history/PROJECT_STATUS.md`; refresh `STATUS.md` per the
+repo-docs-sync conventions (hash-cited claims).
+
+Remaining open portion moved to `docs/planning/OPEN_ITEMS.md` §1 on
+2026-12-29 — production re-verification + V5 iOS on-device observation
+(ON HOLD per user 2026-12-27; the gate is the observation, not the
+deploy).
 
 ### CS7. `files_sharing` capabilities block — priority 1 (share sheet gate)
 

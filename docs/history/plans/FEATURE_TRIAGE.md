@@ -2,6 +2,9 @@
 
 > **Status:** PLANNING · backlog; item = one ID (M/D/V).
 > **Authoritative for:** what Nextcloud core features exist vs. are missing, with acceptance criteria.
+> **2026-12-29:** open items (D19, D22, V5, D21 residual, UNVERIFIED
+> investigation questions) consolidated into `docs/planning/OPEN_ITEMS.md`;
+> this doc archived under `docs/history/plans/`.
 
 Date: 2026-12-13 · Tree: `94da672` (phases 1–6 complete) · Status: audit only, no code changes yet.
 Added 2026-12-24: D27–D29 + V5, cross-referenced from
@@ -350,8 +353,9 @@ degrades a core feature; the rest fix documented-but-unwired behavior.
   `nc:lock*` properties) + classic RFC 4918 `LOCK`/`UNLOCK`
   (`Lock-Timeout`; `If` token conditionals refresh on match, 412 stale;
   `d:lockdiscovery`); held locks make writes 423; capabilities advertise
-  `files.locking` 1.0 + `api-feature-lock-type`. (**UNVERIFIED:** desktop
-  still reads the capability; origin in current server master not found.)
+  `files.locking` 1.0 + `api-feature-lock-type`. (Residual verification —
+  whether desktop still reads the capability — moved to
+  `docs/planning/OPEN_ITEMS.md` §2 on 2026-12-29.)
 - **D23. Complete the offboarding lifecycle** — **DONE** (`82ee831`):
   `active → offboarding → archived → purged` state machine per
   `docs/history/MANAGEMENT_AND_LIFECYCLE.md` §3: `POST /admin/offboard`
@@ -462,9 +466,8 @@ the desktop client never probes.
 
 ### Nice to have (deprioritized 2026-12-28 — behind the D4 / D12–D17 / D20–D21 queue)
 
-- **D19. External storage mounts** (SMB/SFTP/WebDAV) — no mounts table;
-  client syncs whatever the server exposes, so purely additive.
-- **D22. Server-side encryption at rest** — plaintext on disk today.
+Moved to `docs/planning/OPEN_ITEMS.md` §3 on 2026-12-29 — D19 external
+storage mounts, D22 server-side encryption at rest.
 
 ---
 
@@ -509,14 +512,9 @@ the desktop client never probes.
    iOS client completed Login Flow v2 end to end on production and the
    user confirmed all verification items complete; M9 semantics from
    `88ff6ea`. See `docs/history/IRL_TESTS.md` §"V2 verification".)*
-3. **UNVERIFIED items** carried from the audits: whether any client reads
-   `status.php extendedSupport`; Android's hard-failure semantics when
-   capabilities parsing fails; real consumers of `webdav-root`
-   (`remote.php/dav` vs NC default `remote.php/webdav` — desktop hardcodes
-   paths, so our divergence is inert); origin of `files.locking` in
-   current server master; 424 FailedDependency (historical ownCloud
-   semantics; no client branch found); live captures were against
-   NC 35.0.4.3 — master-source claims may differ per deployment.
+3. UNVERIFIED items carried from the audits — moved to
+   `docs/planning/OPEN_ITEMS.md` §1 on 2026-12-29 (Android-related ones
+   are Android test-plan watch items).
 4. **V4 — Re-verify desktop-client sync after the Caddy + Authelia
    cutover.** V1 (2026-12-23) was verified behind an **Apache2 reverse
    proxy**; the Caddy + Authelia path is configured in-repo
@@ -535,16 +533,10 @@ the desktop client never probes.
    If a client later stands up Caddy/Authelia on their own, the
    header-trust compatibility work (`Remote-*` stripping + `forward_auth`,
    `proxy_mode` interaction) reopens as a new triage item.
-5. **V5 — Re-run the iOS client against production after CS1–CS4.**
-   Confirm the avatar, search, and dashboard endpoints no longer 404 and
-   the features work (see CS6 in `docs/planning/CLIENT_API_GAPS.md`).
-   **Partially confirmed:** on-device album **member removal works** on the
-   latest build (user sign-off 2026-12-27, production 0.1.0-25; the
-   basename-resolution fix `7cfdc05` is production-proven). The remaining
-   V5 observations (avatar/search/dashboard on-device) are **ON HOLD** per
-   the user 2026-12-27 — the web-UI overhaul plan takes precedence; resume
-   them afterwards. **Blocked by:** — (nothing on the server side for the
-   confirmed portion).
+5. V5 moved to `docs/planning/OPEN_ITEMS.md` §1 on 2026-12-29 — iOS
+   production re-verification (avatar/search/dashboard on device); ON
+   HOLD per user 2026-12-27; partially confirmed (album member removal
+   works, `7cfdc05`, production-proven).
 
 ## Source references
 

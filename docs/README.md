@@ -20,17 +20,14 @@ docs/
 │   ├── MEDIA_CRATE.md
 │   └── TESTING_CHECKLISTS.md
 ├── planning/                    ← active backlogs & uncompleted plans only
-│   ├── FEATURE_TRIAGE.md        (M/D/V items + acceptance criteria)
-│   ├── CLIENT_API_GAPS.md       (CS items: SEARCH/REPORT, avatars, OCS apps)
-│   ├── PLUGIN_ARCHITECTURE.md   (PA items: plugin options, CalDAV/CardDAV/editing roadmap)
-│   ├── IMAGE_FORMAT_SUPPORT.md  (IF items: image format coverage + crate paths)
-│   └── implementation-gantt.html (dated roadmap visualization)
+│   ├── OPEN_ITEMS.md            (consolidated open backlog — single source of open items)
+│   └── ANDROID_CLIENT_TEST_PLAN.md (first on-device Android testing — user review pending)
 ├── history/                     ← append-only logs & archived completed plans (never rewrite)
 │   ├── PROJECT_STATUS.md        (full dated work log, §2.x entries)
 │   ├── IRL_TESTS.md             (dated test-session log)
 │   ├── IMPLEMENTATION_ROADMAP.md  (FROZEN — executed)
 │   ├── MANAGEMENT_AND_LIFECYCLE.md (FROZEN design intent)
-│   └── plans/                   (archived completed plans & delivered backlog docs, e.g. HARDENING-2026-12-27-PLAN.md, AUDIT-2026-12-27-FOLLOWUPS.md, OPTIMIZATION_CANDIDATES.md, SECURITY_TRIAGE.md)
+│   └── plans/                   (archived completed plans & delivered backlog docs, e.g. HARDENING-2026-12-27-PLAN.md, AUDIT-2026-12-27-FOLLOWUPS.md, OPTIMIZATION_CANDIDATES.md, SECURITY_TRIAGE.md, FEATURE_TRIAGE.md, CLIENT_API_GAPS.md, PLUGIN_ARCHITECTURE.md, IMAGE_FORMAT_SUPPORT.md, implementation-gantt.html)
 ├── reviews/                     ← immutable dated snapshots (do not edit)
 │   ├── Muse-Glimmer-SEC-ARCH-REVIEW.md
 │   ├── JCLOUD-MEDIA-AUDIT-2026-12-22.md

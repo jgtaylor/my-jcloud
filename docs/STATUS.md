@@ -78,13 +78,15 @@
 
 ## Backlog
 
-- FEATURE_TRIAGE: DONE D4 (`1adb061`), D10 (`448493d`), D12–D14, D16,
-  D17, D20 (`e2b8f6f`), D21 (`8e74707`+`f605637`), D23 (`82ee831`);
-  0.1.0-28 deployed (`bc24319`); D19/D22 Nice-to-Have; D15 user-closed
-  (`b259bab`); V4 CLOSED 2026-12-28; V5 on hold.
+- FEATURE_TRIAGE / CLIENT_API_GAPS / PLUGIN_ARCHITECTURE /
+  IMAGE_FORMAT_SUPPORT: delivered backlog docs archived to
+  `history/plans/` 2026-12-29; all open items consolidated into
+  `planning/OPEN_ITEMS.md` (V5 on hold; D19/D22 Nice-to-Have; IF-9–16;
+  PA-1–PA-4; D21 residual; UNVERIFIED investigation questions).
 - SECURITY_TRIAGE: fully delivered; shipped in 0.1.0-29 (`885054b`).
 - Dogfood V4 member-removal confirmed (`7cfdc05`).
-- Image-format support backlog: `planning/IMAGE_FORMAT_SUPPORT.md` (IF-*).
+- Android first-device verification: `planning/ANDROID_CLIENT_TEST_PLAN.md`
+  (awaiting user review).
 
 ## Conventions (carry forward)
 

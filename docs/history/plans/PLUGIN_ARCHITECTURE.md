@@ -1,6 +1,9 @@
 # Plugin architecture & Nextcloud parity — options + implementation plans
 
 > **Status:** PLANNING · options study; item = one ID (PA-O1–PA-O5, PA-1–PA-4 phases).
+> **2026-12-29:** unimplemented phases (PA-1–PA-4) and the open
+> questions consolidated into `docs/planning/OPEN_ITEMS.md`; this doc
+> archived under `docs/history/plans/`.
 > **Authoritative for:** the plugin/extensibility architecture decision for
 > my-jcloud and the parity roadmap it unlocks.
 > **Research record:** `docs/reviews/NC-RESEARCH-2026-12-24-{core-architecture,
@@ -428,9 +431,11 @@ one feature/plugin with a stable ID prefix.
 
 ## 10. Open questions / risks
 
-1. **Async WIT ↔ actix bridge** — the PA-3 spike item (main technical risk).
-2. `yrs` maturity for long-lived shared docs under many concurrent sessions —
-   benchmark before committing rung C (UNVERIFIED at production scale).
+Open questions 1, 2, 4, 5 moved to `docs/planning/OPEN_ITEMS.md` §5 on
+2026-12-29 (async WIT ↔ actix spike; `yrs` maturity benchmark;
+third-party-ecosystem goal; Sabre re-verification). The unimplemented
+PA-1–PA-4 phases live in the same file.
+
 3. ~~Collabora vs OnlyOffice container choice~~ — **DECIDED 2026-12-24
    (user sign-off): Collabora Online via WOPI.** Rationale: WOPI lock ops
    (`X-WOPI-Lock`) map onto the rung-B lock tokens instead of a second
@@ -438,8 +443,3 @@ one feature/plugin with a stable ID prefix.
    same container's `/cool/convert-to` covers rung-E previews; opaque
    fileId-bound tokens vs a shared JWT secret. OnlyOffice remains viable
    but is dropped.
-4. Whether a third-party plugin ecosystem is actually a goal — if not, PA-3/4
-   can be deferred indefinitely and PA-O1 alone carries parity.
-5. Sabre internals (server core, ACL plugin, VObject) are not vendored in the
-   clone — those behaviors are cited via NC usage and marked UNVERIFIED in
-   the research record; re-verify against sabre/dav docs during implementation.

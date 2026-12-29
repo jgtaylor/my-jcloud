@@ -3,6 +3,9 @@
 > **Status:** PLANNING · backlog; item = one ID (IF-n).
 > **Authoritative for:** which image formats the media pipeline can
 > classify + thumbnail, and the crate/system-tool path for each.
+> **2026-12-29:** open items (IF-9–IF-16) consolidated into
+> `docs/planning/OPEN_ITEMS.md`; this doc archived under
+> `docs/history/plans/`.
 
 Date: 2026-12-28 · Tree: `4df29ec` · Inventory basis: read-only scan of
 `~/Nextcloud` (nala), 2026-12-28 — 28,665 files, **9,408 images**,
@@ -97,46 +100,20 @@ ever appear.
 
 ## Vector / system-tool adds
 
-- **IF-9. AI — Illustrator (44 files)** — sampled `.ai` files are
-  PDF-compatible ("PDF document, version 1.4"), so a PDF rasterizer
-  covers them. Pure-Rust candidates (user direction 2026-12-28: prefer
-  pure Rust — "surely there's a pure rust PDF Rasterizer"):
-  - `hayro` 0.10 — pure Rust, CPU rendering via vello, Apache-2.0/MIT,
-    1000+ PDF regression corpus. Caveats: MSRV **1.92** vs our declared
-    1.89 (needs an MSRV-bump decision or an older pin), no encrypted-PDF
-    support, blending/isolation incomplete, experimental.
-  - `pdfboss-render` 2.18 — clean-room ISO 32000 engine, safe Rust, no
-    C, claims ~23% faster than C-backed renderers; younger, less
-    battle-tested.
-  Render page 1 at thumbnail size. Medium — blocked on the MSRV
-  decision if hayro.
-- **IF-10. EPS (1 file)** — Ghostscript as a system tool
-  (`gs -sDEVICE=png16m`), user-approved 2026-12-28 ("we can install
-  Ghostscript"); precedent: video thumbnails already use system ffmpeg.
-  Add `ghostscript` to `debian/control` (Depends or Recommends — decide
-  at implementation) + Containerfile. Low value (1 file) — do last or
-  skip.
+IF-9 (AI via PDF rasterizer — `hayro` MSRV decision vs `pdfboss-render`)
+and IF-10 (EPS via Ghostscript) moved to `docs/planning/OPEN_ITEMS.md`
+§4 on 2026-12-29.
 
 ## Worth trying
 
-- **IF-11. PXM — Pixelmator (46 files)** — magic `PXMT_DOC` (verified);
-  user: image from the macOS app Pixelmator; "I doubt we can decode it,
-  but mark it as a feature worth trying to implement, at least"
-  (2026-12-28). No known Rust decoder. Research task: identify which
-  Pixelmator generation wrote these (classic vs Pro; container vs
-  flattened raster), then decide decode vs metadata-only. Fallback:
-  no thumbnail.
+IF-11 (PXM / Pixelmator research) moved to `docs/planning/OPEN_ITEMS.md`
+§4 on 2026-12-29.
 
 ## Available if they show up (not in the tree today)
 
-- **IF-12. AVIF** — reverse the 2026-12-19 drop: `image` `avif-native`
-  → libdav1d (C, statically linkable; single-binary rule holds).
-- **IF-13. JPEG XL** — `jxl-oxide` (pure Rust).
-- **IF-14. EXR** — `openexr` crate.
-- **IF-15. More camera RAW (CR2/NEF/ARW/RAF/ORF)** — the same
-  `rawloader` dep as IF-5 covers them.
-- **IF-16. TGA/DDS/QOI/HDR/PCX** — `image` crate features / small
-  crates; one line each when a file appears.
+IF-12–IF-16 (AVIF, JPEG XL, EXR, more camera RAW, TGA/DDS/QOI/HDR/PCX)
+moved to `docs/planning/OPEN_ITEMS.md` §4 on 2026-12-29 — dormant until
+the files appear.
 
 ## Suggested sequencing
 
