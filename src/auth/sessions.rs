@@ -210,6 +210,9 @@ struct SessionUserRow {
     username: String,
     email: String,
     display_name: String,
+    language: Option<String>,
+    timezone: Option<String>,
+    additional_mail: Option<String>,
     role: String,
     status: String,
     quota_bytes: i64,
@@ -247,9 +250,9 @@ pub async fn user_from_request(
     // lookups used to cost every cookie-authenticated UI request a second
     // round trip (and the UI fires one request per thumbnail/tree poll).
     let row: Option<SessionUserRow> = sqlx::query_as(
-        "SELECT u.id, u.username, u.email, u.display_name, u.role, u.status, \
-         u.quota_bytes, u.used_bytes, u.created_at, u.updated_at, \
-         r.revoked_epoch \
+        "SELECT u.id, u.username, u.email, u.display_name, u.language, u.timezone, \
+         u.additional_mail, u.role, u.status, u.quota_bytes, u.used_bytes, \
+         u.created_at, u.updated_at, r.revoked_epoch \
          FROM users u LEFT JOIN session_revocations r ON r.user_id = u.id \
          WHERE u.id = ?",
     )
@@ -267,6 +270,9 @@ pub async fn user_from_request(
         username: row.username,
         email: row.email,
         display_name: row.display_name,
+        language: row.language,
+        timezone: row.timezone,
+        additional_mail: row.additional_mail,
         role: row.role,
         status: row.status,
         quota_bytes: row.quota_bytes,

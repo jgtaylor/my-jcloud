@@ -2698,6 +2698,9 @@ async fn admin_edit_flow() {
         &form_body(&[
             ("display_name", "N. Newbie"),
             ("email", "newton2@example.com"),
+            ("language", "de_DE"),
+            ("timezone", "Europe/Berlin"),
+            ("additional_mail", "alt@example.org, work@example.org"),
         ]),
     )
     .await;
@@ -2706,14 +2709,64 @@ async fn admin_edit_flow() {
         String::from_utf8_lossy(&body).contains("Profile updated"),
         "confirmation message"
     );
-    let row: (String, String) =
-        sqlx::query_as("SELECT display_name, email FROM users WHERE id = ?")
+    let row: (String, String, String, String, String) = sqlx::query_as(
+        "SELECT display_name, email, COALESCE(language, ''), COALESCE(timezone, ''), COALESCE(additional_mail, '') FROM users WHERE id = ?",
+    )
+    .bind(&newbie.id)
+    .fetch_one(&pool)
+    .await
+    .expect("row");
+    assert_eq!(row.0, "N. Newbie");
+    assert_eq!(row.1, "newton2@example.com");
+    // D12: the new profile fields are persisted and the additional mail
+    // list is stored as a JSON array.
+    assert_eq!(row.2, "de_DE");
+    assert_eq!(row.3, "Europe/Berlin");
+    let additional: Vec<String> = serde_json::from_str(&row.4).expect("additional_mail json");
+    assert_eq!(
+        additional,
+        vec![
+            "alt@example.org".to_string(),
+            "work@example.org".to_string()
+        ]
+    );
+
+    // The prefilled fields render on a fresh GET of the settings page.
+    let (status, body) = http(server.addr, "GET", "/settings", &plain, b"").await;
+    assert_eq!(status, 200, "settings page");
+    let page = String::from_utf8_lossy(&body);
+    assert!(page.contains("value=\"de_DE\""), "language prefilled");
+    assert!(
+        page.contains("value=\"Europe/Berlin\""),
+        "timezone prefilled"
+    );
+
+    // D12: an additional-mail entry without an @ is rejected and leaves
+    // the stored row untouched.
+    let (status, body) = http(
+        server.addr,
+        "POST",
+        "/settings/profile",
+        &plain,
+        &form_body(&[
+            ("display_name", "N. Newbie"),
+            ("email", "newton2@example.com"),
+            ("additional_mail", "not-an-address"),
+        ]),
+    )
+    .await;
+    assert_eq!(status, 400, "invalid additional mail rejected");
+    assert!(
+        String::from_utf8_lossy(&body).contains("invalid additional mail address"),
+        "rejection message"
+    );
+    let stored: String =
+        sqlx::query_scalar("SELECT COALESCE(additional_mail, '') FROM users WHERE id = ?")
             .bind(&newbie.id)
             .fetch_one(&pool)
             .await
-            .expect("row");
-    assert_eq!(row.0, "N. Newbie");
-    assert_eq!(row.1, "newton2@example.com");
+            .expect("stored additional_mail");
+    assert_eq!(stored, row.4, "unchanged on rejection");
 
     // Duplicate email rejected for self-profile too.
     let (status, body) = http(

@@ -346,8 +346,10 @@ pub async fn ocs_user(
 /// the hyphenated key (`userinfo.cpp`), the Android app reads the
 /// camelCase one. The JSON shape matches what NextcloudKit's
 /// `getUserProfile(json:)` decodes — `display-name`, `id`, `email`,
-/// `enabled`, `groups` and the five quota keys `free`/`used`/`total`/
-/// `relative`/`quota` — because the official mobile clients parse the
+/// `enabled`, `groups`, the five quota keys `free`/`used`/`total`/
+/// `relative`/`quota`, and the D12 profile fields `language`, `timezone`
+/// and `additional_mail` (an array of strings, matching the provisioning
+/// API's UserDetails shape) — because the official mobile clients parse the
 /// body as JSON no matter which wire format was negotiated.
 fn render_user_profile(req: &HttpRequest, user: &UserRow) -> HttpResponse {
     let free = if user.quota_bytes < 0 {
@@ -375,13 +377,35 @@ fn render_user_profile(req: &HttpRequest, user: &UserRow) -> HttpResponse {
     } else {
         ""
     };
+    // D12: `language`/`timezone` are always emitted (empty when unset, like
+    // the real server); `additional_mail` follows the `groups` array pattern
+    // — `<element>` children, omitted entirely when empty.
+    let language = user.language.clone().unwrap_or_default();
+    let timezone = user.timezone.clone().unwrap_or_default();
+    let additional_mail: Vec<String> = user
+        .additional_mail
+        .as_deref()
+        .and_then(|raw| serde_json::from_str(raw).ok())
+        .unwrap_or_default();
+    let additional_mail_xml = if additional_mail.is_empty() {
+        String::new()
+    } else {
+        let elements: String = additional_mail
+            .iter()
+            .map(|addr| format!("<element>{}</element>", xml_escape(addr)))
+            .collect();
+        format!("<additional_mail>{elements}</additional_mail>\n ")
+    };
     let display = xml_escape(&user.display_name);
     let data_xml = format!(
         "<id>{id}</id>\n \
          <displayname>{display}</displayname>\n \
          <display-name>{display}</display-name>\n \
          <enabled>{enabled}</enabled>\n \
+         <language>{language}</language>\n \
+         <timezone>{timezone}</timezone>\n \
          {groups_xml}\
+         {additional_mail_xml}\
          <quota>\n  \
           <used>{used}</used>\n  \
           <total>{total}</total>\n  \
@@ -393,7 +417,10 @@ fn render_user_profile(req: &HttpRequest, user: &UserRow) -> HttpResponse {
         id = crate::webdav::handlers::xml_escape(&user.username),
         display = display,
         enabled = enabled,
+        language = xml_escape(&language),
+        timezone = xml_escape(&timezone),
         groups_xml = groups_xml,
+        additional_mail_xml = additional_mail_xml,
         used = user.used_bytes,
         total = user.quota_bytes,
         free = free,
@@ -406,6 +433,9 @@ fn render_user_profile(req: &HttpRequest, user: &UserRow) -> HttpResponse {
         "display-name": user.display_name,
         "enabled": user.status == "active",
         "groups": groups,
+        "language": language,
+        "timezone": timezone,
+        "additional_mail": additional_mail,
         "quota": {
             "used": user.used_bytes,
             "total": user.quota_bytes,

@@ -33,7 +33,7 @@
             <span class="material-symbols-outlined text-[20px] text-light-primary dark:text-dark-primary" aria-hidden="true">badge</span>
             <h2 id="card-profile-title" class="font-headline text-headline-md text-light-on-surface dark:text-dark-on-surface">Profile</h2>
         </div>
-        <p class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant text-pretty">Update your display name and email address. Role and quota are managed by an administrator.</p>
+        <p class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant text-pretty">Update your display name, email address, language, timezone, and additional mail addresses. Role and quota are managed by an administrator.</p>
     </div>
 
     {% if !profile_message.is_empty() %}
@@ -52,6 +52,21 @@
         <div class="flex flex-col gap-gutter-xs">
             <label for="profile-email" class="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">Email</label>
             <input id="profile-email" type="email" name="email" value="{{ user_email }}" required maxlength="254"
+                   class="w-full px-gutter-md py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest text-body-md font-body text-light-on-surface dark:text-dark-on-surface focus:border-light-primary dark:focus:border-dark-primary focus:ring-1 focus:ring-light-primary dark:focus:ring-dark-primary focus:outline-none">
+        </div>
+        <div class="flex flex-col gap-gutter-xs">
+            <label for="profile-language" class="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">Language</label>
+            <input id="profile-language" type="text" name="language" value="{{ user_language }}" maxlength="35" placeholder="e.g. de_DE"
+                   class="w-full px-gutter-md py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest text-body-md font-body text-light-on-surface dark:text-dark-on-surface focus:border-light-primary dark:focus:border-dark-primary focus:ring-1 focus:ring-light-primary dark:focus:ring-dark-primary focus:outline-none">
+        </div>
+        <div class="flex flex-col gap-gutter-xs">
+            <label for="profile-timezone" class="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">Timezone</label>
+            <input id="profile-timezone" type="text" name="timezone" value="{{ user_timezone }}" maxlength="64" placeholder="e.g. Europe/Berlin"
+                   class="w-full px-gutter-md py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest text-body-md font-body text-light-on-surface dark:text-dark-on-surface focus:border-light-primary dark:focus:border-dark-primary focus:ring-1 focus:ring-light-primary dark:focus:ring-dark-primary focus:outline-none">
+        </div>
+        <div class="sm:col-span-2 flex flex-col gap-gutter-xs">
+            <label for="profile-additional-mail" class="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">Additional mail addresses</label>
+            <input id="profile-additional-mail" type="text" name="additional_mail" value="{{ user_additional_mail }}" placeholder="Comma-separated, e.g. work@example.org, personal@example.org"
                    class="w-full px-gutter-md py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest text-body-md font-body text-light-on-surface dark:text-dark-on-surface focus:border-light-primary dark:focus:border-dark-primary focus:ring-1 focus:ring-light-primary dark:focus:ring-dark-primary focus:outline-none">
         </div>
         <div class="sm:col-span-2 flex justify-end">

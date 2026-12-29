@@ -17,6 +17,12 @@ pub struct UserRow {
     pub email: String,
     /// Name shown in the UI and to sync clients; defaults to the username.
     pub display_name: String,
+    /// Preferred UI language (e.g. `de_DE`); `None` = unset (D12).
+    pub language: Option<String>,
+    /// IANA timezone name (e.g. `Europe/Berlin`); `None` = unset (D12).
+    pub timezone: Option<String>,
+    /// JSON array of additional mail addresses; `None` = unset (D12).
+    pub additional_mail: Option<String>,
     /// `admin` or `user` — gates the admin console.
     pub role: String,
     /// `active` or `offboarded` — offboarded accounts cannot log in.
@@ -67,8 +73,8 @@ pub fn provision_directories(config: &AppConfig, username: &str) -> Result<(), A
 /// Look up a user by primary key (UUIDv7 id).
 pub async fn get_user_by_id(pool: &SqlitePool, id: &str) -> Result<Option<UserRow>, AppError> {
     let row = sqlx::query_as::<_, UserRow>(
-        "SELECT id, username, email, display_name, role, status, quota_bytes, used_bytes, \
-         created_at, updated_at FROM users WHERE id = ?",
+        "SELECT id, username, email, display_name, language, timezone, additional_mail, \
+         role, status, quota_bytes, used_bytes, created_at, updated_at FROM users WHERE id = ?",
     )
     .bind(id)
     .fetch_optional(pool)
@@ -82,8 +88,8 @@ pub async fn get_user_by_username(
     username: &str,
 ) -> Result<Option<UserRow>, AppError> {
     let row = sqlx::query_as::<_, UserRow>(
-        "SELECT id, username, email, display_name, role, status, quota_bytes, used_bytes, \
-         created_at, updated_at FROM users WHERE username = ?",
+        "SELECT id, username, email, display_name, language, timezone, additional_mail, \
+         role, status, quota_bytes, used_bytes, created_at, updated_at FROM users WHERE username = ?",
     )
     .bind(username)
     .fetch_optional(pool)
@@ -160,6 +166,9 @@ pub async fn create_user(
         username: username.to_string(),
         email: email.to_string(),
         display_name: username.to_string(),
+        language: None,
+        timezone: None,
+        additional_mail: None,
         role: role.to_string(),
         status: "active".to_string(),
         quota_bytes,

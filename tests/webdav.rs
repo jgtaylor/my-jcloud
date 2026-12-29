@@ -1423,6 +1423,86 @@ async fn auth_and_ocs() {
     assert!(xml.contains("<displayname>"), "displayname key in {xml}");
     assert!(xml.contains("<display-name>"), "display-name key in {xml}");
 
+    // D12: `language`/`timezone` are always present (empty when unset);
+    // `additional_mail` follows the `groups` array pattern and is omitted
+    // entirely when empty.
+    assert!(
+        xml.contains("<language></language>"),
+        "empty language key in {xml}"
+    );
+    assert!(
+        xml.contains("<timezone></timezone>"),
+        "empty timezone key in {xml}"
+    );
+    assert!(
+        !xml.contains("<additional_mail>"),
+        "empty additional_mail omitted in {xml}"
+    );
+
+    // D12: populate the profile fields through a second pool (the server
+    // task owns the first one) and re-read them on both wire formats.
+    let profile_pool = db::init_pool(data_dir.path())
+        .await
+        .expect("second pool for D12 profile seed");
+    sqlx::query(
+        "UPDATE users SET language = ?, timezone = ?, additional_mail = ? WHERE username = ?",
+    )
+    .bind("de_DE")
+    .bind("Europe/Berlin")
+    .bind(r#"["alt@example.org","work@example.org"]"#)
+    .bind("ocsuser")
+    .execute(&profile_pool)
+    .await
+    .expect("seed D12 profile fields");
+
+    let (status, body) = http(
+        server.addr,
+        "GET",
+        "/ocs/v2.php/cloud/user",
+        &[
+            ("OCS-APIRequest", "true"),
+            (auth.0.as_str(), auth.1.as_str()),
+        ],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200, "ocs user after D12 profile seed");
+    let xml = String::from_utf8_lossy(&body);
+    assert!(
+        xml.contains("<language>de_DE</language>"),
+        "language value in {xml}"
+    );
+    assert!(
+        xml.contains("<timezone>Europe/Berlin</timezone>"),
+        "timezone value in {xml}"
+    );
+    assert!(
+        xml.contains("<additional_mail><element>alt@example.org</element><element>work@example.org</element></additional_mail>"),
+        "additional_mail elements in {xml}"
+    );
+
+    let (status, body) = http(
+        server.addr,
+        "GET",
+        "/ocs/v2.php/cloud/user?format=json",
+        &[
+            ("OCS-APIRequest", "true"),
+            (auth.0.as_str(), auth.1.as_str()),
+        ],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200, "ocs user json after D12 profile seed");
+    let json: serde_json::Value =
+        serde_json::from_str(&String::from_utf8_lossy(&body)).expect("user json body");
+    assert_eq!(json["ocs"]["data"]["language"], "de_DE");
+    assert_eq!(json["ocs"]["data"]["timezone"], "Europe/Berlin");
+    assert_eq!(json["ocs"]["data"]["additional_mail"][0], "alt@example.org");
+    assert_eq!(
+        json["ocs"]["data"]["additional_mail"][1],
+        "work@example.org"
+    );
+
     // User endpoint (v1): route exists and carries statuscode 100.
     let (status, body) = http(
         server.addr,

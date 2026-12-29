@@ -16,6 +16,10 @@ struct SettingsTemplate {
     /// Shared chrome (identity + nav + quota widget) rendered by `base.html`.
     page: PageContext,
     user_email: String,
+    /// D12 profile fields, prefilled into the profile form.
+    user_language: String,
+    user_timezone: String,
+    user_additional_mail: String,
     ssh_host: String,
     app_passwords: Vec<AppPasswordRow>,
     ssh_keys: Vec<SshKeyRow>,
@@ -129,6 +133,14 @@ async fn load_and_render_with(
         (Ok(passwords), Ok(keys)) => render(SettingsTemplate {
             page: PageContext::from_user(&user, "settings"),
             user_email: user.email.clone(),
+            user_language: user.language.clone().unwrap_or_default(),
+            user_timezone: user.timezone.clone().unwrap_or_default(),
+            user_additional_mail: user
+                .additional_mail
+                .as_deref()
+                .and_then(|raw| serde_json::from_str::<Vec<String>>(raw).ok())
+                .map(|addrs| addrs.join(", "))
+                .unwrap_or_default(),
             ssh_host,
             app_passwords: passwords,
             ssh_keys: keys,
@@ -407,14 +419,24 @@ pub async fn change_password(
     }
 }
 
-/// Body of `POST /settings/profile` — display name and email.
+/// Body of `POST /settings/profile` — display name, email, and the D12
+/// profile fields (`language`, `timezone`, and comma/semicolon-separated
+/// `additional_mail`). The three D12 fields default to empty so form posts
+/// from older templates keep working.
 #[derive(serde::Deserialize)]
 pub struct ProfileForm {
     display_name: String,
     email: String,
+    #[serde(default)]
+    language: String,
+    #[serde(default)]
+    timezone: String,
+    #[serde(default)]
+    additional_mail: String,
 }
 
-/// `POST /settings/profile` — update your own display name and email.
+/// `POST /settings/profile` — update your own display name, email, language,
+/// timezone and additional mail addresses.
 ///
 /// Available to every role (no role/quota fields here); the email must stay
 /// unique across accounts. The change is audit-logged as `USER_EDIT` with the
@@ -449,6 +471,40 @@ pub async fn save_profile(
             .error_response();
     }
 
+    // D12: language/timezone are free-form preference strings; additional
+    // mail addresses arrive comma/semicolon/newline-separated and are stored
+    // as a JSON array (the provisioning API's `additional_mail: string[]`
+    // shape). Empty fields clear the stored value (NULL = unset).
+    let language = form.language.trim().to_string();
+    let timezone = form.timezone.trim().to_string();
+    let mut additional_mail: Vec<String> = Vec::new();
+    for part in form.additional_mail.split([',', ';', '\n']) {
+        let addr = part.trim();
+        if !addr.is_empty() {
+            additional_mail.push(addr.to_string());
+        }
+    }
+    if language.len() > 35 {
+        return AppError::BadRequest("language is too long (max 35 characters)".to_string())
+            .error_response();
+    }
+    if timezone.len() > 64 {
+        return AppError::BadRequest("timezone is too long (max 64 characters)".to_string())
+            .error_response();
+    }
+    if additional_mail.len() > 8 {
+        return AppError::BadRequest("at most 8 additional mail addresses".to_string())
+            .error_response();
+    }
+    for addr in &additional_mail {
+        if addr.len() > 254 || !addr.contains('@') {
+            return AppError::BadRequest(format!("invalid additional mail address: {addr}"))
+                .error_response();
+        }
+    }
+    let additional_mail_json =
+        serde_json::to_string(&additional_mail).unwrap_or_else(|_| "[]".to_string());
+
     let result: Result<(), AppError> = async {
         let mut changes = serde_json::Map::new();
         if display_name != user.display_name {
@@ -463,12 +519,41 @@ pub async fn save_profile(
                 serde_json::json!({ "from": user.email, "to": email }),
             );
         }
+        let old_language = user.language.clone().unwrap_or_default();
+        if language != old_language {
+            changes.insert(
+                "language".to_string(),
+                serde_json::json!({ "from": old_language, "to": language.clone() }),
+            );
+        }
+        let old_timezone = user.timezone.clone().unwrap_or_default();
+        if timezone != old_timezone {
+            changes.insert(
+                "timezone".to_string(),
+                serde_json::json!({ "from": old_timezone, "to": timezone.clone() }),
+            );
+        }
+        let old_additional: Vec<String> = user
+            .additional_mail
+            .as_deref()
+            .and_then(|raw| serde_json::from_str(raw).ok())
+            .unwrap_or_default();
+        if additional_mail != old_additional {
+            changes.insert(
+                "additional_mail".to_string(),
+                serde_json::json!({ "from": old_additional, "to": additional_mail.clone() }),
+            );
+        }
         if !changes.is_empty() {
             sqlx::query(
-                "UPDATE users SET display_name = ?, email = ?, updated_at = ? WHERE id = ?",
+                "UPDATE users SET display_name = ?, email = ?, language = ?, \
+                 timezone = ?, additional_mail = ?, updated_at = ? WHERE id = ?",
             )
             .bind(&display_name)
             .bind(&email)
+            .bind((!language.is_empty()).then_some(language.as_str()))
+            .bind((!timezone.is_empty()).then_some(timezone.as_str()))
+            .bind((additional_mail_json != "[]").then_some(additional_mail_json.as_str()))
             .bind(crate::auth::users::now_utc())
             .bind(&user.id)
             .execute(pool.get_ref())
