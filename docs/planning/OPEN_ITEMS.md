@@ -31,8 +31,10 @@ Sources merged (now archived under `docs/history/plans/`):
 - **Android first-device verification** (source: FEATURE_TRIAGE
   verification item 2 — marked DONE 2026-12-24 on **iOS** evidence only;
   the Android NPE fix `88ff6ea` was server-side verified). Covered by
-  `docs/planning/ANDROID_CLIENT_TEST_PLAN.md` (T0). Awaiting user review
-  of the plan, then execution.
+  `docs/planning/ANDROID_CLIENT_TEST_PLAN.md` (T0). Plan reviewed and in
+  execution: first on-device round run 2026-12-29 16:53–17:24 with client
+  35.1.1 (account `bob`); T0 outcomes recorded in-plan (`d6067ac`,
+  `429da02`). Round findings + client-API research write-up pending.
 - **UNVERIFIED investigation questions** (source: FEATURE_TRIAGE
   verification plan item 3): (a) whether any client reads
   `status.php extendedSupport`; (b) Android hard-failure semantics when
@@ -97,4 +99,4 @@ started):
 - **Already delivered outside PA tracking (do not re-derive):** rung B
   WebDAV locks (D21, `8e74707`), rung F directEditing (CS8, `103b42f`),
   W2 Collabora office previews (`15d2582`, `90702dc`), W3 image editing
-  (`e9d8612`).
+  (`b78308c`, `7c271b2`).
