@@ -1,3 +1,29 @@
+my-jcloud (0.1.0-29) unstable; urgency=medium
+
+  * SECURITY_TRIAGE Medium/Low backlog delivered + audit O-7, on top of
+    0.1.0-28. Gate at 45f3760: 305 workspace tests / 0 failed / 1
+    ignored, clippy 0 warnings, fmt clean.
+
+    O-7 href encoding (9cd89e3): propstat/SEARCH/album href path
+    segments encoded straight into a pre-sized buffer — no per-child
+    Vec/String/join churn.
+
+    HTML escaping (ea333ab): the files-page initial directory is
+    escaped for the JS context (x-init startTree); login-flow page
+    title/message HTML-escaped.
+
+    Password policy + bootstrap race (ea60dc4): minimum-length policy
+    (>= 8 characters) enforced at every password set-site; the first
+    password claim is a single conditional UPDATE, so concurrent
+    bootstrap logins can no longer both become admin.
+
+    Error leakage + media bound (45f3760): Database/Io/Migration
+    internals no longer reach clients (generic client message; detail
+    logged for operators); cover_art() skips files above the 64 MiB
+    inline cap, bounding thumbnail latency/RAM.
+
+ -- Hermes Agent <hermes-agent@nousresearch.com>  Tue, 29 Dec 2026 15:19:10 +0100
+
 my-jcloud (0.1.0-28) unstable; urgency=medium
 
   * D21 WebDAV file locking and the D23 offboarding lifecycle state
