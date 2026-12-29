@@ -1,27 +1,26 @@
 # STATUS — my-jcloud snapshot
 
-> Living snapshot (≤ 100 lines). Last verified: 2026-12-29 · commit `82ee831`
-> (D23 offboarding lifecycle delivered, gate 299/0/1; production still
-> 0.1.0-27 `1bf62e4`). History:
+> Living snapshot (≤ 100 lines). Last verified: 2026-12-29 · commit `bc24319`
+> — **0.1.0-28 deployed + verified on cloud1** (D21 locking + D23
+> offboarding lifecycle; gate 299/0/1 at `82ee831`). History:
 > `history/PROJECT_STATUS.md`, `history/plans/`, `history/reviews/`.
 
 ## Release & production
 
-- **Production (cloud1.lan): 0.1.0-27** — deployed 2026-12-28 (packaging
-  `1bf62e4`); service active, NRestarts 0, zero journal warnings-or-above
-  since the upgrade; `status.php` 200; login page 200 `text/html`; 8080 +
-  2222 listeners up; conffile preserved (`--force-confold`; the live diff
-  was site-specific only); pre-upgrade DB backup at
-  `/var/lib/my-jcloud/db/jcloud.db.pre-0.1.0-27-20261228T223155`
-  (integrity ok, kept). Prod `proxy_mode = false`: browser/admin UI uses
-  session login; the direct-header 302-to-`/login` and Basic-only WebDAV
-  are the expected posture. 0.1.0-25 wire verification (2026-12-27):
-  PROPFIND 207 38/38 canonical `oc:id`; chunked upload 201 + `OC-FileID`
-  byte-match; login lockout 20/5min.
-- Desktop client (mirall 35.0.7daily) syncing against production
-  (0.1.0-27); iOS compatibility preserved (WebDAV + Photos/albums + OCS v2).
-- 0.1.0-28 packaging queued (D21 locking + D23 lifecycle), awaiting user
-  go-ahead.
+- **Production (cloud1.lan): 0.1.0-28** — deployed 2026-12-29 (packaging
+  `bc24319`); service active, NRestarts 0, zero journal warnings since the
+  upgrade; `status.php` 200; login page 200 `text/html`; 8080 + 2222
+  listeners up; conffile preserved (site-specific diff only); pre-upgrade
+  DB backup at `/var/lib/my-jcloud/db/jcloud.db.pre-0.1.0-28-20261229T132242`
+  (integrity ok, kept); migrations 17+18 applied on first start. Prior
+  0.1.0-27 battery (2026-12-28) and the 0.1.0-25 wire verification remain
+  in `history/PROJECT_STATUS.md`. Prod `proxy_mode = false`: browser/admin
+  UI uses session login; the direct-header 302-to-`/login` and Basic-only
+  WebDAV are the expected posture.
+- Desktop client (mirall 35.0.7daily) syncing against production; iOS
+  compatibility preserved (WebDAV + Photos/albums + OCS v2).
+- D21 file locking + D23 offboarding lifecycle now live in production
+  (0.1.0-28 carries both).
 
 ## D23 offboarding lifecycle (2026-12-29) — DONE
 
@@ -71,7 +70,7 @@
 
 - FEATURE_TRIAGE: DONE D4 (`1adb061`), D10 (`448493d`), D12–D14, D16,
   D17, D20 (`e2b8f6f`), D21 (`8e74707`+`f605637`), D23 (`82ee831`);
-  queue deploy 0.1.0-28; D19/D22 Nice-to-Have; D15 user-closed
+  0.1.0-28 deployed (`bc24319`); D19/D22 Nice-to-Have; D15 user-closed
   (`b259bab`); V4 CLOSED 2026-12-28; V5 on hold.
 - SECURITY_TRIAGE remainder; dogfood V4 member-removal confirmed (`7cfdc05`).
 - Image-format support backlog: `planning/IMAGE_FORMAT_SUPPORT.md` (IF-*).
