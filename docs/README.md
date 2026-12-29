@@ -21,10 +21,8 @@ docs/
 │   └── TESTING_CHECKLISTS.md
 ├── planning/                    ← active backlogs & uncompleted plans only
 │   ├── FEATURE_TRIAGE.md        (M/D/V items + acceptance criteria)
-│   ├── OPTIMIZATION_CANDIDATES.md (tiered backlog + LDP/E follow-ups)
 │   ├── CLIENT_API_GAPS.md       (CS items: SEARCH/REPORT, avatars, OCS apps)
 │   ├── SECURITY_TRIAGE.md       (SEC-ARCH + errors-audit closure log)
-│   ├── AUDIT-2026-12-27-FOLLOWUPS.md (ranked items from 2026-12-27 5-dim audit)
 │   ├── PLUGIN_ARCHITECTURE.md   (PA items: plugin options, CalDAV/CardDAV/editing roadmap)
 │   ├── IMAGE_FORMAT_SUPPORT.md  (IF items: image format coverage + crate paths)
 │   └── implementation-gantt.html (dated roadmap visualization)
@@ -33,7 +31,7 @@ docs/
 │   ├── IRL_TESTS.md             (dated test-session log)
 │   ├── IMPLEMENTATION_ROADMAP.md  (FROZEN — executed)
 │   ├── MANAGEMENT_AND_LIFECYCLE.md (FROZEN design intent)
-│   └── plans/                   (archived completed execution plans, e.g. HARDENING-2026-12-27-PLAN.md)
+│   └── plans/                   (archived completed plans & delivered backlog docs, e.g. HARDENING-2026-12-27-PLAN.md, AUDIT-2026-12-27-FOLLOWUPS.md, OPTIMIZATION_CANDIDATES.md)
 ├── reviews/                     ← immutable dated snapshots (do not edit)
 │   ├── Muse-Glimmer-SEC-ARCH-REVIEW.md
 │   ├── JCLOUD-MEDIA-AUDIT-2026-12-22.md
