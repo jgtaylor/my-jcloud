@@ -1114,12 +1114,12 @@ not fixed. Workspace 85→95.
 | V2 | Android Login Flow without spurious alert (M9) | Not yet run |
 | V3 | UNVERIFIED-items list (extendedSupport readers, Android capability-parse failure semantics, `webdav-root` consumers, `files.locking` origin, 424 semantics) | Carried; none block MVP |
 
-### 4.2 Remaining protocol hardening (8 of D1–D15)
+### 4.2 Remaining protocol hardening (7 of D1–D15)
 
 | Item | One-liner | Impact |
 | --- | --- | --- |
 | ~~D3~~ | ~~Quota exceeded → 507 (currently 403)~~ ✅ (§2.6i — Web UI uploads + editor saves enforce quota) | Done |
-| D4 | Sabre error-code alignment (~~MKCOL-exists 405~~ ✅ §2.6u; PUT-on-dir 409, MKCOL-parent-missing 409, MOVE/COPY dest-parent 409/415 remain) | Low — clients don't branch |
+| ~~D4~~ | ~~Sabre error-code alignment~~ ✅ (`1adb061` — PUT-on-dir 409, MKCOL-parent-missing 409, MOVE/COPY dest-parent 409/415; MKCOL-exists 405 was §2.6u) | Done |
 | ~~D5~~ | ~~`WWW-Authenticate: Basic realm` on 401s~~ ✅ (§2.6h — unblocks KIO/Dolphin) | Done |
 | ~~D8~~ | ~~Upload staging cleanup (72 h TTL)~~ ✅ (§2.6s — 6 h lazy sweep + abort cleanup + staging-dir prune; live-verified zero-debris across a 504-chunk drop) | Done |
 | D9 | ETag granularity (same-second same-size rewrite collision) | Medium — known correctness limit; change counter or ctime |
@@ -1257,7 +1257,9 @@ rejection remain) · D25 `app_passwords.last_used_at` hygiene.
   + abort cleanup + staging-dir prune; live-verified zero debris across a
   504-chunk / 100k-file drop).
 - [ ] **D9** ETag granularity: fix same-second same-size collisions (content-change counter or ctime-based etag).
-- [ ] **D4** Sabre error-code alignment (PUT-on-dir 409, MKCOL-exists 405, MKCOL-parent-missing 409, MOVE/COPY dest-parent 409/415).
+- [x] **D4** Sabre error-code alignment (done 2026-12-29, `1adb061` —
+  PUT-on-dir 409, MKCOL-exists 405 (§2.6u), MKCOL-parent-missing 409,
+  MOVE/COPY dest-parent 409/415; regression `d4_sabre_error_codes`).
 - [ ] **D10** `Depth: infinity` recursion in PROPFIND.
 - [ ] **D11** Login Flow byte-parity niceties (TTL 1200 s, 128-char tokens, `/login/v2/flow/<token>` path style).
 - [ ] **D13** `oc:checksums` (sha256 of content) + `oc:quota-*` properties.
@@ -1307,7 +1309,7 @@ rejection remain) · D25 `app_passwords.last_used_at` hygiene.
 | Web UI | ~97% | Tree view/detail/context menu/DnD upload/editor (§2.6d); trashbin (§2.6g); shared-links panels (§2.6q); live-verified at 100k-file scale by the user 2026-12-19 (§2.6t); move missing (§4.4) |
 | rsync-over-SSH | ~97% | Working + indexed on disconnect; absolute/`~` remote paths rewritten into the jail (§2.6v); D24 remainder (`--safe-links`, quota pre-check) pending |
 | Deployment (Caddy/Authelia/Podman) | ~100% | Templates + Containerfile + compose; no known gaps |
-| Protocol hardening (D1–D15) | ~53% | D1–D3, D5–D8 done (+D15 mostly); 7 items remain, mostly low-impact |
+| Protocol hardening (D1–D15) | ~60% | D1–D8 done (+D15 mostly); 6 items remain, mostly low-impact |
 | Product features (D16–D25) | ~7% | Trashbin (D1) + upload staging (D8) landed; 8 items remain |
 | Verification plan | 0/3 | V1 unblocked — client login flow works, connection-check blockers fixed (§2.6u); awaiting a successful sync-session retry |
 

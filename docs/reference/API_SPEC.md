@@ -2,10 +2,11 @@
 
 > **Status:** REFERENCE · edit in place, keep in sync with code.
 > **Authoritative for:** every HTTP endpoint and its JSON/XML contract.
-> **Last verified:** 2026-12-27 · commit `f6ad3ef` (main; batch-2 docs
-> slice — Photos/albums line rewritten, C-8 `nc-token` indexed-file
-> requirement documented). Earlier: 2026-12-26 · `f03b76e` (per-user
-> thumbnail cache locations in §2.14/§2.16).
+> **Last verified:** 2026-12-29 · commit `1adb061` (main; D4 error-code
+> alignment — kind→status table gains `method not allowed` 405,
+> `payload too large` 413, `unsupported media type` 415, `not
+> implemented` 501). Earlier: 2026-12-27 · `f6ad3ef` (batch-2 docs slice
+> — Photos/albums line rewritten, C-8 `nc-token` documented).
 
 This document is the authoritative inventory of every HTTP surface `my-jcloud`
 exposes, with request/response details for the endpoints that carry structured
@@ -450,8 +451,12 @@ JSON failures (any JSON-mode endpoint):
 | `bad request` | 400 |
 | `unauthorized` | 401 |
 | `forbidden` | 403 |
+| `method not allowed` | 405 |
 | `conflict` | 409 |
 | `precondition failed` | 412 |
+| `payload too large` | 413 |
+| `unsupported media type` | 415 |
+| `not implemented` | 501 |
 | `insufficient storage` | 507 |
 | `internal server error` / `configuration error` | 500 |
 | `service temporarily unavailable` (db/i-o) | 503 |

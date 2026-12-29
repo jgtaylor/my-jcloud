@@ -246,9 +246,12 @@ degrades a core feature; the rest fix documented-but-unwired behavior.
 - **DONE** (`6b8b64c`): `AppError::InsufficientStorage` → 507, returned on
   both the `OC-Total-Length` pre-check and the mid-write quota check
   (`src/error.rs`, `src/webdav/handlers.rs`).
-- **D4. Sabre error-code alignment** — PUT-on-dir 403→409, MKCOL-exists
-  403→405, MKCOL-parent-missing 404→409, MOVE/COPY dest-parent 409/415
-  (we auto-create). Client doesn't branch on these; low impact.
+- **DONE** (`1adb061`): Sabre error-code alignment — PUT-on-dir 403→409,
+  MKCOL-parent-missing 404→409, MKCOL non-collection parent →409,
+  MOVE/COPY dest-parent missing →409 / non-collection →415 (new
+  `AppError::UnsupportedMediaType`); MOVE no longer auto-creates the dest
+  parent (sabre parity). MKCOL-exists 405 shipped earlier (§2.6u).
+  Regression `d4_sabre_error_codes` pins all of it.
 - **D5. `WWW-Authenticate: Basic realm="…"` on 401s** — currently masked
   because desktop picks Login Flow v2 via the `serverVersion >= 16` gate
   (our hardcoded "30" keeps it there). Proxies/scripts/future clients key
