@@ -2,7 +2,10 @@
 
 > **Status:** REFERENCE · edit in place, keep in sync with code.
 > **Authoritative for:** the SQLite schema — tables, indexes, migration order.
-> **Last verified:** 2026-12-29 · commit `8e74707` (main; D21 — migration
+> **Last verified:** 2026-12-29 · commit `82ee831` (main; D23 — offboarding
+> lifecycle state machine: `users.status` domain, `user_archives` checksum +
+> retention columns, §5 transitions).
+> Previous: 2026-12-29 · `8e74707` (main; D21 — migration
 > 0017 adds `dav_locks` + `idx_dav_locks_owner`, documented in §4).
 > Previous: 2026-12-29 · `e2b8f6f` (D20 — migration 0016 adds the
 > activity-feed columns/indexes on `lifecycle_audit_log`, documented in
@@ -44,7 +47,7 @@ CREATE TABLE users (
     email TEXT NOT NULL UNIQUE,              -- Maps to Authelia 'Remote-Email'
     display_name TEXT NOT NULL,
     role TEXT NOT NULL DEFAULT 'user',       -- 'admin' | 'user'
-    status TEXT NOT NULL DEFAULT 'active',   -- 'active' | 'suspended' | 'offboarded' ('onboarding'/'archived' reserved)
+    status TEXT NOT NULL DEFAULT 'active',   -- 'active' | 'suspended' | 'offboarding' | 'archived' | 'purged' (D23 lifecycle)
     quota_bytes INTEGER NOT NULL,            -- Storage limit in bytes (-1 for unlimited)
     used_bytes INTEGER NOT NULL DEFAULT 0,   -- Cached usage updated on WebDAV writes & Rsync reconciliation
     password_hash TEXT,                      -- Argon2id hash for local login; NULL = no local password (migration 0003)
@@ -354,10 +357,10 @@ CREATE TABLE user_archives (
     id TEXT PRIMARY KEY,                     -- UUIDv7
     user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     username TEXT NOT NULL,                  -- Preserved for audit clarity
-    archive_path TEXT NOT NULL,              -- Relative to /data/archives/ (e.g., "alice-20261226T120000Z.tar.zstd")
-    sha256_checksum TEXT NOT NULL,           -- Verified before wiping live /data/users/<username>/files
+    archive_path TEXT NOT NULL,              -- Absolute path of the .tar.zstd under /data/archives/ (e.g., "/data/archives/alice-20261226T120000Z.tar.zstd")
+    sha256_checksum TEXT NOT NULL,           -- SHA-256 of the uncompressed contents computed while writing; verified by a decompress round-trip before wiping live /data/users/<username>/files; the `<archive>.sha256` manifest sidecar holds the archive file's own digest (sha256sum format)
     size_bytes INTEGER NOT NULL,
-    retain_until TEXT,                       -- Scheduled purge date based on retention config
+    retain_until TEXT,                       -- Retention deadline (archive time + retention.default_archive_days); expired archives are purged by the lazy sweep on admin-page render
     created_at TEXT NOT NULL
 );
 ```
@@ -587,8 +590,9 @@ CREATE INDEX IF NOT EXISTS idx_dav_locks_owner ON dav_locks(owner_id);
 ---
 
 ## 5. State Transitions & Cascading Rules
-1. **Active -> Offboarded:** `POST /admin/offboard` tar+zstd-archives the user's files tree into `/data/archives/<username>-<ts>.tar.zstd`, records it in `user_archives` (the SHA-256 is computed while the archive is written — no read-back of the finished file), and sets `users.status = 'offboarded'` with `offboarded_at`. Non-`active` users are rejected by every auth channel (UI, WebDAV/OCS, rsync) immediately.
-2. **Offboarded -> Active:** `POST /admin/onboard` re-enables the account (`status = 'active'`, `offboarded_at = NULL`). The edit page (`/admin/edit`) lets admins adjust profile/role/quota for offboarded accounts but keeps their lifecycle status; the suspend toggle (`active <-> suspended`) applies to non-offboarded accounts and revokes the user's sessions on suspend.
-3. **Delete -> Trashbin -> Purge:** deleting a file or directory moves it into the user's `trashbin` table (bytes stay under `<data>/users/<username>/trashbin/.trash-<nanos>` and still count against quota) until retention purges it or the user empties the trash from the Web UI. Expired entries are purged lazily — throttled to roughly hourly inside the delete path, unconditionally whenever the trashbin itself is viewed, emptied, or purged.
-4. **Final Purge:** Deleting a `users` row cascades automatically (`ON DELETE CASCADE`) to `app_passwords`, `ssh_keys`, `files_metadata`, `public_shares`, `trashbin`, `user_archives`, `session_revocations`, `user_notifications`, `group_members`, `internal_shares` (as owner), `wopi_locks`, and `dav_locks`, while leaving `lifecycle_audit_log`, `http_access_log`, and `auth_events` intact for compliance history. Deleting a `files_metadata` row additionally cascades its `internal_shares`, `wopi_locks`, and `dav_locks` rows via `file_id`.
+1. **Active -> Offboarding (suspend step):** `POST /admin/offboard` flips an `active` account to `offboarding`, stamps `offboarded_at`, revokes all of its app passwords, and writes an `OFFBOARD` audit row. Migration 0018 remaps legacy `offboarded` rows to `offboarding` (same suspend semantics). Non-`active` users are rejected by every auth channel (UI, WebDAV/OCS, rsync) immediately.
+2. **Offboarding -> Archived (archive step):** `POST /admin/archive` streams the files tree into `/data/archives/<username>-<ts>.tar.zstd` (tar+zstd; contents SHA-256 computed while writing), verifies integrity with a decompress round-trip before the destructive wipe, writes a `<archive>.sha256` manifest sidecar (the archive file's own digest, sha256sum format), records the archive in `user_archives` with `retain_until` = now + `retention.default_archive_days`, wipes the live data (`files`, `files_versions`, `trashbin`, `uploads` children plus `files_metadata` rows), sets `status = 'archived'`, and writes an `ARCHIVE` audit row.
+3. **Archived -> Purged (purge step):** `POST /admin/purge` deletes the archive artifact and its `user_archives` row, sets the terminal `purged` status, and writes a `PURGE` audit row. Archives past `retain_until` are purged by a lazy sweep that runs on admin-page render (trashbin precedent — no scheduler). `POST /admin/onboard` re-enables `offboarding` or `archived` accounts (`status = 'active'`, `offboarded_at = NULL`); `purged` is terminal. `POST /admin/reindex` writes a `REINDEX` audit row (target `*`). The edit page (`/admin/edit`) adjusts profile/role/quota and keeps lifecycle accounts' status; the suspend toggle (`active <-> suspended`) applies to non-lifecycle accounts and revokes the user's sessions on suspend.
+4. **Delete -> Trashbin -> Purge:** deleting a file or directory moves it into the user's `trashbin` table (bytes stay under `<data>/users/<username>/trashbin/.trash-<nanos>` and still count against quota) until retention purges it or the user empties the trash from the Web UI. Expired entries are purged lazily — throttled to roughly hourly inside the delete path, unconditionally whenever the trashbin itself is viewed, emptied, or purged.
+5. **Final Purge:** Deleting a `users` row cascades automatically (`ON DELETE CASCADE`) to `app_passwords`, `ssh_keys`, `files_metadata`, `public_shares`, `trashbin`, `user_archives`, `session_revocations`, `user_notifications`, `group_members`, `internal_shares` (as owner), `wopi_locks`, and `dav_locks`, while leaving `lifecycle_audit_log`, `http_access_log`, and `auth_events` intact for compliance history. Deleting a `files_metadata` row additionally cascades its `internal_shares`, `wopi_locks`, and `dav_locks` rows via `file_id`.
 

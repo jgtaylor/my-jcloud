@@ -2,7 +2,9 @@
 
 > **Status:** REFERENCE · edit in place, keep in sync with code.
 > **Authoritative for:** every HTTP endpoint and its JSON/XML contract.
-> **Last verified:** 2026-12-29 · commit `8e74707` (main; D21 — file
+> **Last verified:** 2026-12-29 · commit `82ee831` (main; D23 — admin
+> lifecycle endpoints `/admin/archive` + `/admin/purge` documented in §5).
+> Previous: 2026-12-29 · `8e74707` (main; D21 — file
 > locking: DAV `LOCK`/`UNLOCK` over both protocols, migration 0017, OCS
 > `files.locking` capability).
 > Previous: 2026-12-29 · `e2b8f6f` (D20 — activity feed: OCS v2
@@ -509,7 +511,7 @@ the existing contents stay hidden; only uploads are accepted.
 | `POST /settings/app-password-delete`, `/settings/app-password-rotate` | Revoke one device's app password, or rotate it in place (fresh token shown once in the token banner; the old token stops working at once; the row keeps its name/creation time). Both scoped to the authenticated user — a foreign id 404s. |
 | `POST /settings/share-delete` | Revoke one of the viewer's own shares by `token` (owner-scoped; re-renders settings with a confirmation). |
 | `GET /admin`, `GET/POST /admin/edit?id=<uuid>` | Admin console (user lifecycle + "Public Share Links" panel: every share across all users with owner, item, password state, expiry, downloads, link, revoke); per-user edit form. |
-| `POST /admin/user`, `/admin/offboard`, `/admin/onboard`, `/admin/reindex`, `/admin/password` | User lifecycle, re-index (public shares survive — re-pointed at the rebuilt index rows), password set/reset. |
+| `POST /admin/user`, `/admin/offboard`, `/admin/onboard`, `/admin/archive`, `/admin/purge`, `/admin/reindex`, `/admin/password` | User lifecycle state machine (offboard = suspend → `offboarding`; archive = verified archive + wipe → `archived`; purge = delete archive artifacts → `purged`; onboard re-enables `offboarding`/`archived`), re-index (public shares survive — re-pointed at the rebuilt index rows), password set/reset. Every transition writes an `OFFBOARD`/`ARCHIVE`/`PURGE`/`REINDEX` audit row. |
 | `POST /admin/share-delete` | Revoke any user's share by `token` (admin-only; re-renders the dashboard with a confirmation). |
 
 ## 6. Error shapes

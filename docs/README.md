@@ -21,7 +21,6 @@ docs/
 │   └── TESTING_CHECKLISTS.md
 ├── planning/                    ← active backlogs & uncompleted plans only
 │   ├── FEATURE_TRIAGE.md        (M/D/V items + acceptance criteria)
-│   ├── OFFBOARDING_LIFECYCLE_PLAN.md (D23 execution plan — active until DONE)
 │   ├── OPTIMIZATION_CANDIDATES.md (tiered backlog + LDP/E follow-ups)
 │   ├── CLIENT_API_GAPS.md       (CS items: SEARCH/REPORT, avatars, OCS apps)
 │   ├── SECURITY_TRIAGE.md       (SEC-ARCH + errors-audit closure log)

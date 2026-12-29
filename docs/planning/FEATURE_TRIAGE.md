@@ -352,18 +352,21 @@ degrades a core feature; the rest fix documented-but-unwired behavior.
   `d:lockdiscovery`); held locks make writes 423; capabilities advertise
   `files.locking` 1.0 + `api-feature-lock-type`. (**UNVERIFIED:** desktop
   still reads the capability; origin in current server master not found.)
-- **D23. Complete the offboarding lifecycle** — archiving works (real
-  `tar`+`zstd` streaming to `<data>/archives/<user>-<stamp>.tar.zst`,
-  sha256 stored in `user_archives`) but diverges from
-  `docs/history/MANAGEMENT_AND_LIFECYCLE.md`: no `offboarding → archived → purged`
-  state machine (one-shot `offboarded` status), no wipe-after-archive, no
-  purge path (`retain_until` never written,
-  `RetentionConfig.default_archive_days` never read), no checksum manifest
-  file, no audit rows for offboard/reindex.
+- **D23. Complete the offboarding lifecycle** — **DONE** (`82ee831`):
+  `active → offboarding → archived → purged` state machine per
+  `docs/history/MANAGEMENT_AND_LIFECYCLE.md` §3: `POST /admin/offboard`
+  = suspend step (status flip, app-password revocation, `OFFBOARD`
+  audit row); `POST /admin/archive` = verified archive (decompress
+  round-trip before the destructive wipe) + `.sha256` manifest sidecar +
+  `retain_until` from `retention.default_archive_days`, `ARCHIVE` audit
+  row; `POST /admin/purge` = delete artifacts → terminal `purged`,
+  `PURGE` audit row; lazy retention sweep on admin-page render;
+  `REINDEX` audit row; migration 0018 remaps legacy `offboarded` rows.
+  Plan archived: `history/plans/OFFBOARDING_LIFECYCLE_PLAN.md`.
 - **D24. SSH/rsync spec alignment** — argv parsing / `--safe-links` /
   quota pre-check per `docs/reference/SSH_RSYNC_SPEC.md:40-47` (currently
   prefix-match + `sh -c`); `app_passwords.last_used_at` never updated.
-- **DONE** (`c255f5a` + `d8fdd2c`): shell-style tokenization + `rsync
+  — **DONE** (`c255f5a` + `d8fdd2c`): shell-style tokenization + `rsync
   --server` argv gate + denied-flag list + direct-argv spawn (no `sh -c`);
   forced `--safe-links`; quota pre-check on pushes;
   `app_passwords.last_used_at` refreshed on Basic-auth verification

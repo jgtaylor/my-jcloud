@@ -2,7 +2,7 @@
 
 > **For Hermes:** execute task-by-task; the committed copy is authoritative.
 
-**Status:** ACTIVE (execute on approval-free mandate; move to `history/plans/` when DONE)
+**Status:** DONE (`82ee831`, 2026-12-29) — archived to `history/plans/`; docs synced in the same pass
 **Authoritative-for:** D23 in `docs/planning/FEATURE_TRIAGE.md` ("Complete the offboarding lifecycle")
 **Created from:** `f605637` (2026-12-29)
 **Spec:** `docs/history/MANAGEMENT_AND_LIFECYCLE.md` §3 (frozen design intent)

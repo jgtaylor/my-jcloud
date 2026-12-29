@@ -2,7 +2,9 @@
 
 > **Status:** REFERENCE · edit in place, keep in sync with code.
 > **Authoritative for:** configuration keys, env overrides, and the container deployment.
-> **Last verified:** 2026-12-29 · commit `8e74707` (main; D21 —
+> **Last verified:** 2026-12-29 · commit `82ee831` (main; D23 —
+> `[retention].default_archive_days` documented in the sample config).
+> Previous: 2026-12-29 · `8e74707` (main; D21 —
 > `[server].lock_timeout_minutes` documented in the sample config).
 > Previous: 2026-12-28 · `54fee9f` (main; web-UI overhaul —
 > `[branding]`, `[admin_logs]`, `[integrations]` documented, Collabora/CODE
@@ -62,6 +64,8 @@ port = 2222
 host_key_path = "/data/ssh_host_ed25519_key"
 
 [retention]
+# Retention window for archived offboarded users (user_archives.retain_until);
+# expired archives are purged by a lazy sweep on admin-page render (D23).
 default_archive_days = 90
 # Days a soft-deleted entry stays in the trashbin before it is purged
 # (lazy purge on trashbin access; trashbin bytes count toward quota).

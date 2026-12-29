@@ -1,8 +1,8 @@
 # STATUS — my-jcloud snapshot
 
-> Living snapshot (≤ 100 lines). Last verified: 2026-12-29 · commit `8e74707`
-> (D21 file locking delivered, gate 296/0/1; production still 0.1.0-27
-> `1bf62e4`). History:
+> Living snapshot (≤ 100 lines). Last verified: 2026-12-29 · commit `82ee831`
+> (D23 offboarding lifecycle delivered, gate 299/0/1; production still
+> 0.1.0-27 `1bf62e4`). History:
 > `history/PROJECT_STATUS.md`, `history/plans/`, `history/reviews/`.
 
 ## Release & production
@@ -20,30 +20,31 @@
   byte-match; login lockout 20/5min.
 - Desktop client (mirall 35.0.7daily) syncing against production
   (0.1.0-27); iOS compatibility preserved (WebDAV + Photos/albums + OCS v2).
+- 0.1.0-28 packaging queued (D21 locking + D23 lifecycle), awaiting user
+  go-ahead.
+
+## D23 offboarding lifecycle (2026-12-29) — DONE
+
+- Plan `e1627be` → implementation `82ee831` (archived to
+  `history/plans/OFFBOARDING_LIFECYCLE_PLAN.md`). State machine
+  `active → offboarding → archived → purged` per MANAGEMENT_AND_LIFECYCLE
+  §3: offboard = suspend (app-password revocation, `OFFBOARD` audit);
+  archive = verified (decompress round-trip) + `.sha256` manifest +
+  `retain_until` + wipe (`ARCHIVE` audit); purge = artifacts deleted →
+  terminal `purged` (`PURGE` audit); lazy retention sweep on admin-page
+  render; `REINDEX` audit row; migration 0018 remaps legacy `offboarded`.
+- Gate at `82ee831`: **299 passed / 0 failed / 1 ignored**, clippy 0
+  warnings, fmt clean, check-docs clean. Reference docs synced in the
+  docs pass (DATABASE_SCHEMA §1/§3/§5, API_SPEC §5, CONFIG_AND_PODMAN
+  `[retention]`).
 
 ## Hardening batch 2 (2026-12-27) — DONE
 
-- Plan + per-item tracker: `history/planning/HARDENING-2026-12-27-BATCH2-PLAN.md`
-  (all rows DONE with hashes). Gate at merge: **207 workspace tests / 0
-  failed**, clippy 0 warnings, fmt clean.
-- dav-core queue (15 items, `19f55f8..53163bf`, merged `0e9526b`): re-index
-  batching + single stat, chunked-quota bypass closed, ServeMode/`Depth`
-  bounds, mtime 400s, saturating pagination, first-wins + warn, index ETag,
-  trashbin cap, symlink seen-set, index drops (migration 0009), SEARCH
-  expression index (0010), photos comment — per-item hashes in the tracker.
-- web-api queue (14 commits, `d996ca8..f3e266f`, merged `f6ad3ef`): N1
-  StagingOutcome (`d996ca8`), N4 token dedupe (`4ee5ea7`),
-  etag_list_matches (`fe5cc61`), S-4 escaping (`9151ae1`), O-8 conditional
-  OCS ETag (`4b09ba8`), O-5 index-resolved shares (`85a68c9`, `4f1d1af`),
-  P-12 flight cap (`4729c9c`), P-13 source cap (`cf754ef`), P-11 body cap +
-  413 (`325658a`), CSRF POST-only logout (`ecc1593`), login rate limiting
-  (`8c12a03`), share-unlock cookie hash (`de92143`), N5 parser cursors
-  (`f3e266f`).
-- Docs slice (`0b97a4c`): API_SPEC Photos/albums rewrite + C-8 `nc-token`
-  note; CLIENT_REFERENCE §10.1; MEDIA_CRATE §3 five→seven items;
-  OPTIMIZATION_CANDIDATES §8 N1–N5 handoff; FOLLOWUPS items 3/8/9/10 closed.
-- The 2026-12-27 audit backlog is delivered except O-7 (parked; deferral
-  recorded in `planning/OPTIMIZATION_CANDIDATES.md`).
+- Plan + tracker: `history/planning/HARDENING-2026-12-27-BATCH2-PLAN.md`
+  (all rows DONE with hashes). dav-core 15 items (`19f55f8..53163bf`,
+  merged `0e9526b`); web-api 14 commits (`d996ca8..f3e266f`, merged
+  `f6ad3ef`); docs slice `0b97a4c`. Gate at merge: **207/0**, clippy 0,
+  fmt clean. Audit backlog delivered except O-7 (parked).
 
 ## Security / client posture
 
@@ -59,35 +60,18 @@
 
 - Plan + tracker: `history/plans/WEBUI-OVERHAUL-2026-12-27-PLAN.md`
   (archived `ffae0cb`; every row DONE with hashes).
-- A1–A10 files-UI queue: `874e460`…`2598bac` (A6 `ca83d96`, A7 `d3c7acd`,
-  A8 `1c6eed4`, A9 `7c271b2`, A10 `2598bac`), merged `5ccce22`.
-- B1–B6 admin-analytics queue: `ae5265a`…`980c096`, merged `13a513d`.
-- Phase 2.1: `&HttpRequest` handler refactor `8a25e1b`.
-- Phase 2.2: telemetry wiring — auth-event capture (web login, Basic auth,
-  share unlock), access-log middleware with `[admin_logs]` kill switch,
-  batched writer (`54fee9f`; gate **264/0/1**, clippy 0, fmt clean).
-- Phase 2.3 / B7: reference-docs sync (`ecfc89b`): DATABASE_SCHEMA §4
-  (migration 0011 DDL), CONFIG_AND_PODMAN `[branding]`/`[admin_logs]`/
-  `[integrations]` + §2b Collabora guide, ARCHITECTURE §6–7.
-- IRL smoke (real debug binary + real config, read-only DB assertions,
-  2026-12-28): **33/33** — admin/user UI surfaces, WebDAV round-trip,
-  upload + `/files/meta`, login bootstrap/wrong-password branches,
-  telemetry rows + middleware kill switch.
-- Packaged + deployed: 0.1.0-26 (`2822677`) on cloud1 2026-12-28 with a
-  verified pre-upgrade DB backup.
-- IRL click-through (0.1.0-26): F-1 `5a99925`, F-2 `e4897d4`, F-3 `8ef6798`,
-  F-4 `76c82d6`+`14f79d8` delivered (gate 269/0/1); F-5 open; see IRL_TESTS.
-- Image-format Batch 1 `8c39ef8` + Batch 2 `621ca83` (IF-1/4/6/7/8, IF-2
-  PSD, IF-5 DNG verified — no new decoder; IF-3 XCF `e4897d4`; plus the
-  EXIF-orientation thumbnail fix): gate 281/0/1, IRL-verified; Batch 3
-  (IF-9/10/11 judgment calls) open.
+- A1–A10 files-UI queue merged `5ccce22`; B1–B6 admin-analytics queue
+  merged `13a513d`; `&HttpRequest` refactor `8a25e1b`; telemetry `54fee9f`;
+  docs sync `ecfc89b`. IRL smoke 33/33. Packaged + deployed 0.1.0-26
+  (`2822677`). IRL click-through F-1…F-4 delivered (`5a99925`, `e4897d4`,
+  `8ef6798`, `76c82d6`+`14f79d8`); image-format Batch 1 `8c39ef8` + Batch 2
+  `621ca83`; Batch 3 (IF-9/10/11) open.
 
-## Backlog (after the web-UI overhaul)
+## Backlog
 
-- FEATURE_TRIAGE (re-prioritised 2026-12-28): DONE D4 (`1adb061`), D12 (`a15a03b`),
-  D13 (`136f8ae`), D14 (`cd0775c`), D16 (`8f35384`), D17 (`188fc23`), D20 (`e2b8f6f`),
-  D21 (`8e74707`), D10 (C-7 `448493d`); queue deploy 0.1.0-28; D19/D22
-  Nice-to-Have; D15 user-closed (`b259bab`); V4 CLOSED 2026-12-28; V5 on hold.
+- FEATURE_TRIAGE: DONE D4, D10, D12–D14, D16, D17, D20, D21 (`8e74707`),
+  D23 (`82ee831`); queue deploy 0.1.0-28; D19/D22 Nice-to-Have; D15
+  user-closed (`b259bab`); V4 CLOSED 2026-12-28; V5 on hold.
 - SECURITY_TRIAGE remainder; dogfood V4 member-removal confirmed (`7cfdc05`).
 - Image-format support backlog: `planning/IMAGE_FORMAT_SUPPORT.md` (IF-*).
 
