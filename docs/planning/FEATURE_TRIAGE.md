@@ -305,9 +305,12 @@ degrades a core feature; the rest fix documented-but-unwired behavior.
   `<oc:checksums>` + `d:quota-used-bytes`/`d:quota-available-bytes`
   emitted on every propstat (unlimited = `-3`), client `OC-Checksum`
   PUT header stored verbatim.
-- **D14. `Overwrite` header on MOVE/COPY** — our always-overwrite MOVE can
-  silently clobber where NC returns 412 (`Overwrite: F` + existing dest).
-  Low-probability sync edge, **UNVERIFIED** impact.
+- **D14. `Overwrite` header on MOVE/COPY** — **DONE** (`cd0775c`):
+  `Overwrite: F` + existing destination → 412 on MOVE and COPY (sabre
+  `Server.php:744-753` parity); absent or any other value overwrites —
+  a lenient parse, a deliberate deviation from sabre's 400 so a
+  malformed header cannot wedge a sync client. The replaced destination's
+  bytes leave `used_bytes` before the new subtree is charged.
 - **D15. Housekeeping** — **DONE** (`f10f4d9` + `a93ee6f`):
   `dav-server`, `actix-files`, `rust-embed` removed from `Cargo.toml`
   (`quick-xml` re-added deliberately by CS1 `05cbd7f` for REPORT parsing);

@@ -2,13 +2,12 @@
 
 > **Status:** REFERENCE · edit in place, keep in sync with code.
 > **Authoritative for:** every HTTP endpoint and its JSON/XML contract.
-> **Last verified:** 2026-12-29 · commit `136f8ae` (main; D13 — propstat
-> emits `<oc:checksums>` + `d:quota-*`; `OC-Checksum` PUT header stored).
-> Previous: 2026-12-29 · `a15a03b` (D12 — the OCS user profile carries
-> `language`, `timezone` and `additional_mail`); `1adb061` (D4 error-code
-> alignment — kind→status table gains `method not allowed` 405,
-> `payload too large` 413, `unsupported media type` 415, `not implemented`
-> 501).
+> **Last verified:** 2026-12-29 · commit `cd0775c` (main; D14 — MOVE/COPY
+> honour `Overwrite: F` → 412 onto existing destinations; the replaced
+> destination's bytes leave quota before the new subtree is charged).
+> Previous: 2026-12-29 · `136f8ae` (D13 — propstat emits `<oc:checksums>`
+> + `d:quota-*`; `OC-Checksum` PUT header stored); `a15a03b` (D12);
+> `1adb061` (D4 error-code alignment).
 
 This document is the authoritative inventory of every HTTP surface `my-jcloud`
 exposes, with request/response details for the endpoints that carry structured
@@ -316,6 +315,11 @@ A download (root file, child file, or folder zip) increments the share's
   `<oc:checksums>` (content `SHA256:<hex>`, omitted when not indexed) and
   `d:quota-used-bytes`/`d:quota-available-bytes` (unlimited = `-3`); a
   client `OC-Checksum` PUT header is stored verbatim (D13, `136f8ae`).
+  MOVE/COPY honour the sabre `Overwrite` header: `Overwrite: F` onto an
+  existing destination answers 412; absence or any other value overwrites
+  (lenient parse — a deliberate deviation from sabre's 400 so a malformed
+  header cannot wedge a sync client), and the replaced destination's bytes
+  leave `used_bytes` before the new subtree is charged (D14, `cd0775c`).
   GET additionally accepts
   a stateless `nc-token` query token for headerless players (see
   `docs/reference/CLIENT_REFERENCE.md` §10.1): the token is verified

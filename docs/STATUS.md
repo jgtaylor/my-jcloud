@@ -84,10 +84,10 @@
 
 ## Backlog (after the web-UI overhaul)
 
-- FEATURE_TRIAGE (re-prioritised 2026-12-28): DONE D4 (`1adb061`),
-  D12 (`a15a03b`), D13 (`136f8ae`), D10 (C-7 `448493d`); active queue
-  D14–D17, D20–D21, then deploy 0.1.0-28; D19/D22 Nice-to-Have; D15
-  user-closed (`b259bab`); V4 CLOSED 2026-12-28 (Apache2 stays); V5 on hold.
+- FEATURE_TRIAGE (re-prioritised 2026-12-28): DONE D4 (`1adb061`), D12 (`a15a03b`),
+  D13 (`136f8ae`), D14 (`cd0775c`), D10 (C-7 `448493d`); active queue D16–D17,
+  D20–D21, then deploy 0.1.0-28; D19/D22 Nice-to-Have; D15 user-closed
+  (`b259bab`); V4 CLOSED 2026-12-28 (Apache2 stays); V5 on hold.
 - SECURITY_TRIAGE remainder; dogfood V4 member-removal confirmed (`7cfdc05`).
 - Image-format support backlog: `planning/IMAGE_FORMAT_SUPPORT.md` (IF-*).
 
