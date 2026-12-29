@@ -1068,3 +1068,46 @@ five. Real-tree fixtures committed under `tests/fixtures/`.
 - Batch 2 complete. Batch 3 (IF-9 AI MSRV decision, IF-11 PXM research,
   IF-10 EPS/Ghostscript) remains; 0.1.0-27 packaging carries F-1…F-4 +
   Batch 1 + Batch 2.
+
+## 2026-12-29 — Android IRL round 1 (nextcloud/android 35.1.1) — research pass
+
+- Build under test: my-jcloud 0.1.0-29 (cloud1, deployed+verified
+  2026-12-29), tree `9e48ba4`. Client: nextcloud/android 35.1.1
+  (android-library 2.27.1), identity bob@papertigerautomatons.ch,
+  client 192.168.1.2.
+- User report (verbatim): "go ahead and start your android client api
+  research - you need to know all the endpoints, all the methods, all the
+  return/error codes, etc.  Create a cheat sheet for yourself - improve it
+  as you go - consider this deep-research - in the end, you should have
+  enough TERSE, DENSE, short cheets that you can keep them in mind as you
+  work. You were born a rust expert, now you need to become an expert on
+  the latest Nextcloud server, and the Android Nextcloud Client."
+- Evidence: server journal `/tmp/android-test-journal.log` (475 client-UA
+  lines); client log `~/Nextcloud/android-client-logs.txt` (9313 lines).
+- Findings (recorded, not implemented) — full contract research in
+  `ANDROID_CLIENT_API_RESEARCH.md` (repo root):
+  - W-1 walled-garden `GET /index.php/204` → 404 ×33 → uploads gated
+    `NO_NETWORK_CONNECTION` (0 PUTs; client log 1322-1502). Root cause:
+    route absent (`src/main.rs`). Fix direction: register
+    `GET /index.php/204` → 204 + empty body.
+  - W-2 capabilities `files_sharing.public.expire_date` lacks `enabled` →
+    client unguarded `getBoolean` → JSONException → `E Exception while
+    getting capabilities` ×~10 (client log 173,237,323,…). Root cause
+    verified: `GetCapabilitiesRemoteOperation.java` parseResponse
+    expire_date block; `src/api/ocs.rs` `capabilities_payload`. Fix
+    direction: add `enabled:true` (JSON+XML arms).
+  - W-3 sharees returns flat array (no OCS envelope) → `E Exception while
+    getting users/groups` ×3 (client log 5227,5231,5235). Fix direction:
+    `ocs.data.exact{users,groups,remotes,remote_groups,emails}`+`data{…}`.
+  - W-4 `GET shares` XML data empty → `Got 0 shares` ×4 (client log 5157);
+    `GET shares/{id}` missing → 405 (`UNHANDLED_HTTP_CODE: 405`, client log
+    197). Fix direction: full `<element>` XML + GET route.
+  - W-5 notifications list 404 ×26; recommendations 404 ×24; `DELETE push`
+    405 ×1; user_status absent. Fix direction: add routes.
+  - W-6 proxy register `E` ×many (`RegisterAccountDeviceForProxyOperation`,
+    client log 199,310,533,1027,1107). Mechanism UNVERIFIED.
+  - W-7 albums double-segment `PROPFIND /photos/bob/albums/albums` 404 ×4.
+    UNVERIFIED cause.
+- Test-plan results (T0–T7) recorded in
+  `docs/planning/ANDROID_CLIENT_TEST_PLAN.md`: T0 PASS, T1 PASS, T2 FAIL
+  (W-1), T3/T4/T6 NOT RUN (no evidence), T5 PARTIAL (W-3/W-4), T7 recorded.

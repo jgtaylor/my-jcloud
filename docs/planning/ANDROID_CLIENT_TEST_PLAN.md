@@ -137,11 +137,11 @@ fed into FEATURE_TRIAGE / CLIENT_API_GAPS.
 
 | Phase | Result | Evidence / divergence |
 |-------|--------|-----------------------|
-| T0    |        |                       |
-| T1    |        |                       |
-| T2    |        |                       |
-| T3    |        |                       |
-| T4    |        |                       |
-| T5    |        |                       |
-| T6    |        |                       |
-| T7    |        |                       |
+| T0    | PASS | Login Flow v2 completed 17:05:02; status.php 200; cloud/user 200 ×33; existence check /files/bob/ 207. Divergence: capabilities parse exception (R-2) — non-blocking. |
+| T1    | PASS | HEAD /files/bob 200 ×77; PROPFIND /files/bob/ 207 ×42; "Synchronized /: 207 (success)". |
+| T2    | FAIL | 0 PUTs; GET /index.php/204 404 ×33 → NO_NETWORK_CONNECTION (client log 1322-1502). Root cause R-1 (walled-garden route absent). |
+| T3    | NOT RUN | No DAV GETs in journal; uploads blocked first (T2). |
+| T4    | NOT RUN | No MOVE/COPY/DELETE file ops; only MKCOL 201 ×6 / 409 ×3 (folder creation). |
+| T5    | PARTIAL | GET shares 200 ×4 ("Got 0 shares", R-4); sharees 200 ×3 ("Exception while getting users/groups", R-3). |
+| T6    | NOT RUN | No direct evidence (repeated auth cycles cloud/user ×33). |
+| T7    | RECORDED | notifications 404 ×26, recommendations 404 ×24, DELETE push 405, albums double-segment 404 ×4, SEARCH 207 ×6, proxy register E ×many. See ANDROID_CLIENT_API_RESEARCH.md. |
