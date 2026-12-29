@@ -2,11 +2,11 @@
 
 > **Status:** REFERENCE · edit in place, keep in sync with code.
 > **Authoritative for:** every HTTP endpoint and its JSON/XML contract.
-> **Last verified:** 2026-12-29 · commit `1adb061` (main; D4 error-code
-> alignment — kind→status table gains `method not allowed` 405,
-> `payload too large` 413, `unsupported media type` 415, `not
-> implemented` 501). Earlier: 2026-12-27 · `f6ad3ef` (batch-2 docs slice
-> — Photos/albums line rewritten, C-8 `nc-token` documented).
+> **Last verified:** 2026-12-29 · commit `a15a03b` (main; D12 — the OCS
+> user profile carries `language`, `timezone` and `additional_mail`).
+> Earlier: 2026-12-29 · `1adb061` (D4 error-code alignment — kind→status
+> table gains `method not allowed` 405, `payload too large` 413,
+> `unsupported media type` 415, `not implemented` 501).
 
 This document is the authoritative inventory of every HTTP surface `my-jcloud`
 exposes, with request/response details for the endpoints that carry structured
@@ -407,9 +407,14 @@ A download (root file, child file, or folder zip) increments the share's
   (`IRequest::getFormat`): `?format=json|xml` wins, else the first
   `application/<suffix>` entry of the `Accept` header, else XML. The JSON
   payload carries what NextcloudKit's `getUserProfile(json:)` decodes
-  (`display-name`, `id`, `email`, `enabled`, `groups`, and the quota keys
+  (`display-name`, `id`, `email`, `enabled`, `groups`, `language`,
+  `timezone`, `additional_mail` — an array — and the quota keys
   `free`/`used`/`total`/`relative`/`quota`) — the official mobile clients
   send `Accept: application/json` and parse the body as JSON unconditionally.
+  `language`/`timezone` are always present (empty string when unset);
+  `additional_mail` is omitted when empty (XML mirrors the `groups`
+  `<element>` pattern). Settable by the user via
+  `POST /settings/profile`.
 - `/ocs/v1.php|v2.php/cloud/users/{user_id}` — per-user metadata (same
   profile shape); the official clients call it right after login to refresh
   the stored profile. Visibility mirrors the real server: admins read any

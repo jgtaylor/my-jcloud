@@ -293,11 +293,12 @@ degrades a core feature; the rest fix documented-but-unwired behavior.
   shape the iOS client actually sends, which previously answered 400 and
   left the app spinning at `/login/v2`. The legacy query-style approval
   route stays registered so in-flight sessions survive the change.
-- **D12. More OCS user fields** — `groups`, `language`, `timezone`,
-  `additional_mail`, quota `quota` percentage key. — **partial**
-  (re-verified at `388b3e1`): `groups` + the quota percentage keys
-  (`free`/`used`/`total`/`relative`/`quota`) are emitted (`src/api/ocs.rs`,
-  `d1dd158`); `language`, `timezone`, `additional_mail` still missing.
+- **D12. More OCS user fields** — **DONE** (`a15a03b`): `groups` + the
+  quota percentage keys (`free`/`used`/`total`/`relative`/`quota`) were
+  already emitted (`src/api/ocs.rs`, `d1dd158`); `language`, `timezone`
+  and `additional_mail` (JSON-array storage, `<element>` XML / JSON array
+  output, self-service `POST /settings/profile` setter with validation and
+  audit diff, migration 0012) landed in `a15a03b`.
 - **D13. `oc:checksums`, `oc:quota-*` PROPFIND properties** — client
   tolerates absence; transmission checksum verification would use the
   former.

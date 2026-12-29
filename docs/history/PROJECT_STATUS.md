@@ -1114,7 +1114,7 @@ not fixed. Workspace 85→95.
 | V2 | Android Login Flow without spurious alert (M9) | Not yet run |
 | V3 | UNVERIFIED-items list (extendedSupport readers, Android capability-parse failure semantics, `webdav-root` consumers, `files.locking` origin, 424 semantics) | Carried; none block MVP |
 
-### 4.2 Remaining protocol hardening (7 of D1–D15)
+### 4.2 Remaining protocol hardening (6 of D1–D15)
 
 | Item | One-liner | Impact |
 | --- | --- | --- |
@@ -1125,7 +1125,7 @@ not fixed. Workspace 85→95.
 | D9 | ETag granularity (same-second same-size rewrite collision) | Medium — known correctness limit; change counter or ctime |
 | D10 | `Depth: infinity` recursion | Low-Medium — desktop uses Depth: 1; third-party tools may need it |
 | D11 | Login Flow niceties (TTL 1200 s, 128-char tokens, path-style URLs) | Very low — byte-parity only |
-| D12 | More OCS user fields (groups, language, timezone, quota %) | Low |
+| ~~D12~~ | ~~More OCS user fields (groups, language, timezone, quota %)~~ ✅ (`a15a03b` — language/timezone/additional_mail columns + OCS emission + profile setter) | Done |
 | D13 | `oc:checksums`, `oc:quota-*` PROPFIND properties | Low — client tolerates absence |
 | D14 | `Overwrite` header on MOVE/COPY (412 semantics) | Low — rare sync edge |
 | D15 | ~~Housekeeping: drop unused deps, create `docs/reference/API_SPEC.md`~~ ✅ (2026-12-18); remaining: align AGENTS.md tech-stack claims | Hygiene |
@@ -1264,7 +1264,8 @@ rejection remain) · D25 `app_passwords.last_used_at` hygiene.
 - [ ] **D11** Login Flow byte-parity niceties (TTL 1200 s, 128-char tokens, `/login/v2/flow/<token>` path style).
 - [ ] **D13** `oc:checksums` (sha256 of content) + `oc:quota-*` properties.
 - [ ] **D14** `Overwrite: F` header support on MOVE/COPY → 412.
-- [ ] **D12** OCS user fields: groups, language, timezone, quota percentage.
+- [x] **D12** OCS user fields: groups, language, timezone, quota percentage
+  (done 2026-12-29, `a15a03b`).
 
 ### P3 — product features (nice-to-haves, pick by value)
 - [ ] **D23** Complete offboarding lifecycle (offboarding → archived → purged state machine; wipe-after-archive; `retain_until`; checksum manifest; audit rows).
@@ -1309,7 +1310,7 @@ rejection remain) · D25 `app_passwords.last_used_at` hygiene.
 | Web UI | ~97% | Tree view/detail/context menu/DnD upload/editor (§2.6d); trashbin (§2.6g); shared-links panels (§2.6q); live-verified at 100k-file scale by the user 2026-12-19 (§2.6t); move missing (§4.4) |
 | rsync-over-SSH | ~97% | Working + indexed on disconnect; absolute/`~` remote paths rewritten into the jail (§2.6v); D24 remainder (`--safe-links`, quota pre-check) pending |
 | Deployment (Caddy/Authelia/Podman) | ~100% | Templates + Containerfile + compose; no known gaps |
-| Protocol hardening (D1–D15) | ~60% | D1–D8 done (+D15 mostly); 6 items remain, mostly low-impact |
+| Protocol hardening (D1–D15) | ~65% | D1–D8 + D12 done (+D15 mostly); 5 items remain, mostly low-impact |
 | Product features (D16–D25) | ~7% | Trashbin (D1) + upload staging (D8) landed; 8 items remain |
 | Verification plan | 0/3 | V1 unblocked — client login flow works, connection-check blockers fixed (§2.6u); awaiting a successful sync-session retry |
 
