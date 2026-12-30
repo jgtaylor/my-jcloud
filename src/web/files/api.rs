@@ -15,6 +15,7 @@ use crate::{
 
 use super::{
     DirQuery, FileQuery, editor::EDIT_MAX_BYTES, editor::is_textual, mtime_epoch, resolve_dir,
+    shares::InternalShareJson,
 };
 
 #[derive(serde::Serialize)]
@@ -340,6 +341,13 @@ struct MetaJson {
     internal_share_count: i64,
     /// A6: active (unexpired) public link shares pointing at this entry.
     external_share_count: i64,
+    /// Direct children one level deep — directories only, `0` for files.
+    /// Counted from the filesystem so children the index hasn't seen still
+    /// count (matches what the tree lists).
+    child_count: i64,
+    /// Internal (user/group) shares on this entry, owner view — the details
+    /// pane lists these alongside the public links.
+    internal_shares: Vec<InternalShareJson>,
 }
 
 /// `GET /files/meta?file=<rel>` — everything the detail pane shows for one
@@ -409,6 +417,38 @@ pub async fn meta_json(
             .fetch_one(pool.get_ref())
             .await?;
         }
+
+        // Direct children one level deep — directories only. Counted from
+        // the filesystem (not the index) so it matches what the tree lists,
+        // including children the index hasn't seen.
+        let child_count: i64 = if is_dir {
+            std::fs::read_dir(&abs)
+                .map(|rd| rd.filter_map(|e| e.ok()).count())
+                .unwrap_or(0) as i64
+        } else {
+            0
+        };
+
+        // Internal (user/group) shares on this entry, owner view — the
+        // details pane lists them alongside the public links. Same query the
+        // Share modal uses; empty when the entry isn't indexed.
+        let internal_shares: Vec<InternalShareJson> = match indexed_row.as_ref() {
+            Some((file_id, _)) => {
+                sqlx::query_as(
+                    "SELECT s.id, s.target_type, s.target_id, s.permission, \
+                 s.expires_at, s.created_at, \
+                 COALESCE(u.display_name, g.name, s.target_id) AS target_name \
+                 FROM internal_shares s \
+                 LEFT JOIN users u ON s.target_type = 'user' AND u.id = s.target_id \
+                 LEFT JOIN groups g ON s.target_type = 'group' AND g.id = s.target_id \
+                 WHERE s.file_id = ? ORDER BY s.created_at",
+                )
+                .bind(file_id)
+                .fetch_all(pool.get_ref())
+                .await?
+            }
+            None => Vec::new(),
+        };
 
         let shares: Vec<ShareJson> = match indexed_row {
             Some((file_id, _)) => {
@@ -501,6 +541,8 @@ pub async fn meta_json(
             wopi_reason,
             internal_share_count,
             external_share_count,
+            child_count,
+            internal_shares,
         })
     }
     .await;

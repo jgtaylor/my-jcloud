@@ -304,12 +304,8 @@
                     self.selectedRel = row.rel;
                     self.selectedRels = [row.rel];
                     self.selAnchor = row.rel;
-                    if (row.is_dir) {
-                        self.details = null;
-                        self.detailsError = '';
-                    } else {
-                        self.selectFile(row.rel);
-                    }
+                    // 0.1.0-36: directories load the details pane too.
+                    self.selectFile(row.rel);
                     self.$nextTick(function () {
                         var rows = document.querySelectorAll('#tree-pane [role="treeitem"]');
                         for (var j = 0; j < rows.length; j++) {
@@ -794,12 +790,9 @@
                 this.selectedRel = node.rel;
                 this.selectedRels = [node.rel];
                 this.selAnchor = node.rel;
-                if (node.is_dir) {
-                    this.details = null;
-                    this.detailsError = '';
-                } else {
-                    this.selectFile(node.rel);
-                }
+                // 0.1.0-36: directories load the details pane too (child
+                // count, shares, inode) — selection no longer blanks it.
+                this.selectFile(node.rel);
             },
 
             // T1 Ctrl/Cmd+click: toggle one row in the selection. The
@@ -817,7 +810,7 @@
                         : null;
                 }
                 var primary = this.selectedRel ? this.findNode(this.selectedRel) : null;
-                if (primary && !primary.is_dir) {
+                if (primary) {
                     this.selectFile(primary.rel);
                 } else {
                     this.details = null;
@@ -846,12 +839,8 @@
                 });
                 this.selectedRel = node.rel;
                 if (!this.selAnchor) this.selAnchor = node.rel;
-                if (node.is_dir) {
-                    this.details = null;
-                    this.detailsError = '';
-                } else {
-                    this.selectFile(node.rel);
-                }
+                // 0.1.0-36: directories load the details pane too.
+                this.selectFile(node.rel);
             },
 
             // Double click: folders change the browsing root; files open
@@ -1489,12 +1478,8 @@
                     this.selectedRel = node.rel;
                     this.selectedRels = [node.rel];
                     this.selAnchor = node.rel;
-                    if (node.is_dir) {
-                        this.details = null;
-                        this.detailsError = '';
-                    } else {
-                        this.selectFile(node.rel);
-                    }
+                    // 0.1.0-36: directories load the details pane too.
+                    this.selectFile(node.rel);
                 }
                 this.menu.target = node;
                 var x = event.clientX;

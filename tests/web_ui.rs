@@ -2190,6 +2190,16 @@ async fn upload_directory_tree_preserves_structure() {
         dir_meta["indexed"].as_bool().unwrap(),
         "intermediate dir indexed"
     );
+    // 0.1.0-36: the details pane reports a directory's direct children.
+    assert_eq!(
+        dir_meta["child_count"].as_i64(),
+        Some(1),
+        "Photos/2024 has exactly one direct child (beach.jpg)"
+    );
+    assert!(
+        dir_meta["internal_shares"].as_array().unwrap().is_empty(),
+        "no internal shares on a fresh directory"
+    );
 
     // Empty folder is indexed too.
     let (status, body) = http(
@@ -2206,6 +2216,12 @@ async fn upload_directory_tree_preserves_structure() {
     assert!(
         empty_meta["indexed"].as_bool().unwrap(),
         "empty folder indexed"
+    );
+    // 0.1.0-36: an empty folder reports zero children.
+    assert_eq!(
+        empty_meta["child_count"].as_i64(),
+        Some(0),
+        "empty folder reports zero children"
     );
 
     server._handle.abort();

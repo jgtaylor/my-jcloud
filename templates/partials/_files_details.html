@@ -57,12 +57,24 @@
             <dl class="flex flex-col gap-gutter-sm">
                 <div class="flex items-baseline justify-between gap-gutter-md">
                     <dt class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Type</dt>
-                    <dd class="font-body text-body-sm text-light-on-surface dark:text-dark-on-surface truncate" :title="details.mime" x-text="details.mime"></dd>
+                    <dd class="font-body text-body-sm text-light-on-surface dark:text-dark-on-surface truncate" :title="details.mime" x-text="details.is_dir ? 'Directory' : details.mime"></dd>
                 </div>
-                <div class="flex items-baseline justify-between gap-gutter-md">
-                    <dt class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Size</dt>
-                    <dd class="font-mono text-mono-sm tabular-nums text-light-on-surface dark:text-dark-on-surface" x-text="details.size_display + ' (' + details.size + ' bytes)'"></dd>
-                </div>
+                <template x-if="!details.is_dir">
+                    <div class="flex items-baseline justify-between gap-gutter-md">
+                        <dt class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Size</dt>
+                        <dd class="font-mono text-mono-sm tabular-nums text-light-on-surface dark:text-dark-on-surface" x-text="details.size_display + ' (' + details.size + ' bytes)'"></dd>
+                    </div>
+                </template>
+                {# 0.1.0-36: directories report their direct children one
+                   level deep; the Cyber Dead skin labels it SUB-NODES. #}
+                <template x-if="details.is_dir">
+                    <div class="flex items-baseline justify-between gap-gutter-md">
+                        <dt class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                            <span class="cd-hide">Children</span><span class="cd-only">Sub-nodes</span>
+                        </dt>
+                        <dd class="font-mono text-mono-sm tabular-nums text-light-on-surface dark:text-dark-on-surface" x-text="details.child_count"></dd>
+                    </div>
+                </template>
                 <div class="flex items-baseline justify-between gap-gutter-md">
                     <dt class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Modified</dt>
                     <dd class="font-body text-body-sm text-light-on-surface dark:text-dark-on-surface" :title="details.mtime_iso" x-text="fmtTime(details.mtime)"></dd>
@@ -77,11 +89,15 @@
                         <dd class="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate max-w-[200px]" :title="details.etag" x-text="details.etag"></dd>
                     </div>
                 </template>
+                <div class="flex items-baseline justify-between gap-gutter-md">
+                    <dt class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Inode</dt>
+                    <dd class="font-mono text-mono-sm tabular-nums text-light-on-surface dark:text-dark-on-surface" x-text="details.inode"></dd>
+                </div>
             </dl>
 
             <!-- Actions -->
             <div class="flex flex-wrap gap-gutter-sm">
-                <button type="button" @click="downloadSelected()" class="mech-key mech-key-sm inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-gutter-xs rounded border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low font-label text-label-md transition-colors duration-[100ms] ease-state-change">
+                <button type="button" x-show="!details.is_dir" @click="downloadSelected()" class="mech-key mech-key-sm inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-gutter-xs rounded border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low font-label text-label-md transition-colors duration-[100ms] ease-state-change">
                     <span class="material-symbols-outlined text-[16px]" aria-hidden="true">download</span>Download
                 </button>
                 <button type="button" @click="openShareDialog(details)" class="mech-key mech-key-sm inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-gutter-xs rounded border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low font-label text-label-md transition-colors duration-[100ms] ease-state-change">
@@ -90,7 +106,7 @@
                 <button type="button" x-show="details.editable && !details.too_large" @click="editSelected()" :title="details.too_large ? 'File is too large to edit — download it instead' : ''" class="mech-key mech-key-sm inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-gutter-xs rounded border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low font-label text-label-md transition-colors duration-[100ms] ease-state-change">
                     <span class="material-symbols-outlined text-[16px]" aria-hidden="true">edit</span>Edit
                 </button>
-                <button type="button" @click="openLightbox(details)" title="Open the pop-out lightbox" class="mech-key mech-key-sm inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-gutter-xs rounded border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low font-label text-label-md transition-colors duration-[100ms] ease-state-change">
+                <button type="button" x-show="!details.is_dir" @click="openLightbox(details)" title="Open the pop-out lightbox" class="mech-key mech-key-sm inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-gutter-xs rounded border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low font-label text-label-md transition-colors duration-[100ms] ease-state-change">
                     <span class="material-symbols-outlined text-[16px]" aria-hidden="true">play_circle</span>Preview
                 </button>
                 <button type="button" @click="deleteSelected()" class="mech-key-danger mech-key-sm inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-gutter-xs rounded border border-light-outline-variant dark:border-dark-outline-variant text-light-error dark:text-dark-error hover:bg-light-error-container dark:hover:bg-dark-error-container font-label text-label-md transition-colors duration-[100ms] ease-state-change">
@@ -133,6 +149,29 @@
                             </template>
                             <span class="tabular-nums" x-text="share.download_count + ' download' + (share.download_count === 1 ? '' : 's')"></span>
                         </div>
+                    </div>
+                </template>
+            </div>
+
+            {# 0.1.0-36: internal (user/group) shares — the owner view the
+               details pane lists alongside the public links. #}
+            <div class="flex flex-col gap-gutter-sm">
+                <h3 class="font-label text-label-lg text-light-on-surface dark:text-dark-on-surface">
+                    Shared with users &amp; groups <span class="tabular-nums" x-text="details.internal_shares.length"></span>
+                </h3>
+                <template x-if="details.internal_shares.length === 0">
+                    <p class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">No user or group shares yet.</p>
+                </template>
+                <template x-for="ishare in details.internal_shares" :key="ishare.id">
+                    <div class="rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low p-gutter-md flex flex-col gap-gutter-xs">
+                        <div class="flex items-center gap-gutter-xs">
+                            <span class="material-symbols-outlined text-[16px] text-light-on-surface-variant dark:text-dark-on-surface-variant" aria-hidden="true" x-text="ishare.target_type === 'group' ? 'group' : 'person'"></span>
+                            <span class="font-body text-body-sm text-light-on-surface dark:text-dark-on-surface truncate flex-1 min-w-0" x-text="ishare.target_name"></span>
+                            <span class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant" x-text="ishare.permission === 'write' ? 'Read & Write' : 'Read'"></span>
+                        </div>
+                        <template x-if="ishare.expires_at">
+                            <p class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant" x-text="'Expires ' + fmtDate(ishare.expires_at)"></p>
+                        </template>
                     </div>
                 </template>
             </div>

@@ -291,9 +291,11 @@ pub struct SharesForQuery {
     file: String,
 }
 
-/// One internal share row for the owner's Share modal.
+/// One internal share row for the owner's Share modal. `pub(crate)` so the
+/// details-pane metadata endpoint (`api::meta_json`) can reuse the exact
+/// same shape.
 #[derive(serde::Serialize, sqlx::FromRow)]
-struct InternalShareJson {
+pub(crate) struct InternalShareJson {
     id: String,
     target_type: String,
     target_id: String,
