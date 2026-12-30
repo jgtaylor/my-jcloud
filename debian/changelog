@@ -1,3 +1,23 @@
+my-jcloud (0.1.0-35) unstable; urgency=medium
+
+  * Re-index optimisation (7f1ce4f), on top of 0.1.0-34. The admin
+    re-index held one SQLite transaction for the whole tree walk —
+    including a full SHA-256 of every file — so concurrent writers
+    (telemetry, POST /files/share) blocked on the 5s busy_timeout and
+    failed; a whole-user re-index ran 401s and a drop-box share timed
+    out behind it. sync_subtree now commits per batch and reopens a
+    short transaction (write lock held only during the fast upsert),
+    reuses the stored checksum when size+mtime are unchanged, and the
+    bottom-up ETag pass runs in its own short transaction. POST
+    /admin/reindex takes an optional `user` field to rebuild one user,
+    and the Users table gains a per-user Re-index button. create_share
+    auto-indexes the shared path on demand, so a link can be made for an
+    entry the index hasn't seen instead of 404. Gate at 7f1ce4f: 306
+    passed / 0 failed / 1 ignored (cargo test --workspace), clippy 0,
+    fmt clean.
+
+ -- Hermes Agent <hermes-agent@nousresearch.com>  Wed, 30 Dec 2026 19:10:32 +0100
+
 my-jcloud (0.1.0-34) unstable; urgency=medium
 
   * File-tree polish (6d57205), on top of 0.1.0-33: the share badge —
