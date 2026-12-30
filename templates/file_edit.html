@@ -84,6 +84,10 @@
         <label for="editor-content" class="sr-only">File content</label>
         <textarea id="editor-content" spellcheck="false" autocomplete="off"
                   class="w-full min-h-[60vh] resize-y px-gutter-lg py-gutter-lg bg-transparent font-mono text-mono-sm leading-relaxed text-light-on-surface dark:text-dark-on-surface focus:outline-none">{{ content }}</textarea>
+        {# T5: ACE (code) / CodeMirror (markdown) host. Hidden until a CDN
+           editor initialises successfully; the textarea above stays as the
+           no-JS / CDN-failure fallback and keeps the save flow working. #}
+        <div id="editor-host" class="hidden w-full" aria-hidden="true"></div>
     </div>
     <p class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
         Press <kbd class="px-1 py-0.5 rounded border border-light-outline-variant dark:border-dark-outline-variant font-mono text-mono-sm">Ctrl</kbd>+<kbd class="px-1 py-0.5 rounded border border-light-outline-variant dark:border-dark-outline-variant font-mono text-mono-sm">S</kbd> to save. Saving refreshes the file's ETag so sync clients pick the change up.
@@ -103,9 +107,141 @@
         if (!rel || !contentEl) return;
         var original = contentEl.value;
 
+        // ----- T5: ACE (code) + CodeMirror (markdown) -----
+        // Code files open in ACE with a per-extension mode, markdown in
+        // CodeMirror 5. Both load lazily from cdnjs (the same no-bundler
+        // pattern as the Tailwind/HTMX/Alpine CDN tags in base.html); if
+        // anything fails the textarea stays and the save flow is unchanged.
+        var ACE_BASE = 'https://cdnjs.cloudflare.com/ajax/libs/ace/1.36.5';
+        var CM_BASE = 'https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16';
+        // The CodeMirror markdown mode tokenises formatting with `marked`.
+        var MARKED_URL = 'https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js';
+        // Extensions the server accepts for editor saves (editor.rs),
+        // mapped to ACE modes; everything else keeps the textarea.
+        var ACE_MODES = {
+            txt: 'text', log: 'text', csv: 'text', tsv: 'text', rst: 'text',
+            cfg: 'ini', conf: 'ini', ini: 'ini',
+            json: 'json', xml: 'xml', html: 'html', css: 'css',
+            yml: 'yaml', yaml: 'yaml', toml: 'toml',
+            js: 'javascript', ts: 'typescript',
+            py: 'python', rs: 'rust', go: 'golang', java: 'java',
+            c: 'c_cpp', cpp: 'c_cpp', h: 'c_cpp', hpp: 'c_cpp',
+            sh: 'sh', sql: 'sql', php: 'php', rb: 'ruby',
+            pl: 'perl', pm: 'perl',
+        };
+        var MARKDOWN_EXTS = { md: true, markdown: true };
+
+        var name = rel.slice(rel.lastIndexOf('/') + 1);
+        var ext = name.slice(name.lastIndexOf('.') + 1).toLowerCase();
+        var editor = null; // ACE instance
+        var cm = null;     // CodeMirror instance
+
+        // Single read path for the current buffer, whichever editor won.
+        function getValue() {
+            if (editor) return editor.getValue();
+            if (cm) return cm.getValue();
+            return contentEl.value;
+        }
+
+        function isDark() {
+            return document.documentElement.classList.contains('dark');
+        }
+
+        function applyTheme() {
+            if (editor) {
+                editor.setTheme(isDark() ? 'ace/theme/twilight' : 'ace/theme/textmate');
+            }
+            if (cm) {
+                cm.setOption('theme', isDark() ? 'material-darker' : 'default');
+            }
+        }
+
+        function loadScript(url) {
+            return new Promise(function (resolve, reject) {
+                var s = document.createElement('script');
+                s.src = url;
+                s.onload = resolve;
+                s.onerror = function () { reject(new Error('failed to load ' + url)); };
+                document.head.appendChild(s);
+            });
+        }
+
+        function loadCss(url) {
+            return new Promise(function (resolve, reject) {
+                var l = document.createElement('link');
+                l.rel = 'stylesheet';
+                l.href = url;
+                l.onload = resolve;
+                l.onerror = function () { reject(new Error('failed to load ' + url)); };
+                document.head.appendChild(l);
+            });
+        }
+
+        function activate() {
+            contentEl.style.display = 'none';
+            var host = document.getElementById('editor-host');
+            host.classList.remove('hidden');
+            host.style.height = '60vh';
+        }
+
+        function initAce() {
+            var host = document.getElementById('editor-host');
+            editor = ace.edit(host);
+            editor.session.setValue(original, -1);
+            editor.session.setMode('ace/mode/' + (ACE_MODES[ext] || 'text'));
+            editor.setOptions({
+                useWorker: false,
+                fontSize: 13,
+                tabSize: 4,
+                useSoftTabs: true,
+            });
+            editor.on('change', markDirty);
+            applyTheme();
+            activate();
+        }
+
+        function initCm() {
+            var host = document.getElementById('editor-host');
+            cm = CodeMirror(host, {
+                value: original,
+                mode: 'markdown',
+                lineNumbers: true,
+                lineWrapping: true,
+            });
+            cm.on('change', markDirty);
+            applyTheme();
+            activate();
+        }
+
+        if (MARKDOWN_EXTS[ext]) {
+            Promise.all([
+                loadScript(CM_BASE + '/codemirror.min.js'),
+                loadCss(CM_BASE + '/codemirror.min.css'),
+                loadCss(CM_BASE + '/theme/material-darker.min.css'),
+                loadScript(CM_BASE + '/mode/markdown/markdown.min.js'),
+                loadScript(MARKED_URL),
+            ]).then(initCm).catch(function () { /* textarea fallback */ });
+        } else if (ACE_MODES[ext]) {
+            Promise.all([
+                loadScript(ACE_BASE + '/ace.js'),
+                loadScript(ACE_BASE + '/theme-textmate.js'),
+                loadScript(ACE_BASE + '/theme-twilight.js'),
+                // A missing mode file must not sink the editor — ACE stays
+                // in its default text mode.
+                loadScript(ACE_BASE + '/mode-' + ACE_MODES[ext] + '.js')
+                    .catch(function () { /* text mode fallback */ }),
+            ]).then(initAce).catch(function () { /* textarea fallback */ });
+        }
+
+        // Editor theme follows the document dark class live.
+        new MutationObserver(applyTheme).observe(document.documentElement, {
+            attributes: true,
+            attributeFilter: ['class'],
+        });
+
         function markDirty() {
             if (!statusEl) return;
-            statusEl.textContent = contentEl.value !== original ? 'Unsaved changes' : 'Saved';
+            statusEl.textContent = getValue() !== original ? 'Unsaved changes' : 'Saved';
         }
         contentEl.addEventListener('input', markDirty);
 
@@ -120,7 +256,7 @@
                     'Accept': 'application/json',
                 },
                 body: 'file=' + encodeURIComponent(rel) +
-                      '&content=' + encodeURIComponent(contentEl.value),
+                      '&content=' + encodeURIComponent(getValue()),
             })
                 .then(function (res) {
                     return res.json().catch(function () { return null; }).then(function (data) {
@@ -140,7 +276,7 @@
                         }
                         throw new Error(msg || ('HTTP ' + out.status));
                     }
-                    original = contentEl.value;
+                    original = getValue();
                     if (statusEl) {
                         statusEl.textContent = out.data && out.data.size
                             ? 'Saved (' + out.data.size + ' bytes)'
@@ -164,7 +300,7 @@
         });
         // Warn on closing the tab with unsaved edits.
         window.addEventListener('beforeunload', function (event) {
-            if (contentEl.value !== original) {
+            if (getValue() !== original) {
                 event.preventDefault();
                 event.returnValue = '';
             }

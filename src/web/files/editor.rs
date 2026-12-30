@@ -85,6 +85,8 @@ pub(crate) fn is_textual(name: &str, mime: &str) -> bool {
                     | "sql"
                     | "php"
                     | "rb"
+                    | "pl"
+                    | "pm"
             )
         )
 }
