@@ -21,14 +21,13 @@ docs/
 │   └── TESTING_CHECKLISTS.md
 ├── planning/                    ← active backlogs & uncompleted plans only
 │   ├── OPEN_ITEMS.md            (consolidated open backlog — single source of open items)
-│   ├── FILETREE_UX_PLAN.md      (multi-select/sort/dates/upload button/code editors — in execution)
 │   └── ANDROID_CLIENT_TEST_PLAN.md (first on-device Android testing — user review pending)
 ├── history/                     ← append-only logs & archived completed plans (never rewrite)
 │   ├── PROJECT_STATUS.md        (full dated work log, §2.x entries)
 │   ├── IRL_TESTS.md             (dated test-session log)
 │   ├── IMPLEMENTATION_ROADMAP.md  (FROZEN — executed)
 │   ├── MANAGEMENT_AND_LIFECYCLE.md (FROZEN design intent)
-│   └── plans/                   (archived completed plans & delivered backlog docs, e.g. HARDENING-2026-12-27-PLAN.md, AUDIT-2026-12-27-FOLLOWUPS.md, OPTIMIZATION_CANDIDATES.md, SECURITY_TRIAGE.md, FEATURE_TRIAGE.md, CLIENT_API_GAPS.md, PLUGIN_ARCHITECTURE.md, IMAGE_FORMAT_SUPPORT.md, implementation-gantt.html)
+│   └── plans/                   (archived completed plans & delivered backlog docs, e.g. HARDENING-2026-12-27-PLAN.md, AUDIT-2026-12-27-FOLLOWUPS.md, OPTIMIZATION_CANDIDATES.md, SECURITY_TRIAGE.md, FEATURE_TRIAGE.md, CLIENT_API_GAPS.md, PLUGIN_ARCHITECTURE.md, IMAGE_FORMAT_SUPPORT.md, FILETREE_UX_PLAN.md, implementation-gantt.html)
 ├── reviews/                     ← immutable dated snapshots (do not edit)
 │   ├── Muse-Glimmer-SEC-ARCH-REVIEW.md
 │   ├── JCLOUD-MEDIA-AUDIT-2026-12-22.md

@@ -1,12 +1,13 @@
 # File-tree UX plan — multi-select, sort, dates, upload button, code editors
 
-> Active planning doc (repo convention: plans live here until delivered, then
-> move to `history/plans/`). Requested 2026-12-30 by the user; one commit per
-> task; package + deploy after the last task.
+> Delivered 2026-12-30 (moved to `history/plans/` per repo convention).
+> Requested by the user; one commit per task; packaged 0.1.0-32 (`3451015`)
+> and deployed after the last task. All five tasks verified live in a browser
+> against a scratch server before packaging.
 
 ## Tasks
 
-### T1 — Multi-select in the file tree — DONE (`<T1>`)
+### T1 — Multi-select in the file tree — DONE (`dcfa346`)
 
 - Ctrl/Cmd+click adds/removes one row from the selection; Shift+click selects
   the contiguous range from the anchor row.
@@ -18,7 +19,7 @@
   that row first.
 - Known limitation (not requested): dragging a row moves only that row.
 
-### T2 — Sort by name / date / size / type — DONE (`<T2>`)
+### T2 — Sort by name / date / size / type — DONE (`9c36b6e`)
 
 - Sort control beside the filter field: key select (Name, Date, Size, Type)
   + direction toggle. Folders stay first at every level (existing contract);
@@ -28,14 +29,14 @@
 - Choice + direction persist in localStorage (`my-jcloud-sort`,
   `my-jcloud-sort-dir`).
 
-### T3 — Date column in the tree — DONE (`<T3>`)
+### T3 — Date column in the tree — DONE (`f5dae64`)
 
 - Every row shows its mtime between name and size, POSIX-style
   (`YYYY-MM-DD HH:MM`, local time, tabular-nums, full datetime in `title`);
   directories show none. Visible in both themes (hidden on narrow screens).
 - Cyber Dead pane header gains the matching `DATE` column label.
 
-### T4 — "Upload File" button — DONE (`<T4>`)
+### T4 — "Upload File" button — DONE (`526dcae`)
 
 - Directly under the New Folder button (the two stack vertically in the
   toolbar's action column).
@@ -44,7 +45,7 @@
   pipeline (progress bar, one retry, quota errors, mtime preservation all
   unchanged).
 
-### T5 — ACE editor for code, CodeMirror for markdown — DONE (`<T5>`)
+### T5 — ACE editor for code, CodeMirror for markdown — DONE (`195b288`)
 
 - `/files/edit` keeps the textarea as the no-JS/CDN-failure fallback.
 - Code files (html, txt, rs, c, py, pl, sh, js/ts, json/yaml/toml/ini, sql,
