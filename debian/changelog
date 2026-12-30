@@ -1,3 +1,29 @@
+my-jcloud (0.1.0-31) unstable; urgency=medium
+
+  * Android IRL round-1 server-side fixes (f95196e), on top of 0.1.0-30.
+    Gate at f95196e: 306 workspace tests / 0 failed / 1 ignored, clippy
+    0 warnings, fmt clean.
+
+    - GET /index.php/204 now answers 204 + empty body (walled-garden
+      probe): the official clients gate uploads on it; the previous 404
+      made every upload fail with NO_NETWORK_CONNECTION before any PUT.
+    - capabilities: files_sharing.public.expire_date gains enabled:true
+      (the client read was unguarded); files.windows_compatible_filenames
+      advertised.
+    - Reported version 30.0.0.1 -> 33.0.0.1: nextcloud/android 35.1.1
+      banners "This server is end of life" at major <= 30. Config default
+      and packaging template updated accordingly.
+    - shares: full <element> XML wire format on list/create/update and
+      the new GET shares/{id} route; shares?path=<p>[&subfiles] filter.
+    - sharees: OCS envelope (data.exact.{users,groups,remotes,
+      remote_groups,emails} + partial arrays).
+    - notifications list, recommendations feed, and DELETE push
+      registration answer protocol-valid 2xx.
+    - PUT auto-indexes missing parent directories (clients >= 32 skip
+      their MKCOL chain).
+
+ -- Hermes Agent <hermes-agent@nousresearch.com>  Wed, 30 Dec 2026 16:28:24 +0100
+
 my-jcloud (0.1.0-30) unstable; urgency=medium
 
   * "Cyber Dead" theme + structural redesign pass, on top of 0.1.0-29.
@@ -271,7 +297,7 @@ my-jcloud (0.1.0-22) unstable; urgency=medium
     the tail excludes "oc" so splitOcId always sees two parts. Two new
     tests; gate 179/179, clippy and fmt clean.
 
- -- Joshua Taylor <sonicbphuct@gmail.com>  So, 27 Dez 2026 03:05:37 +0100
+ -- Joshua Taylor <sonicbphuct@gmail.com>  Sat, 27 Dec 2026 03:05:37 +0100
 
 my-jcloud (0.1.0-21) unstable; urgency=medium
 
@@ -284,7 +310,7 @@ my-jcloud (0.1.0-21) unstable; urgency=medium
     decode_image_falls_back_to_dng_jpeg_strip; gate 177/177, clippy
     and fmt clean.
 
- -- Joshua Taylor <sonicbphuct@gmail.com>  So, 27 Dez 2026 01:56:26 +0100
+ -- Joshua Taylor <sonicbphuct@gmail.com>  Sat, 27 Dec 2026 01:56:26 +0100
 
 my-jcloud (0.1.0-20) unstable; urgency=medium
 
