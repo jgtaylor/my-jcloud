@@ -1,3 +1,37 @@
+my-jcloud (0.1.0-33) unstable; urgency=medium
+
+  * File-tree feedback round 2 (a399527 + 7ed3961), on top of 0.1.0-32.
+    Gate at 7ed3961: 306 workspace tests / 0 failed / 1 ignored, clippy
+    0 warnings, fmt clean, check-docs OK. All items verified live in
+    both themes against a scratch server before packaging.
+
+    - fix: the base.html `.hidden { display:none !important }` pin (for
+      JS show/hide toggles) also beat every responsive display utility,
+      so `hidden sm:block` / `sm:flex` / `md:inline` never un-hid —
+      the file-tree date column was stuck invisible at every viewport
+      and the topbar user chip, lightbox meta pill and settings
+      responsive columns were hidden on desktop. The pin is now scoped
+      with :not([class*="sm:"], …) so responsive variants work again
+      (a399527).
+    - Tree sorting moves onto the column headers: the toolbar
+      Name/Date/Size/Type dropdown + direction button are replaced by a
+      clickable header row (Name/Date/Size, plus Mode under Cyber Dead).
+      Click sorts, re-click toggles direction; arrow + aria-sort mark
+      the active column; localStorage persistence unchanged; 'mode'
+      joins the comparator with a name tie-break (7ed3961).
+    - Cyber Dead pane header labels replaced by the clickable row; size
+      and mode cells get fixed widths so both sit exactly under their
+      headers (pixel-verified) — this also fixes the MODE/SIZE header
+      order reading backwards against the rows (7ed3961).
+    - Upload Folder button under Upload File: webkitdirectory picker,
+      files ride their webkitRelativePath through the chunked pipeline;
+      the server recreates the tree under the browsed directory
+      (7ed3961). Upload File keeps its multi-select picker.
+    - Files over 1 GiB render an orange, bold size cell (skin-aware
+      --color-warning token), size cell only (7ed3961).
+
+ -- Hermes Agent <hermes-agent@nousresearch.com>  Wed, 30 Dec 2026 18:22:26 +0100
+
 my-jcloud (0.1.0-32) unstable; urgency=medium
 
   * File-tree UX batch (dcfa346..195b288), on top of 0.1.0-31. Gate at
