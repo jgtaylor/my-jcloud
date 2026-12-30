@@ -1,3 +1,20 @@
+my-jcloud (0.1.0-36) unstable; urgency=medium
+
+  * Directory details in the file inspector (e8608da). Clicking a folder
+    now loads the details pane instead of blanking it: the folder icon,
+    a Children count (Cyber Dead skin: SUB-NODES) one level deep, the
+    public-link AND internal user/group share lists, mtime, ETag,
+    permissions mode and inode — the same styling as the file inspector.
+    /files/meta gains child_count (filesystem readdir, so it matches the
+    tree listing even before the index sees the entry) and
+    internal_shares (reuses the Share modal's query). Download/Preview/
+    Edit hide for folders — a directory download 404s — while Share and
+    Delete remain. Verified live in both themes against a scratch server;
+    gate at e8608da: 306 passed / 0 failed / 1 ignored (cargo test
+    --workspace), clippy 0, fmt clean.
+
+ -- Hermes Agent <hermes-agent@nousresearch.com>  Wed, 30 Dec 2026 20:05:00 +0100
+
 my-jcloud (0.1.0-35) unstable; urgency=medium
 
   * Re-index optimisation (7f1ce4f), on top of 0.1.0-34. The admin
