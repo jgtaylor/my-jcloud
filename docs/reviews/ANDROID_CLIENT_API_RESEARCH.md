@@ -81,6 +81,12 @@ Exceptions: `ENOTCONN→NO_NETWORK_CONNECTION`; SSL handshake/`SSLException→SE
 ### CS-12 ResultCode enum (`RemoteOperationResult.java:80-174`)
 `OK_SSL, OK_NO_SSL, OK_REDIRECT_TO_NON_SECURE_CONNECTION, OK_ETAG_UNCHANGED, OK_CAPABILITY_NOT_MODIFIED, OK_LOCALE_NOT_SUPPORTED, BAD_REQUEST, NOT_FOUND, CONFLICT, WRONG_PASSPHRASE, UNAUTHORIZED, USER_NOT_FOUND, USER_DISABLED, CANNOT_CHANGE_PASSWORD, USER_ALREADY_LOGGED_IN, FILE_NOT_FOUND, SERVICE_NOT_AVAILABLE, FORBIDDEN, APP_PASSWORD_EXPIRED, INVALID_CODE, INVALID_RESPONSE, NO_NETWORK_CONNECTION, UNKNOWN, NO_CRC, CANNOT_RENAME, EMPTY_RESPONSE, OPERATION_CANCELLED, UNKNOWN_ERROR, UNKNOWN_APPLICATIONATTRIBUTE, INTERNAL_SERVER_ERROR, NOT_EXTENDED, INVALID_CHARACTER_DETECT_IN_SERVER, BAD_OC_VERSION, INSTANCE_NOT_CONFIGURED, USERNAME_NOT_PERMITTED, PASSWORD_NOT_PERMITTED, USER_NOT_OWN, QUOTA_EXCEEDED, FIREWALL, INVALID_EMAIL, SERVER_CONFIG_PERS, OK` (+ ok-from-remote variants).
 
+### CS-13 `oc:id` ↔ Android localId (`OCFile.java:637` / `OCFile.kt`; added 2026-12-30)
+- `WebdavEntry.remoteId` ← `{owncloud.org/ns}id`; `WebdavEntry.localId` ← `{owncloud.org/ns}fileid`, parsed `toLong()` **at parse time** (empty/garbage `oc:fileid` throws there).
+- `OCFile.getLocalId()`: `localId > 0` → use it; else if `remoteId != null && length > 8` → `Long.parseLong(remoteId.substring(0, 8).trimStart('0'))`; else `-1`.
+- ⇒ every emitted `oc:id` must be ≤ 8 chars **or** carry an 8-char numeric prefix. Real NC: `{fileid:08}{instance}` everywhere; id-less nodes get the `-1` fallback (`Node::getId() ?? -1` → `getDavFileId(-1)` = `-0000001{instance_id}`).
+- IRL incident 2026-12-30: my-jcloud's `root-{username}` files-root sentinel → `"root-mil"` → `NumberFormatException` in `RefreshFolderOperation.saveFolder` (crash-report screenshots, 20:37; upstream crash class #11390/#11444). Fixed server-side `551f6a8` (0.1.0-38): sentinel `dav_oc_id(-1, instance_id)`.
+
 ## 1. my-jcloud gap analysis (recorded, not implemented)
 
 | # | Gap | IRL evidence | Fix direction |

@@ -1145,3 +1145,35 @@ pending on the next round.
   extended (204 probe, version 33).
 - Still to verify on-device: T2 upload flow end-to-end, T3/T4/T6, T5 share
   wire shape, and the ≥32 MKCOL-skip behaviour against production.
+
+## 2026-12-30 — Android crash during folder sync: non-numeric root oc:id sentinel (W-8) — fixed `551f6a8`, packaged 0.1.0-38
+
+- User report: two crash-report screenshots (nextcloud/android 35.1.1,
+  build 350010190 gplay, Samsung SM-G556B / SDK 36) taken at 20:37:
+  `java.lang.NumberFormatException: For input string: "root-mil"` at
+  `Long.parseLong` → `OCFile.getLocalId` (OCFile.java:637) →
+  `OCFileExtensionsKt.toFileEntity`/`toFolderMetadataUpdate` →
+  `FileDataStorageManagerExtensionsKt.saveFolder` →
+  `RefreshFolderOperation`. "Lade …" spinner behind the report screen.
+- Server-side corroboration (cloud1 journal, 20:35:18–20:37:46 CET):
+  four consecutive root PROPFINDs `GET/PROPFIND /remote.php/dav/files/milan/`
+  from the client UA, each 207, then the client went silent — the retry
+  loop after each crash. (The 20:40:12 service restart in the same window
+  is the unrelated 0.1.0-37 package install.)
+- Root cause (source-verified at tag 35.1.1 + android-library 2.27.1):
+  `WebdavEntry.remoteId` ← `{owncloud.org/ns}id`; `OCFile.getLocalId()`
+  parses `remoteId.substring(0, 8)` as a Long whenever the value exceeds
+  8 characters. my-jcloud's files-root sentinel was `root-{username}`
+  (`root-milan` → `"root-mil"`). Upstream crash class for
+  non-conforming servers: #11390, #11444 (fixed there by the
+  `length() > 8` guard; current `OCFile.kt` still requires the numeric
+  prefix). Real NC parity: `Node::getId()` → `-1` fallback,
+  `getDavFileId(-1)` → `-0000001{instance_id}`.
+- Fix `551f6a8` (0.1.0-38, packaging `3fe9693`): sentinel is now
+  `dav_oc_id(-1, instance_id)`; `mtime_and_root_propfind` asserts the
+  exact value and mirrors the client's parse. Gate at `551f6a8`:
+  307/0/1, clippy 0, fmt clean; extract-and-run probe of the shipped
+  binary emits `<oc:id>-0000001oc38probe0000</oc:id>` on the root.
+- Status: **fixed, packaged — deploy to cloud1 pending** (production
+  stays 0.1.0-37). On-device re-verification of the crash and of
+  T2–T6 / ≥32 MKCOL-skip remains open.

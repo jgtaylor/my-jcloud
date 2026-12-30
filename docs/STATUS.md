@@ -1,33 +1,29 @@
 # STATUS — my-jcloud snapshot
 
-> Living snapshot (≤ 100 lines). Last verified: 2026-12-30 · commit `ce7c632`
-> — **0.1.0-37 (tar.gz directory downloads) gated 307/0/1 + packaged;
-> production is 0.1.0-36, 0.1.0-37 deploy pending**. History:
-> `history/PROJECT_STATUS.md`, `history/plans/`, `history/reviews/`.
+> Living snapshot (≤ 100 lines). Last verified: 2026-12-30 · commit `551f6a8`
+> — **0.1.0-38 (numeric oc:id sentinel — Android 35.x crash fix) gated
+> 307/0/1 + packaged; production is 0.1.0-37, 0.1.0-38 deploy pending**.
+> History: `history/PROJECT_STATUS.md`, `history/plans/`, `history/reviews/`.
 
 ## Release & production
 
-- **Production (cloud1.lan): 0.1.0-36** — deployed 2026-12-30 (code `e8608da`,
-  packaging `659fd74`): directory details in the file inspector, on top of the
-  0.1.0-35 re-index optimisation. Battery green: `dpkg -i` 0.1.0-35 → 0.1.0-36
-  (`--force-confold`; site config preserved, md5 `9ac8cb5a…` verified); service
-  active; `status.php` 200; 8080 + 2222 up; deployed binary md5 `965dfc95…` ==
-  the 0.1.0-36 binary in the .deb; journal clean; external HTTPS 200. Prior
-  batteries in `history/PROJECT_STATUS.md`. Prod `proxy_mode = false`:
-  browser/admin UI uses session login; direct-header 302-to-`/login` and
-  Basic-only WebDAV are the expected posture.
+- **Production (cloud1.lan): 0.1.0-37** — deployed 2026-12-30 20:40 CET
+  (tar.gz directory downloads, `ce7c632`/`edfe6fc`): `dpkg -l` 0.1.0-37,
+  site config md5 `9ac8cb5a…` preserved, service active, journal clean,
+  external HTTPS 200. Prior batteries in `history/PROJECT_STATUS.md`.
+  Prod `proxy_mode = false`: browser/admin UI uses session login;
+  direct-header 302-to-`/login` and Basic-only WebDAV are the expected
+  posture.
 - Desktop client (mirall 35.0.7daily) syncing against production; iOS
   compatibility preserved (WebDAV + Photos/albums + OCS v2).
 - D21 file locking + D23 offboarding lifecycle live in production.
 
-## Directory downloads as tar.gz (2026-12-30) — DONE, packaged 0.1.0-37
+## Directory downloads as tar.gz (2026-12-30) — DONE, deployed in 0.1.0-37
 
-- Folders 404'd on `/files/download` and the inspector hid Download; internal
-  folder shares 400'd. Directories now stream an on-the-fly tar.gz (the
-  compress.rs `add_tree` walk: symlinks as symlinks, (dev,ino) cycle guard,
-  mode/mtime preserved) over a bounded channel into actix's streaming body —
-  nothing on disk, no quota charge; the same bundle serves folder shares.
-  `ce7c632`; gate 307/0/1, clippy 0, fmt clean; deploy to cloud1 pending.
+- Folders 404'd on `/files/download`; folder shares 400'd. Directories now
+  stream an on-the-fly tar.gz over a bounded channel into actix's streaming
+  body — nothing on disk, no quota charge (`ce7c632`; gate 307/0/1; deployed
+  2026-12-30 20:40 CET). Detail: `history/PROJECT_STATUS.md`.
 
 ## Directory details in the inspector (2026-12-30) — DONE, deployed in 0.1.0-36
 
@@ -51,19 +47,23 @@
   pin scoped so responsive utilities work, header sorting, Upload Folder,
   >1 GiB highlight (`a399527`, `7ed3961`; 0.1.0-33). Plan: `FILETREE_UX_PLAN.md`.
 
-## Android client compat — round-1 fixes delivered (2026-12-30)
+## Android client compat — round-1 fixes + oc:id crash fix (2026-12-30)
 
 - Seven server defects from the first on-device round (nextcloud/android 35.1.1
   vs 0.1.0-30) fixed in `f95196e`, shipped 0.1.0-31, still live; a regression
-  test locks every contract. Pending: on-device re-run (T2–T6, ≥32 MKCOL-skip);
-  open gaps R-8..R-15. Record: `planning/ANDROID_CLIENT_TEST_PLAN.md`.
+  test locks every contract. The 20:37 on-device crash (`root-mil`
+  NumberFormatException in `RefreshFolderOperation`) was the non-numeric root
+  `oc:id` sentinel; now `dav_oc_id(-1, …)` = `-0000001{instance_id}`
+  (`551f6a8`), packaged 0.1.0-38, deploy pending — client-side contract in
+  `reviews/ANDROID_CLIENT_API_RESEARCH.md` CS-13, record W-8 in
+  `history/IRL_TESTS.md`. Pending: on-device re-run (T2–T6, ≥32 MKCOL-skip,
+  this crash); open gaps R-8..R-15. Tracker: `planning/ANDROID_CLIENT_TEST_PLAN.md`.
 
 ## Cyber Dead theme + structural redesign (2026-12-30) — DONE
 
-- Opt-in "Cyber Dead" skin (`d3fe615`) beside the untouched Default —
-  `_skin_cyber_dead.html`/`_theme_boot.html` + footer "Visual theme" dropdown
-  (localStorage `my-jcloud-skin`). Zoom fix shipped 0.1.0-30; upstream
-  **webcompat#243490** in moderation.
+- Opt-in "Cyber Dead" skin (`d3fe615`) beside the untouched Default — override
+  partial + footer theme dropdown (localStorage `my-jcloud-skin`); zoom fix
+  0.1.0-30; upstream **webcompat#243490** in moderation.
 
 ## Delivered batches (2026-12-27..29) — DONE
 
