@@ -18,7 +18,10 @@ use crate::{
     },
     config::AppConfig,
     error::AppError,
-    webdav::{dav_oc_id, locking, reports, storage, storage::fs_error, versions},
+    webdav::{
+        UNINDEXED_SENTINEL_FILE_ID, dav_oc_id, locking, reports, storage, storage::fs_error,
+        versions,
+    },
 };
 
 /// The path arguments of a DAV dispatch, grouped so the adjacent
@@ -917,7 +920,6 @@ async fn propstat(
     pool: &sqlx::SqlitePool,
     user: &UserRow,
     root: &Path,
-    username: &str,
     prefix: &str,
     abs: &Path,
     row: Option<ListingRow>,
@@ -1034,12 +1036,20 @@ async fn propstat(
     // "not accessible on the server". The canonical shape is
     // `{file_id:08}{instance_id}` (`dav_oc_id`) — the iOS client's
     // `splitOcId` splits it on `"oc"` into exactly two parts, and the
-    // album photo tap fails silently otherwise. files_metadata.file_id is
-    // globally unique; the files root has no row, so synthesize a stable
-    // sentinel (never album-listed, so splitOcId never sees it).
+    // album photo tap fails silently otherwise. Android 35.x additionally
+    // parses `remoteId.substring(0, 8)` as a `Long` whenever the value
+    // exceeds 8 characters (`OCFile.getLocalId()`), so every emitted
+    // `oc:id` — sentinels included — must keep that numeric prefix.
+    // files_metadata.file_id is globally unique; entries without a row
+    // (files root, staging, on-disk stragglers) get the `-1` sentinel —
+    // the same fallback the real server's file cache produces for
+    // id-less nodes.
     let oc_id = match file_id {
         Some(id) => format!("<oc:id>{}</oc:id>", dav_oc_id(id, instance_id)),
-        None => format!("<oc:id>root-{}</oc:id>", xml_escape(username)),
+        None => format!(
+            "<oc:id>{}</oc:id>",
+            dav_oc_id(UNINDEXED_SENTINEL_FILE_ID, instance_id)
+        ),
     };
     let resourcetype = if is_dir {
         "<d:resourcetype><d:collection/></d:resourcetype>"
@@ -1162,7 +1172,6 @@ async fn propfind(
             pool,
             user,
             root,
-            username,
             &dav_base,
             abs,
             target_row,
@@ -1179,7 +1188,6 @@ async fn propfind(
             pool,
             user,
             root,
-            username,
             &dav_base,
             abs,
             &target_rel,
@@ -1222,7 +1230,6 @@ async fn walk_subtree(
     pool: &sqlx::SqlitePool,
     user: &UserRow,
     root: &Path,
-    username: &str,
     dav_base: &str,
     dir: &Path,
     parent_rel: &str,
@@ -1282,7 +1289,6 @@ async fn walk_subtree(
                 pool,
                 user,
                 root,
-                username,
                 dav_base,
                 &child,
                 row,
@@ -1301,7 +1307,6 @@ async fn walk_subtree(
                 pool,
                 user,
                 root,
-                username,
                 dav_base,
                 &child,
                 &child_rel,

@@ -2013,7 +2013,12 @@ async fn mtime_and_root_propfind() {
     let id_value = after.split("</oc:id>").next().expect("oc:id close tag");
     assert!(!id_value.is_empty(), "oc:id must be non-empty: {xml}");
 
-    // PROPFIND on the user root -> 207 with the synthesized root oc:id.
+    // PROPFIND on the user root -> 207 with the -1 sentinel oc:id.
+    // Android 35.x `OCFile.getLocalId()` parses `remoteId.substring(0, 8)`
+    // as a Long whenever the value exceeds 8 characters (the 2026-12-30
+    // on-device crash: `root-mtimeman` -> "root-mtim" ->
+    // NumberFormatException inside RefreshFolderOperation), so the
+    // sentinel must keep the `{8-char numeric}{instance_id}` shape.
     let (status, body) = http(
         server.addr,
         "PROPFIND",
@@ -2024,9 +2029,19 @@ async fn mtime_and_root_propfind() {
     .await;
     assert_eq!(status, 207, "PROPFIND root");
     let xml = String::from_utf8_lossy(&body);
-    assert!(
-        xml.contains("<oc:id>root-mtimeman</oc:id>"),
+    let after = xml.split("<oc:id>").nth(1).expect("oc:id tag");
+    let id_value = after.split("</oc:id>").next().expect("oc:id close tag");
+    assert_eq!(
+        id_value, "-0000001ocb1smt20ext3",
         "root oc:id sentinel: {xml}"
+    );
+    // Mirror OCFile.getLocalId(): first 8 chars, leading zeros stripped,
+    // must parse as a Long (Java trimStart('0') + Long.parseLong).
+    let prefix: String = id_value.chars().take(8).collect();
+    assert_eq!(
+        prefix.trim_start_matches('0').parse::<i64>().ok(),
+        Some(-1),
+        "Android getLocalId() must parse the sentinel prefix: {xml}"
     );
     assert!(
         xml.contains("<oc:permissions>RGDNVCK</oc:permissions>"),

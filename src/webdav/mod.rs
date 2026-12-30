@@ -31,3 +31,17 @@ pub mod versions;
 pub fn dav_oc_id(file_id: i64, instance_id: &str) -> String {
     format!("{file_id:08}{instance_id}")
 }
+
+/// Sentinel file id for entries with no `files_metadata` row — the files
+/// tree root, staging entries, on-disk stragglers between re-indexes.
+///
+/// Real-NC parity: its `Node::getId()` falls back to `-1` when the file
+/// cache has no entry, and `getDavFileId(-1)` emits `-0000001{instance_id}`.
+/// The value must keep the `{8-char numeric}{instance_id}` shape on every
+/// client: Android 35.x `OCFile.getLocalId()` parses
+/// `remoteId.substring(0, 8)` as a `Long` whenever the value exceeds 8
+/// characters (the 2026-12-30 on-device crash — the old `root-{username}`
+/// sentinel produced `NumberFormatException: For input string: "root-mil"`
+/// inside `RefreshFolderOperation`). `-1` also never collides with a real
+/// (positive, auto-increment) file id.
+pub(crate) const UNINDEXED_SENTINEL_FILE_ID: i64 = -1;
