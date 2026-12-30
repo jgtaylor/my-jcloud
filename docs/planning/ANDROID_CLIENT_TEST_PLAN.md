@@ -21,7 +21,7 @@ and decide whether it is a server defect, a client quirk, or out of scope.
 - [X] Note the Android app version (Settings → About) and the device
       Android version. Pin both here — wire-contract conclusions must
       target the shipped version, not `main`.
-      - App version: `35.11` · Android: `12`
+      - App version: `35.1.1` · Android: `14`
 - [X] Account to connect will be `bob`.
 - [X] Server journal recording window: note the start time so the journal -- 16:53 29-DEC-2026
       can be pulled with `--since` afterwards.
@@ -145,3 +145,32 @@ fed into FEATURE_TRIAGE / CLIENT_API_GAPS.
 | T5    | PARTIAL | GET shares 200 ×4 ("Got 0 shares", R-4); sharees 200 ×3 ("Exception while getting users/groups", R-3). |
 | T6    | NOT RUN | No direct evidence (repeated auth cycles cloud/user ×33). |
 | T7    | RECORDED | notifications 404 ×26, recommendations 404 ×24, DELETE push 405, albums double-segment 404 ×4, SEARCH 207 ×6, proxy register E ×many. See ANDROID_CLIENT_API_RESEARCH.md. |
+
+## Fix record — round-1 server-side fixes (2026-12-30, `f95196e`)
+
+Every server-side root cause from the 2026-12-29 round is fixed in `f95196e`
+(gate at `f95196e`: **306/0/1** `cargo test --workspace`, clippy 0, fmt
+clean). The regression test `android_irl_2026_12_29_server_side_fixes`
+(`tests/webdav.rs`) locks each fixed contract; `tests/discovery.rs` covers
+the 204 probe + the version-33 status payload. The Results table above is
+the record of the round and stays as-is.
+
+| Item | Fix (`f95196e`) |
+|------|-----------------|
+| R-1 (W-1) | `GET /index.php/204` → `204` + empty body (`api::status::walled_garden_probe`) — unblocks T2 uploads |
+| R-2 (W-2) | capabilities `files_sharing.public.expire_date.enabled: true` (JSON+XML arms) |
+| R-3 (W-3) | sharees OCS envelope: `data.exact.{users,groups,remotes,remote_groups,emails}` + partial arrays |
+| R-4 (W-4) | shares `<element>` XML on list/create/update/`GET shares/{id}` (route added); `shares?path=<p>[&subfiles]` filter applied |
+| R-5 (W-5a) | notifications list → 200 + empty JSON array |
+| R-6 (W-5b) | recommendations → disabled + empty feed |
+| R-7 (W-5c) | `DELETE .../push` → 200 |
+| EOL banner | reported version `30.0.0.1` → `33.0.0.1` (config default + packaging templates): client 35.1.1 banners "end of life" at major ≤ 30 |
+| WCF | `files.windows_compatible_filenames: true` advertised (keeps client-side filename restrictions on at ≥32) |
+| ≥32 MKCOL-skip | PUT auto-indexes missing parent directories (clients ≥32 skip their MKCOL chain — server#57875) |
+
+Still open / not blocking the blocked cases: R-8 user_status (not needed by
+35.1.1), R-9 federation, R-10 trashbin, R-11 proxy register (mechanism
+UNVERIFIED), R-12 albums double-segment (UNVERIFIED), R-14 search, R-15
+chunked upload. Re-run on the next on-device round: T2 (upload flow
+end-to-end), T3, T4, T5 share wire shape, T6, and the ≥32 MKCOL-skip
+behaviour against production.

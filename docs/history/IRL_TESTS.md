@@ -1111,3 +1111,37 @@ five. Real-tree fixtures committed under `tests/fixtures/`.
 - Test-plan results (T0–T7) recorded in
   `docs/planning/ANDROID_CLIENT_TEST_PLAN.md`: T0 PASS, T1 PASS, T2 FAIL
   (W-1), T3/T4/T6 NOT RUN (no evidence), T5 PARTIAL (W-3/W-4), T7 recorded.
+
+## 2026-12-30 — Android IRL round 1 — server-side fixes delivered
+
+Follow-up to the 2026-12-29 research pass (above): every W-item whose
+mechanism was root-caused is fixed in `f95196e`; on-device verification
+pending on the next round.
+
+- **W-1 fixed** — `GET /index.php/204` answers `204` + empty body
+  (`walled_garden_probe`); the 404 had gated every upload
+  `NO_NETWORK_CONNECTION`.
+- **W-2 fixed** — capabilities `files_sharing.public.expire_date` carries
+  `enabled: true` (JSON+XML arms).
+- **W-3 fixed** — sharees answer the OCS envelope
+  (`data.exact.{users,groups,remotes,remote_groups,emails}` + partial
+  arrays).
+- **W-4 fixed** — `GET`/`POST .../shares` serialise the full `<element>`
+  XML; `GET shares/{id}` registered; `shares?path=<p>[&subfiles]` filter.
+- **W-5 partially fixed** — notifications list (200 + empty JSON array),
+  recommendations (disabled + empty feed), `DELETE .../push` (2xx);
+  `user_status` still open (not needed by 35.1.1).
+- **W-6 open** — proxy register still 404s; mechanism UNVERIFIED.
+- **W-7 open** — albums double-segment; cause UNVERIFIED.
+- **EOL banner** — reported version `30.0.0.1` → `33.0.0.1`: client 35.1.1
+  banners "This server is end of life" at major ≤ 30
+  (`MainApp.OUTDATED_SERVER_VERSION`, `CapabilityUtils.checkOutdatedWarning`).
+- **Version-gated compat** — `files.windows_compatible_filenames: true`
+  advertised; PUT auto-indexes missing parent directories (≥32 clients skip
+  their MKCOL chain, server#57875).
+- Gate at `f95196e`: **306/0/1** (`cargo test --workspace`), clippy 0, fmt
+  clean. Regression test `android_irl_2026_12_29_server_side_fixes`
+  (`tests/webdav.rs`) locks every fixed contract; `tests/discovery.rs`
+  extended (204 probe, version 33).
+- Still to verify on-device: T2 upload flow end-to-end, T3/T4/T6, T5 share
+  wire shape, and the ≥32 MKCOL-skip behaviour against production.

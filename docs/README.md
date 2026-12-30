@@ -34,6 +34,7 @@ docs/
 │   ├── MY-JCLOUD-{DOC-AMBIGUITY,ERRORS,GUIDES,LSP-DOCS,NAMING}-AUDIT-2026-12-23.md
 │   ├── NC-RESEARCH-2026-12-24-{core-architecture,caldav-carddav,document-editing,rust-plugin-runtimes}.md
 │   ├── NC-RESEARCH-2026-12-29-client-architecture.md
+│   ├── ANDROID_CLIENT_API_RESEARCH.md           (nextcloud/android 35.1.1 contract research + R-gap register)
 │   └── AUDIT-2026-12-27-{security,correctness,readability,optimisation,performance}.md
 └── assets/                      ← images & benchmark plots referenced by history/IRL_TESTS.md
 ```
