@@ -1,3 +1,21 @@
+my-jcloud (0.1.0-38) unstable; urgency=medium
+
+  * Android 35.x crash fix — numeric oc:id sentinel for no-row entries
+    (551f6a8). The files-root PROPFIND emitted
+    <oc:id>root-{username}</oc:id> for entries without a files_metadata
+    row; Android 35.x OCFile.getLocalId() parses
+    remoteId.substring(0, 8) as a Long whenever the value exceeds 8
+    characters, so "root-milan" became "root-mil" and
+    RefreshFolderOperation died with NumberFormatException (on-device,
+    2026-12-30 20:37, nextcloud/android 35.1.1). The sentinel is now
+    dav_oc_id(-1, instance_id) = "-0000001{instance_id}" — the same
+    shape the real server's file-cache fallback produces for id-less
+    nodes, parses back to -1 on Android, and never collides with a
+    positive auto-increment file id. Gate at 551f6a8: 307 passed /
+    0 failed / 1 ignored (cargo test --workspace), clippy 0, fmt clean.
+
+ -- Hermes Agent <hermes-agent@nousresearch.com>  Wed, 30 Dec 2026 21:13:24 +0100
+
 my-jcloud (0.1.0-37) unstable; urgency=medium
 
   * Directory downloads as an on-the-fly tar.gz (ce7c632). GET
