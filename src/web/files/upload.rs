@@ -541,7 +541,7 @@ pub async fn upload(
                 }));
             }
             match reauthenticate(req, pool.get_ref(), &config).await {
-                Ok(user) => render_files(&user, &dir),
+                Ok(user) => render_files(&user, &dir, &config),
                 Err(err) => err.error_response(),
             }
         }

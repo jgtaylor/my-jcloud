@@ -30,7 +30,7 @@ struct TrashbinTemplate {
 
 fn render_trashbin(user: &UserRow, config: &AppConfig) -> HttpResponse {
     render(TrashbinTemplate {
-        page: PageContext::from_user(user, "trash"),
+        page: PageContext::from_user_with_config(user, "trash", config),
         retention_days: config.retention.trashbin_retention_days,
     })
 }

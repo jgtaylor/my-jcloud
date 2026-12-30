@@ -1,0 +1,49 @@
+<!-- Pre-paint boot (single source of truth): applies the saved dark-mode
+     and skin ("appearance") choices before first paint, and exposes
+     window.myJcloudSkin so the shell script can reuse the exact same
+     implementation for the footer's appearance dropdown. Included from
+     base.html, login.html and share_head.html — do not inline copies. -->
+<script>
+    (function () {
+        // Cyber Dead skin fonts (Space Grotesk / Ubuntu / Space Mono, per
+        // design/cyber-dead/DESIGN.md). Injected only while the skin is
+        // active so Default users never pay for them.
+        var SKIN_FONTS = 'https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=Space+Mono:wght@400;700&family=Ubuntu:wght@400;500;700&display=swap';
+
+        function read(key) { try { return localStorage.getItem(key); } catch (e) { return null; } }
+        function write(key, value) { try { localStorage.setItem(key, value); } catch (e) {} }
+
+        function currentSkin() {
+            return read('my-jcloud-skin') === 'cyber-dead' ? 'cyber-dead' : 'default';
+        }
+
+        function applySkin(skin) {
+            skin = skin === 'cyber-dead' ? 'cyber-dead' : 'default';
+            if (skin === 'cyber-dead') {
+                document.documentElement.classList.add('theme-cyber-dead');
+                if (!document.getElementById('skin-fonts')) {
+                    var link = document.createElement('link');
+                    link.id = 'skin-fonts';
+                    link.rel = 'stylesheet';
+                    link.href = SKIN_FONTS;
+                    document.head.appendChild(link);
+                }
+            } else {
+                document.documentElement.classList.remove('theme-cyber-dead');
+                var existing = document.getElementById('skin-fonts');
+                if (existing) existing.remove();
+            }
+        }
+
+        if (read('my-jcloud-theme') === 'dark') {
+            document.documentElement.classList.add('dark');
+        }
+        applySkin(currentSkin());
+
+        window.myJcloudSkin = {
+            current: currentSkin,
+            apply: applySkin,
+            set: function (skin) { write('my-jcloud-skin', skin === 'cyber-dead' ? 'cyber-dead' : 'default'); }
+        };
+    })();
+</script>

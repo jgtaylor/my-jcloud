@@ -1,0 +1,373 @@
+<!-- Cyber Dead skin ("cyber-dyn" design system, see
+     design/cyber-dead/DESIGN.md): overrides the my-jcloud Tailwind v4
+     @theme tokens with the obsidian-teal + electric-cyan palette,
+     razor-sharp radii and Space Grotesk / Ubuntu / Space Mono type.
+
+     Activation: .theme-cyber-dead on <html> (footer appearance dropdown,
+     persisted in localStorage by partials/_theme_boot.html). The
+     selector specificity (0,1,1) beats the :root emission of the
+     @theme block, so every token-driven utility picks these values up
+     with no template changes. Dark mode keeps working inside the skin:
+     html.theme-cyber-dead.dark supplies the dark palette on top. -->
+<style>
+    html.theme-cyber-dead {
+        /* --- Light palette (dark surfaces only when .dark is set) --- */
+        --color-light-primary: #00687B;
+        --color-light-on-primary: #FFFFFF;
+        --color-light-primary-container: #00B8D9;
+        --color-light-on-primary-container: #004451;
+        --color-light-secondary: #386571;
+        --color-light-on-secondary: #FFFFFF;
+        --color-light-secondary-container: #BCEAF9;
+        --color-light-on-secondary-container: #1D4D59;
+        --color-light-tertiary: #8D4F00;
+        --color-light-on-tertiary: #FFFFFF;
+        --color-light-tertiary-container: #ED9439;
+        --color-light-on-tertiary-container: #5E3300;
+        --color-light-error: #BA1A1A;
+        --color-light-on-error: #FFFFFF;
+        --color-light-error-container: #FFDAD6;
+        --color-light-on-error-container: #93000A;
+        --color-light-background: #F5FAFD;
+        --color-light-on-background: #161D1F;
+        --color-light-surface: #F5FAFD;
+        --color-light-surface-dim: #D5DBDD;
+        --color-light-surface-bright: #FFFFFF;
+        --color-light-surface-container-lowest: #FFFFFF;
+        --color-light-surface-container-low: #EFF4F7;
+        --color-light-surface-container: #E9EFF1;
+        --color-light-surface-container-high: #E3E9EC;
+        --color-light-surface-container-highest: #DEE3E6;
+        --color-light-on-surface: #161D1F;
+        --color-light-surface-variant: #D8E5EA;
+        --color-light-on-surface-variant: #3C494D;
+        --color-light-outline: #6C797E;
+        --color-light-outline-variant: #BCC9CD;
+        --color-light-inverse-surface: #2B3133;
+        --color-light-inverse-on-surface: #ECF2F4;
+        --color-light-inverse-primary: #48D7F9;
+
+        /* Tactical amber for warnings/offboarding states (light) */
+        --color-warning: #8D4F00;
+
+        /* Razor-sharp industrial corners: 2 / 4 / 6 / 8 px */
+        --radius-sm: 2px;
+        --radius: 4px;
+        --radius-md: 6px;
+        --radius-lg: 8px;
+
+        /* Geometric + monospace typography */
+        --font-display: "Space Grotesk", sans-serif;
+        --font-headline: "Space Grotesk", sans-serif;
+        --font-title: "Space Grotesk", sans-serif;
+        --font-body: "Ubuntu", sans-serif;
+        --font-label: "Ubuntu", sans-serif;
+        --font-mono: "Space Mono", monospace;
+    }
+
+    html.theme-cyber-dead.dark {
+        /* --- Dark palette: deep obsidian-teal surfaces --- */
+        --color-dark-primary: #48D7F9;
+        --color-dark-on-primary: #003641;
+        --color-dark-primary-container: #00B8D9;
+        --color-dark-on-primary-container: #004451;
+        --color-dark-secondary: #A0CEDC;
+        --color-dark-on-secondary: #003641;
+        --color-dark-secondary-container: #1D4D59;
+        --color-dark-on-secondary-container: #BCEAF9;
+        --color-dark-tertiary: #FFB877;
+        --color-dark-on-tertiary: #4B2700;
+        --color-dark-tertiary-container: #7B2F00;
+        --color-dark-on-tertiary-container: #FFDCC0;
+        --color-dark-error: #FFB4AB;
+        --color-dark-on-error: #690005;
+        --color-dark-error-container: #93000A;
+        --color-dark-on-error-container: #FFDAD6;
+        --color-dark-background: #0E1416;
+        --color-dark-on-background: #DEE3E6;
+        --color-dark-surface: #0E1416;
+        --color-dark-surface-dim: #090F11;
+        --color-dark-surface-bright: #343A3C;
+        --color-dark-surface-container-lowest: #090F11;
+        --color-dark-surface-container-low: #161D1F;
+        --color-dark-surface-container: #1A2123;
+        --color-dark-surface-container-high: #252B2D;
+        --color-dark-surface-container-highest: #303638;
+        --color-dark-on-surface: #DEE3E6;
+        --color-dark-surface-variant: #3C494D;
+        --color-dark-on-surface-variant: #BCC9CD;
+        --color-dark-outline: #869397;
+        --color-dark-outline-variant: #3C494D;
+        --color-dark-inverse-surface: #DEE3E6;
+        --color-dark-inverse-on-surface: #2B3133;
+        --color-dark-inverse-primary: #00687B;
+
+        /* Tactical amber for warnings/offboarding states (dark) */
+        --color-warning: #FFB877;
+    }
+
+    /* ==================================================================
+       Structural components — ported 1:1 from the Stitch "All Files
+       (Terminal)" screen (design/cyber-dead/screens/all-files-terminal/
+       AllFilesTerminal.html, its inline <style> block). The screen scopes
+       its glow effects under `.dark`; here they ride on
+       `.theme-cyber-dead.dark` so they only exist inside the skin, and
+       the stamp components apply in both skin light and dark (as on the
+       screen). None of these classes have rules in the Default theme, so
+       carrying them in shared markup is inert there.
+       ================================================================== */
+
+    /* --- Skin-conditional markup gating -----------------------------
+       `.cd-only` elements exist solely for the skin (hidden in Default);
+       `.cd-hide` elements exist for Default and are dropped under the
+       skin. The :not() must anchor on <html>: a bare `:not(.skin) .x`
+       would match whenever ANY ancestor lacks the class (i.e. always).
+       Specificity (0,2,1) beats single-class utilities, so no
+       !important is needed. */
+    html:not(.theme-cyber-dead) .cd-only {
+        display: none;
+    }
+    html.theme-cyber-dead .cd-hide {
+        display: none;
+    }
+
+    /* --- Bureaucratic stamps (both skin modes) --- */
+    .theme-cyber-dead .brazil-stamp {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.35rem;
+        padding: 0.15rem 0.5rem;
+        border: 1.5px solid currentColor;
+        outline: 1px solid currentColor;
+        outline-offset: 2px;
+        border-radius: 2px;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+        transform: rotate(-1.5deg);
+        box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.18);
+    }
+    .theme-cyber-dead .brazil-stamp-r {
+        transform: rotate(1.2deg);
+    }
+    .theme-cyber-dead .brazil-icon-stamp {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        border: 1.5px solid currentColor;
+        outline: 1px solid currentColor;
+        outline-offset: 1px;
+        border-radius: 2px;
+        transform: rotate(-2deg);
+    }
+    .theme-cyber-dead .brazil-file-stamp {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        min-width: 2.25rem;
+        padding: 0.05rem 0.3rem;
+        border: 1px solid currentColor;
+        border-radius: 1px;
+        letter-spacing: 0.06em;
+        text-transform: uppercase;
+        line-height: 1.1;
+    }
+
+    /* --- CRT panes + phosphor glow (dark skin) --- */
+    .theme-cyber-dead.dark .crt-pane {
+        position: relative;
+        border-color: #48D7F9;
+        box-shadow: 0 0 24px rgba(72, 215, 249, 0.14), inset 0 0 32px rgba(0, 0, 0, 0.55);
+    }
+    .theme-cyber-dead.dark .crt-box {
+        position: relative;
+        box-shadow: inset 0 0 28px rgba(0, 0, 0, 0.45);
+        transition: border-color 150ms ease, box-shadow 150ms ease;
+    }
+    .theme-cyber-dead.dark .crt-box:hover,
+    .theme-cyber-dead.dark .crt-box:focus-within {
+        border-color: #48D7F9;
+        box-shadow: 0 0 20px rgba(72, 215, 249, 0.16), inset 0 0 28px rgba(0, 0, 0, 0.5);
+    }
+    .theme-cyber-dead.dark .crt-pane::after,
+    .theme-cyber-dead.dark .crt-box::after {
+        content: "";
+        position: absolute;
+        inset: 0;
+        pointer-events: none;
+        background: repeating-linear-gradient(
+            to bottom,
+            rgba(72, 215, 249, 0.035) 0px,
+            rgba(72, 215, 249, 0.035) 1px,
+            transparent 1px,
+            transparent 3px
+        );
+        z-index: 10;
+    }
+    .theme-cyber-dead.dark .crt-phosphor {
+        text-shadow: 0 0 6px rgba(72, 215, 249, 0.28);
+    }
+    .theme-cyber-dead.dark .crt-active-row {
+        box-shadow: inset 3px 0 0 #48D7F9, 0 0 14px rgba(72, 215, 249, 0.22);
+        text-shadow: 0 0 8px rgba(72, 215, 249, 0.45);
+    }
+
+    /* --- Neon furniture (dark skin) --- */
+    .theme-cyber-dead.dark .neon-sidebar {
+        box-shadow: inset -1px 0 18px rgba(72, 215, 249, 0.12), 4px 0 24px rgba(72, 215, 249, 0.08);
+    }
+    .theme-cyber-dead.dark .neon-sign {
+        border: 1.5px solid #48D7F9;
+        box-shadow: 0 0 16px rgba(72, 215, 249, 0.32), inset 0 0 14px rgba(72, 215, 249, 0.14);
+    }
+    .theme-cyber-dead.dark .neon-text-cyan {
+        text-shadow: 0 0 8px rgba(72, 215, 249, 0.85), 0 0 18px rgba(72, 215, 249, 0.4);
+    }
+    .theme-cyber-dead.dark .neon-text-amber {
+        text-shadow: 0 0 8px rgba(255, 184, 119, 0.8), 0 0 16px rgba(255, 184, 119, 0.35);
+    }
+    .theme-cyber-dead.dark .neon-nav-active {
+        border: 1px solid #48D7F9;
+        box-shadow: inset 3px 0 0 #48D7F9, 0 0 14px rgba(72, 215, 249, 0.24);
+        text-shadow: 0 0 8px rgba(72, 215, 249, 0.5);
+    }
+    .theme-cyber-dead.dark .neon-nav-item {
+        border: 1px solid transparent;
+        transition: border-color 150ms ease, box-shadow 150ms ease, text-shadow 150ms ease, background-color 150ms ease;
+    }
+    .theme-cyber-dead.dark .neon-nav-item:hover {
+        border-color: rgba(72, 215, 249, 0.45);
+        box-shadow: 0 0 10px rgba(72, 215, 249, 0.14);
+        text-shadow: 0 0 6px rgba(72, 215, 249, 0.35);
+    }
+    .theme-cyber-dead.dark .neon-bar {
+        box-shadow: 0 0 10px rgba(72, 215, 249, 0.7);
+    }
+
+    /* --- 2230 Techno-Punk Mechanical Typewriter key buttons (dark) --- */
+    .theme-cyber-dead.dark .mech-key,
+    .theme-cyber-dead.dark .mech-key-primary,
+    .theme-cyber-dead.dark .mech-key-danger {
+        position: relative;
+        border-radius: 4px;
+        border-style: solid;
+        border-width: 1px;
+        transition: transform 90ms ease, box-shadow 120ms ease, border-color 120ms ease, background-color 120ms ease;
+    }
+    .theme-cyber-dead.dark .mech-key {
+        border-color: rgba(137, 146, 154, 0.55);
+        background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.05) 0%, rgba(0, 0, 0, 0.28) 100%);
+        box-shadow:
+            inset 0 1px 0 rgba(255, 255, 255, 0.12),
+            inset 0 -1px 0 rgba(0, 0, 0, 0.55),
+            0 3px 0 #070A0E,
+            0 4px 10px rgba(0, 0, 0, 0.65);
+        text-shadow: 0 1px 0 rgba(0, 0, 0, 0.75);
+    }
+    .theme-cyber-dead.dark .mech-key:hover {
+        border-color: #48D7F9;
+        box-shadow:
+            inset 0 1px 0 rgba(72, 215, 249, 0.35),
+            inset 0 -1px 0 rgba(0, 0, 0, 0.55),
+            0 3px 0 #070A0E,
+            0 0 12px rgba(72, 215, 249, 0.22);
+    }
+    .theme-cyber-dead.dark .mech-key-primary {
+        border-color: #8BE7FC;
+        background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.18) 0%, rgba(0, 0, 0, 0.14) 100%);
+        box-shadow:
+            inset 0 1px 0 rgba(255, 255, 255, 0.45),
+            inset 0 -1px 0 rgba(0, 45, 58, 0.45),
+            0 3px 0 #0A5366,
+            0 4px 14px rgba(72, 215, 249, 0.28);
+    }
+    .theme-cyber-dead.dark .mech-key-primary:hover {
+        border-color: #BDF3FF;
+        box-shadow:
+            inset 0 1px 0 rgba(255, 255, 255, 0.55),
+            0 3px 0 #0A5366,
+            0 0 18px rgba(72, 215, 249, 0.45);
+    }
+    .theme-cyber-dead.dark .mech-key-danger {
+        border-color: rgba(255, 180, 171, 0.45);
+        background-image: linear-gradient(180deg, rgba(255, 120, 110, 0.08) 0%, rgba(0, 0, 0, 0.32) 100%);
+        box-shadow:
+            inset 0 1px 0 rgba(255, 180, 171, 0.16),
+            inset 0 -1px 0 rgba(0, 0, 0, 0.55),
+            0 3px 0 #1A080A,
+            0 4px 10px rgba(0, 0, 0, 0.65);
+    }
+    .theme-cyber-dead.dark .mech-key-danger:hover {
+        border-color: #FFB4AB;
+        box-shadow:
+            inset 0 1px 0 rgba(255, 180, 171, 0.3),
+            0 3px 0 #1A080A,
+            0 0 12px rgba(255, 180, 171, 0.25);
+    }
+    .theme-cyber-dead.dark .mech-key-sm {
+        box-shadow:
+            inset 0 1px 0 rgba(255, 255, 255, 0.11),
+            inset 0 -1px 0 rgba(0, 0, 0, 0.5),
+            0 2px 0 #070A0E,
+            0 3px 6px rgba(0, 0, 0, 0.55);
+    }
+    .theme-cyber-dead.dark .mech-key-danger.mech-key-sm {
+        box-shadow:
+            inset 0 1px 0 rgba(255, 180, 171, 0.16),
+            inset 0 -1px 0 rgba(0, 0, 0, 0.5),
+            0 2px 0 #1A080A,
+            0 3px 6px rgba(0, 0, 0, 0.55);
+    }
+    .theme-cyber-dead.dark .mech-key:active,
+    .theme-cyber-dead.dark .mech-key-primary:active,
+    .theme-cyber-dead.dark .mech-key-danger:active {
+        transform: translateY(2px);
+        box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.65), 0 1px 0 #070A0E;
+    }
+    /* Editor screen: the pressed/selected keycap state (DocumentEditor). */
+    .theme-cyber-dead.dark .mech-key-active {
+        border-color: #48D7F9 !important;
+        box-shadow:
+            inset 0 1px 0 rgba(72, 215, 249, 0.45),
+            0 2px 0 #0A5366,
+            0 0 12px rgba(72, 215, 249, 0.28) !important;
+    }
+
+    /* --- App-specific hooks: the screen's terminal-tree and inspector
+       details applied to the app's existing elements --- */
+
+    /* Selected tree row gets the CRT active-row treatment (the screen's
+       `crt-active-row` + left rule + secondary-container wash). */
+    .theme-cyber-dead.dark .tree-row[aria-selected="true"] {
+        box-shadow: inset 3px 0 0 #48D7F9, 0 0 14px rgba(72, 215, 249, 0.22);
+        text-shadow: 0 0 8px rgba(72, 215, 249, 0.45);
+    }
+
+    /* Inspector metadata reads as machine output: mono values, hairline
+       separators (the screen's dl styling). */
+    .theme-cyber-dead aside[aria-label="Details"] dl {
+        border-top: 1px solid;
+        border-bottom: 1px solid;
+    }
+    .theme-cyber-dead aside[aria-label="Details"] dl dd {
+        font-family: var(--font-mono);
+    }
+
+    /* Details-card metadata reads as machine data under the skin
+       (DocumentEditor / PhotoLightbox / VideoPlayer STREAM cards). */
+    .theme-cyber-dead [aria-label="File details"] dd,
+    .theme-cyber-dead .cd-mono-dd {
+        font-family: var(--font-mono);
+        font-size: var(--font-mono-sm);
+    }
+
+    /* Terminal filter input: monospace like the screen's `>_` field. */
+    .theme-cyber-dead input[id="file-search-input"] {
+        font-family: var(--font-mono);
+    }
+
+    /* The screen's fixed MODE/SIZE column widths for tree rows. */
+    .theme-cyber-dead .cd-size {
+        width: 4.5rem;
+        text-align: right;
+    }
+</style>

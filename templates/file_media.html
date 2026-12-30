@@ -34,26 +34,34 @@
     <!-- Toolbar -->
     <div class="flex flex-col md:flex-row md:items-center md:justify-between gap-gutter-lg">
         <div class="flex flex-col gap-gutter-xs">
-            <h1 class="font-headline text-headline-lg text-light-on-surface dark:text-dark-on-surface text-balance">{{ name }}</h1>
+            <div class="flex flex-wrap items-center gap-gutter-sm">
+                <h1 class="font-headline text-headline-lg text-light-on-surface dark:text-dark-on-surface text-balance">{{ name }}</h1>
+                <span class="cd-only brazil-stamp brazil-stamp-r font-mono text-mono-sm text-light-primary dark:text-dark-primary shrink-0" aria-hidden="true">STREAM_READY</span>
+            </div>
             <p class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
                 <span class="font-mono text-mono-sm">{{ rel }}</span>
                 <span> · {{ size_display }} · {{ mime }}</span>
             </p>
         </div>
         <div class="flex flex-wrap items-center gap-gutter-md">
-            <a href="/files/download?file={{ download_href }}" class="inline-flex items-center justify-center gap-gutter-sm px-gutter-lg py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-light-primary dark:focus-visible:outline-dark-primary transition-colors duration-[100ms] ease-state-change">
+            <a href="/files/download?file={{ download_href }}" class="mech-key mech-key-sm inline-flex items-center justify-center gap-gutter-sm px-gutter-lg py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-light-primary dark:focus-visible:outline-dark-primary transition-colors duration-[100ms] ease-state-change">
                 <span class="material-symbols-outlined text-[18px]" aria-hidden="true">download</span>
                 <span class="font-label text-label-lg whitespace-nowrap">Download</span>
             </a>
-            <a href="/files" class="inline-flex items-center justify-center gap-gutter-sm px-gutter-lg py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-light-primary dark:focus-visible:outline-dark-primary transition-colors duration-[100ms] ease-state-change">
+            <a href="/files" class="mech-key mech-key-sm inline-flex items-center justify-center gap-gutter-sm px-gutter-lg py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-light-primary dark:focus-visible:outline-dark-primary transition-colors duration-[100ms] ease-state-change">
                 <span class="material-symbols-outlined text-[18px]" aria-hidden="true">arrow_back</span>
                 <span class="font-label text-label-lg whitespace-nowrap">Back to files</span>
             </a>
         </div>
     </div>
 
-    <!-- Player -->
-    <div class="rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest p-gutter-lg flex items-center justify-center overflow-hidden">
+    <!-- Player: the screen's CRT deck pane wraps the media -->
+    <div class="crt-pane crt-phosphor rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest overflow-hidden">
+        <div class="cd-only flex items-center justify-between gap-gutter-md px-gutter-lg py-gutter-xs border-b border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low" aria-hidden="true">
+            <span class="font-mono text-mono-sm text-light-primary dark:text-dark-primary truncate">┌─[ DECK // {{ name }} ]</span>
+            <span class="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant shrink-0">{{ size_display }}</span>
+        </div>
+        <div class="p-gutter-lg flex items-center justify-center">
         {% if media_kind == "image" %}
         <img src="{{ src }}" alt="{{ name }}" class="max-w-full max-h-[70vh] rounded-md object-contain">
         {% elif media_kind == "video" %}
@@ -70,6 +78,11 @@
             </audio>
         </div>
         {% endif %}
+        </div>
+        <div class="cd-only flex items-center justify-between gap-gutter-md px-gutter-lg py-gutter-xs border-t border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low" aria-hidden="true">
+            <span class="font-mono text-mono-sm text-light-primary dark:text-dark-primary">└──[ {{ mime }} ]</span>
+            <span class="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">CRT_SYNC: OK</span>
+        </div>
     </div>
 
     <!-- Details: thumbnail + extracted metadata (EXIF / tags / codec info) -->
@@ -79,11 +92,16 @@
          load should not pay. The fragment replaces this whole box; an empty
          fragment response removes it, preserving the old behavior of hiding
          the box when there is nothing to show. -->
-    <div class="rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest p-gutter-lg flex flex-col gap-gutter-lg" aria-label="File details"
+    <div class="crt-box crt-phosphor rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest p-gutter-lg flex flex-col gap-gutter-lg" aria-label="File details"
          hx-get="{{ details_href }}"
          hx-trigger="revealed"
          hx-swap="outerHTML">
-        <div class="flex items-center gap-gutter-sm">
+        {# Cyber Dead screen: ANSI header for the stream-details card. #}
+        <div class="cd-only rounded-t-md flex items-center justify-between gap-gutter-md -mx-gutter-lg -mt-gutter-lg px-gutter-lg py-gutter-xs border-b border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low" aria-hidden="true">
+            <span class="font-mono text-mono-sm text-light-primary dark:text-dark-primary">┌─[ STREAM ]</span>
+            <span class="brazil-stamp font-mono text-mono-sm text-light-primary dark:text-dark-primary">LINK ACTIVE</span>
+        </div>
+        <div class="cd-hide flex items-center gap-gutter-sm">
             <span class="material-symbols-outlined text-[20px] text-light-primary dark:text-dark-primary" aria-hidden="true">info</span>
             <h2 class="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">Details</h2>
             <span class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant animate-pulse">Loading…</span>

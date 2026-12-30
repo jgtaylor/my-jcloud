@@ -23,4 +23,16 @@
         Source on GitHub
     </a>
     {% endif %}
+
+    <!-- Appearance (skin) selector: Default = the shipped design;
+         Cyber Dead = the obsidian/cyan skin from the Stitch "Cyber Dead"
+         design system. Choice persists in localStorage and applies on
+         every page (boot partial); wired in base.html's shell script. -->
+    <div class="flex items-center justify-between gap-gutter-sm pt-gutter-sm border-t border-light-outline-variant dark:border-dark-outline-variant">
+        <label for="skin-select" class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Appearance</label>
+        <select id="skin-select" aria-label="Visual theme" class="font-label text-label-md rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest text-light-on-surface dark:text-dark-on-surface pl-gutter-sm pr-gutter-xs py-gutter-xs cursor-pointer focus:border-light-primary dark:focus:border-dark-primary focus:outline-none">
+            <option value="default">Default</option>
+            <option value="cyber-dead">Cyber Dead</option>
+        </select>
+    </div>
 </div>

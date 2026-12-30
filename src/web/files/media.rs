@@ -176,6 +176,7 @@ pub(crate) fn media_page(
     size: i64,
     mime: String,
     download_href: String,
+    config: &AppConfig,
 ) -> HttpResponse {
     let name = rel.rsplit('/').next().unwrap_or("file").to_string();
     let breadcrumbs = breadcrumbs_for(&rel);
@@ -193,7 +194,7 @@ pub(crate) fn media_page(
     };
     let details_href = format!("/files/details?file={}", crate::web::url_encode_path(&rel));
     render(MediaTemplate {
-        page: PageContext::from_user(user, "files"),
+        page: PageContext::from_user_with_config(user, "files", config),
         rel,
         name,
         breadcrumbs,

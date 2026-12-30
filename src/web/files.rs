@@ -95,9 +95,9 @@ fn js_escape(s: &str) -> String {
     out
 }
 
-pub(crate) fn render_files(user: &UserRow, initial_dir: &str) -> HttpResponse {
+pub(crate) fn render_files(user: &UserRow, initial_dir: &str, config: &AppConfig) -> HttpResponse {
     render(FilesTemplate {
-        page: PageContext::from_user(user, "files"),
+        page: PageContext::from_user_with_config(user, "files", config),
         // SEC-ARCH: the value lands in a JS string inside `x-init`; HTML
         // escaping alone lets the browser decode a `'` back into the JS
         // parser (reflected XSS via `?dir=`). Escape for the JS parser.
@@ -120,7 +120,7 @@ pub async fn list(
             // untouched — one decode per transport boundary (triage #9).
             let rel = dir.trim_matches('/').to_string();
             match resolve_dir(&root, &rel).await {
-                Ok(_dir_path) => render_files(&user, &rel),
+                Ok(_dir_path) => render_files(&user, &rel, &config),
                 Err(err) => err.error_response(),
             }
         }

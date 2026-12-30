@@ -58,7 +58,11 @@
 
 <!-- KPI cards -->
 <section aria-label="Traffic key metrics" class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-5 gap-gutter-lg items-stretch">
-    <div class="h-full rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest p-gutter-lg flex flex-col justify-between gap-gutter-sm">
+    <div class="crt-box crt-phosphor h-full rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest p-gutter-lg flex flex-col justify-between gap-gutter-sm shrink-0 min-h-fit overflow-hidden">
+        {# Cyber Dead screen: CRT card header. #}
+        <div class="cd-only flex items-center justify-between gap-gutter-md -mx-gutter-lg -mt-gutter-lg px-gutter-lg py-gutter-xs border-b border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low" aria-hidden="true">
+            <span class="font-mono text-mono-sm text-light-primary dark:text-dark-primary">┌─[ REQUESTS ]</span>
+        </div>
         <div class="flex items-center justify-between gap-gutter-sm">
             <span class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Total Requests</span>
             <span class="material-symbols-outlined text-[18px] text-light-primary dark:text-dark-primary" aria-hidden="true">monitoring</span>
@@ -68,7 +72,11 @@
             <span class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">last {{ window }}</span>
         </div>
     </div>
-    <div class="h-full rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest p-gutter-lg flex flex-col justify-between gap-gutter-sm">
+    <div class="crt-box crt-phosphor h-full rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest p-gutter-lg flex flex-col justify-between gap-gutter-sm shrink-0 min-h-fit overflow-hidden">
+        {# Cyber Dead screen: CRT card header. #}
+        <div class="cd-only flex items-center justify-between gap-gutter-md -mx-gutter-lg -mt-gutter-lg px-gutter-lg py-gutter-xs border-b border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low" aria-hidden="true">
+            <span class="font-mono text-mono-sm text-light-primary dark:text-dark-primary">┌─[ GOOD vs BAD ]</span>
+        </div>
         <div class="flex items-center justify-between gap-gutter-sm">
             <span class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Good vs Bad</span>
             <span class="material-symbols-outlined text-[18px] text-light-primary dark:text-dark-primary" aria-hidden="true">check_circle</span>
@@ -78,7 +86,11 @@
             <span class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">good · {{ kpis.bad }} bad</span>
         </div>
     </div>
-    <div class="h-full rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest p-gutter-lg flex flex-col justify-between gap-gutter-sm">
+    <div class="crt-box crt-phosphor h-full rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest p-gutter-lg flex flex-col justify-between gap-gutter-sm shrink-0 min-h-fit overflow-hidden">
+        {# Cyber Dead screen: CRT card header. #}
+        <div class="cd-only flex items-center justify-between gap-gutter-md -mx-gutter-lg -mt-gutter-lg px-gutter-lg py-gutter-xs border-b border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low" aria-hidden="true">
+            <span class="font-mono text-mono-sm text-light-primary dark:text-dark-primary">┌─[ ATTACKS ]</span>
+        </div>
         <div class="flex items-center justify-between gap-gutter-sm">
             <span class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Attack Requests</span>
             <span class="material-symbols-outlined text-[18px] text-light-error dark:text-dark-error" aria-hidden="true">bolt</span>
@@ -88,7 +100,11 @@
             <span class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">tagged</span>
         </div>
     </div>
-    <div class="h-full rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest p-gutter-lg flex flex-col justify-between gap-gutter-sm">
+    <div class="crt-box crt-phosphor h-full rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest p-gutter-lg flex flex-col justify-between gap-gutter-sm shrink-0 min-h-fit overflow-hidden">
+        {# Cyber Dead screen: CRT card header. #}
+        <div class="cd-only flex items-center justify-between gap-gutter-md -mx-gutter-lg -mt-gutter-lg px-gutter-lg py-gutter-xs border-b border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low" aria-hidden="true">
+            <span class="font-mono text-mono-sm text-light-primary dark:text-dark-primary">┌─[ 4xx-5xx ]</span>
+        </div>
         <div class="flex items-center justify-between gap-gutter-sm">
             <span class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">4xx / 5xx</span>
             <span class="material-symbols-outlined text-[18px] text-light-tertiary dark:text-dark-tertiary" aria-hidden="true">error</span>
@@ -98,7 +114,11 @@
             <span class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">client / server</span>
         </div>
     </div>
-    <div class="h-full rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest p-gutter-lg flex flex-col justify-between gap-gutter-sm">
+    <div class="crt-box crt-phosphor h-full rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest p-gutter-lg flex flex-col justify-between gap-gutter-sm shrink-0 min-h-fit overflow-hidden">
+        {# Cyber Dead screen: CRT card header. #}
+        <div class="cd-only flex items-center justify-between gap-gutter-md -mx-gutter-lg -mt-gutter-lg px-gutter-lg py-gutter-xs border-b border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low" aria-hidden="true">
+            <span class="font-mono text-mono-sm text-light-primary dark:text-dark-primary">┌─[ AUTH FAILS ]</span>
+        </div>
         <div class="flex items-center justify-between gap-gutter-sm">
             <span class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Auth Failures</span>
             <span class="material-symbols-outlined text-[18px] text-light-error dark:text-dark-error" aria-hidden="true">lock</span>
@@ -112,7 +132,11 @@
 
 <!-- Breakdowns -->
 <section class="grid grid-cols-1 lg:grid-cols-3 gap-gutter-lg items-start" aria-label="Traffic breakdowns">
-    <div class="rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest p-gutter-lg flex flex-col gap-gutter-md">
+    <div class="crt-box crt-phosphor rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest p-gutter-lg flex flex-col gap-gutter-md shrink-0 min-h-fit overflow-hidden">
+        {# Cyber Dead screen: CRT card header. #}
+        <div class="cd-only flex items-center justify-between gap-gutter-md -mx-gutter-lg -mt-gutter-lg px-gutter-lg py-gutter-xs border-b border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low" aria-hidden="true">
+            <span class="font-mono text-mono-sm text-light-primary dark:text-dark-primary">┌─[ TRAFFIC // CLASSES ]</span>
+        </div>
         <h2 class="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">Traffic Classes</h2>
         {% if classes.is_empty() %}
         <p class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">No traffic recorded in this window.</p>
@@ -128,7 +152,11 @@
         </ul>
         {% endif %}
     </div>
-    <div class="rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest p-gutter-lg flex flex-col gap-gutter-md">
+    <div class="crt-box crt-phosphor rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest p-gutter-lg flex flex-col gap-gutter-md shrink-0 min-h-fit overflow-hidden">
+        {# Cyber Dead screen: CRT card header. #}
+        <div class="cd-only flex items-center justify-between gap-gutter-md -mx-gutter-lg -mt-gutter-lg px-gutter-lg py-gutter-xs border-b border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low" aria-hidden="true">
+            <span class="font-mono text-mono-sm text-light-primary dark:text-dark-primary">┌─[ ATTACK // TAGS ]</span>
+        </div>
         <h2 class="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">Attack Tags</h2>
         {% if tags.is_empty() %}
         <p class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">No attack-tagged requests in this window.</p>
@@ -144,7 +172,11 @@
         </ul>
         {% endif %}
     </div>
-    <div class="rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest p-gutter-lg flex flex-col gap-gutter-md">
+    <div class="crt-box crt-phosphor rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest p-gutter-lg flex flex-col gap-gutter-md shrink-0 min-h-fit overflow-hidden">
+        {# Cyber Dead screen: CRT card header. #}
+        <div class="cd-only flex items-center justify-between gap-gutter-md -mx-gutter-lg -mt-gutter-lg px-gutter-lg py-gutter-xs border-b border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low" aria-hidden="true">
+            <span class="font-mono text-mono-sm text-light-primary dark:text-dark-primary">┌─[ IPS // OFFENDERS ]</span>
+        </div>
         <h2 class="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">Top Offending IPs</h2>
         {% if top_ips.is_empty() %}
         <p class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">No attack traffic in this window.</p>
@@ -163,7 +195,12 @@
 </section>
 
 <!-- Login analysis -->
-<section aria-labelledby="login-analysis-heading" class="rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest p-gutter-lg flex flex-col gap-gutter-md">
+<section aria-labelledby="login-analysis-heading" class="crt-box crt-phosphor rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest p-gutter-lg flex flex-col gap-gutter-md shrink-0 min-h-fit overflow-hidden">
+        {# Cyber Dead screen: CRT card header. #}
+        <div class="cd-only flex items-center justify-between gap-gutter-md -mx-gutter-lg -mt-gutter-lg px-gutter-lg py-gutter-xs border-b border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low" aria-hidden="true">
+            <span class="font-mono text-mono-sm text-light-primary dark:text-dark-primary">┌─[ LOGIN // ANALYSIS ]</span>
+        </div>
+
     <div class="flex flex-wrap items-center justify-between gap-gutter-md">
         <h2 id="login-analysis-heading" class="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">Login Analysis &amp; Reporting</h2>
         <span class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">{{ kpis.auth_failures }} auth failures in window</span>
@@ -220,7 +257,11 @@
         {% if login.recent.is_empty() %}
         <p class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">No authentication events in this window.</p>
         {% else %}
-        <div class="w-full overflow-x-auto rounded-md border border-light-outline-variant dark:border-dark-outline-variant">
+        <div class="crt-pane crt-phosphor w-full overflow-x-auto rounded-md border border-light-outline-variant dark:border-dark-outline-variant">
+        {# Cyber Dead screen: ANSI header for the audit log table. #}
+        <div class="cd-only flex items-center justify-between gap-gutter-md px-gutter-lg py-gutter-xs border-b border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low" aria-hidden="true">
+            <span class="font-mono text-mono-sm text-light-primary dark:text-dark-primary">┌─[ AUDIT // REQUEST LOG ]</span>
+        </div>
             <table class="w-full text-left border-collapse">
                 <thead>
                     <tr class="bg-light-surface-container-low dark:bg-dark-surface-container-low">

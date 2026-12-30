@@ -171,6 +171,9 @@
             --ease-surface-exit: cubic-bezier(0.3, 0, 1, 1);
         }
     </style>
+    <!-- Cyber Dead skin token overrides (inert unless <html> carries
+         .theme-cyber-dead; see partials/_skin_cyber_dead.html) -->
+    {% include "partials/_skin_cyber_dead.html" %}
     <style>
         .material-symbols-outlined, .material-symbols-rounded, .material-symbols-sharp, .material-icons {
             display: inline-block;
@@ -187,6 +190,15 @@
         /* Tailwind v4 orders `.inline-flex` after `.hidden` inside @layer utilities,
            so pin the display:none toggle for JS show/hide outside the cascade layers. */
         .hidden { display: none !important; }
+        /* Growable content containers. The app shell's <main> is a
+           height-constrained flex column (it is the scroll container), so its
+           children are flex items. Any item with overflow:hidden loses
+           flexbox's automatic min-height, and at browser zoom > 100% (users
+           commonly run 120–160% in Firefox/Zen) the items get flex-squashed
+           to slivers instead of the page growing and scrolling. This pins
+           every top-level content container to fit its content, so cards and
+           panes grow to fit at any zoom level, in every theme. */
+        main > * { min-height: fit-content; }
         details > summary { list-style: none; }
         details > summary::-webkit-details-marker { display: none; }
         @media (prefers-reduced-motion: reduce) {
@@ -197,16 +209,9 @@
     <script src="https://unpkg.com/htmx.org@2.0.4"></script>
     <script defer src="https://unpkg.com/alpinejs@3.17.6/dist/cdn.min.js"></script>
 
-    <!-- Apply the saved theme before first paint -->
-    <script>
-        (function () {
-            try {
-                if (localStorage.getItem('my-jcloud-theme') === 'dark') {
-                    document.documentElement.classList.add('dark');
-                }
-            } catch (e) {}
-        })();
-    </script>
+    <!-- Apply the saved theme + skin before first paint (shared boot;
+         also exposes window.myJcloudSkin for the footer dropdown) -->
+    {% include "partials/_theme_boot.html" %}
 </head>
 <body class="bg-light-surface dark:bg-dark-surface text-light-on-surface dark:text-dark-on-surface font-body antialiased">
     {% block shell %}
@@ -290,6 +295,22 @@
                     try {
                         localStorage.setItem('my-jcloud-theme', nextDark ? 'dark' : 'light');
                     } catch (e) {}
+                });
+            }
+
+            // Appearance (skin) selector in the branding footer: Default
+            // vs Cyber Dead. The pre-paint boot partial exposes the same
+            // applier the first-paint path uses, so toggling the dropdown
+            // matches a full reload exactly. This IIFE re-runs after HTMX
+            // body swaps, so the listener is (re)attached to the fresh
+            // <select> element each time.
+            var skinSel = document.getElementById('skin-select');
+            if (window.myJcloudSkin && skinSel) {
+                skinSel.value = window.myJcloudSkin.current();
+                skinSel.addEventListener('change', function () {
+                    var skin = skinSel.value === 'cyber-dead' ? 'cyber-dead' : 'default';
+                    window.myJcloudSkin.set(skin);
+                    window.myJcloudSkin.apply(skin);
                 });
             }
 

@@ -155,7 +155,9 @@ async fn load_editable(root: &Path, rel: &str) -> Result<EditLoad, String> {
 }
 
 /// Render the editor page with the shared chrome folded in. The entry's
-/// display name is derived from `rel`.
+/// display name is derived from `rel`; `config` feeds the live branding /
+/// external URL into the chrome (same contract as `render_files`).
+#[allow(clippy::too_many_arguments)] // per-argument page state; a struct wrapper would add indirection without clarity
 fn edit_page(
     user: &UserRow,
     rel: String,
@@ -164,8 +166,9 @@ fn edit_page(
     error: String,
     saved: bool,
     download_href: String,
+    config: &AppConfig,
 ) -> HttpResponse {
-    let chrome = PageContext::from_user(user, "files");
+    let chrome = PageContext::from_user_with_config(user, "files", config);
     let name = rel.rsplit('/').next().unwrap_or("file").to_string();
     let breadcrumbs = breadcrumbs_for(&rel);
     render(FileEditTemplate {
@@ -211,7 +214,15 @@ pub async fn edit_form(
                     // the details box (EXIF / tags / codec info) lazy-loads
                     // from /files/details, so the page never pays for
                     // container parsing.
-                    return media_page(&user, rel, kind, meta.len() as i64, mime, download_href);
+                    return media_page(
+                        &user,
+                        rel,
+                        kind,
+                        meta.len() as i64,
+                        mime,
+                        download_href,
+                        &config,
+                    );
                 }
             }
             match load_editable(&root, &rel).await {
@@ -223,6 +234,7 @@ pub async fn edit_form(
                     String::new(),
                     false,
                     download_href,
+                    &config,
                 ),
                 Err(message) => edit_page(
                     &user,
@@ -232,6 +244,7 @@ pub async fn edit_form(
                     message,
                     false,
                     download_href,
+                    &config,
                 ),
             }
         }
@@ -316,6 +329,7 @@ pub async fn edit_save(
                         String::new(),
                         true,
                         crate::web::url_encode_path(&rel),
+                        &config,
                     )
                 }
                 Err(err) => err.error_response(),

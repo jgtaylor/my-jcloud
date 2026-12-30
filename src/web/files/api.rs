@@ -26,6 +26,13 @@ struct TreeEntryJson {
     size_display: String,
     mtime: i64,
     share_count: i64,
+    /// POSIX permission bits in octal (e.g. `"644"`, `"755"`) — the Cyber
+    /// Dead skin's terminal tree renders an `ls -l` style mode column from
+    /// it. Computed from the stat the tree walk already does (free).
+    mode: String,
+    /// Inode number for the skin's inspector footer (`0` where the platform
+    /// does not expose one).
+    inode: u64,
     /// `""` `"image"` `"video"` `"audio"`, or empty — the tree renders a
     /// thumbnail for images and a Preview menu entry for all media.
     media_kind: String,
@@ -78,6 +85,34 @@ pub(super) fn preview_kind_for(name: &str, mime: &str) -> String {
         return "text".to_string();
     }
     "none".to_string()
+}
+
+/// POSIX permission bits in octal (`"644"`, `"755"`) — drives the skin's
+/// terminal-tree mode column and the inspector's APPROVED stamp.
+#[cfg(unix)]
+fn mode_of(meta: &std::fs::Metadata) -> String {
+    use std::os::unix::fs::MetadataExt;
+    format!("{:o}", meta.mode() & 0o7777)
+}
+#[cfg(not(unix))]
+fn mode_of(meta: &std::fs::Metadata) -> String {
+    if meta.readonly() {
+        "444".to_string()
+    } else {
+        "666".to_string()
+    }
+}
+
+/// Inode number for the inspector footer; `0` where the platform does not
+/// expose one.
+#[cfg(unix)]
+fn ino_of(meta: &std::fs::Metadata) -> u64 {
+    use std::os::unix::fs::MetadataExt;
+    meta.ino()
+}
+#[cfg(not(unix))]
+fn ino_of(_meta: &std::fs::Metadata) -> u64 {
+    0
 }
 
 /// `GET /files/tree?dir=<rel>` — one directory level as JSON for the
@@ -220,6 +255,11 @@ pub async fn tree_json(
                 },
                 mtime: meta.as_ref().map(mtime_epoch).unwrap_or(0),
                 share_count,
+                mode: meta
+                    .as_ref()
+                    .map(mode_of)
+                    .unwrap_or_else(|| "644".to_string()),
+                inode: meta.as_ref().map(ino_of).unwrap_or(0),
                 media_kind,
                 mime,
                 preview_kind,
@@ -282,10 +322,13 @@ struct MetaJson {
     /// A9: the inline image editor can handle this entry (image preview,
     /// under the editor's size cap).
     editable_image: bool,
-    /// A9: the inline text editor can handle this entry (textual, under
+    /// A9: the built-in text editor can handle this entry (textual, under
     /// the editor's size cap).
     editable_text: bool,
     mode: String,
+    /// Inode number for the skin's inspector footer (`0` where the platform
+    /// does not expose one).
+    inode: u64,
     shares: Vec<ShareJson>,
     /// A6: Collabora can open this entry (office extension).
     wopi_supported: bool,
@@ -330,15 +373,7 @@ pub async fn meta_json(
         let mtime_iso = chrono::DateTime::<chrono::Utc>::from_timestamp(mtime, 0)
             .map(|dt| dt.format("%Y-%m-%dT%H:%M:%SZ").to_string())
             .unwrap_or_default();
-        let mode = {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::MetadataExt;
-                format!("{:o}", meta.mode() & 0o7777)
-            }
-            #[cfg(not(unix))]
-            format!("{}", if meta.readonly() { "444" } else { "666" })
-        };
+        let mode = mode_of(&meta);
 
         let indexed_row: Option<(i64, String)> = sqlx::query_as(
             "SELECT file_id, etag FROM files_metadata WHERE user_id = ? AND rel_path = ?",
@@ -459,6 +494,7 @@ pub async fn meta_json(
             editable_image,
             editable_text,
             mode,
+            inode: ino_of(&meta),
             shares,
             wopi_supported,
             wopi_ready,

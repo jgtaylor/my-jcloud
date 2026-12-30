@@ -97,7 +97,7 @@ pub async fn create_share(
                         .rsplit_once('/')
                         .map(|(p, _)| p.to_string())
                         .unwrap_or_default();
-                    render_files(&user, &parent)
+                    render_files(&user, &parent, &config)
                 }
                 Err(err) => err.error_response(),
             }
@@ -116,7 +116,7 @@ pub async fn dismiss_share(
     match web_context(&req, pool.get_ref(), &config).await {
         Ok((user, _root)) => {
             let dir = form.dir.trim_matches('/').to_string();
-            render_files(&user, &dir)
+            render_files(&user, &dir, &config)
         }
         Err(err) => ui_auth_error(err, &req),
     }

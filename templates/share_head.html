@@ -105,13 +105,9 @@
         details[open] > summary .chevron { transform: rotate(90deg); }
     </style>
 
-    <!-- Apply the saved theme before first paint -->
-    <script>
-        (function () {
-            try {
-                if (localStorage.getItem('my-jcloud-theme') === 'dark') {
-                    document.documentElement.classList.add('dark');
-                }
-            } catch (e) {}
-        })();
-    </script>
+    <!-- Cyber Dead skin token overrides (inert unless <html> carries
+         .theme-cyber-dead; see partials/_skin_cyber_dead.html) -->
+    {% include "partials/_skin_cyber_dead.html" %}
+
+    <!-- Apply the saved theme + skin before first paint (shared boot) -->
+    {% include "partials/_theme_boot.html" %}

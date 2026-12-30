@@ -21,6 +21,10 @@ debian/debhelper-build-stamp
 
 # ferrite
 docs/.ferrite
+.ferrite/
+
+# stitch CLI local config (pins the Canvas project id)
+.stitch.json
 
 # local agent directives
 .hermes/

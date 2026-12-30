@@ -131,7 +131,7 @@ async fn load_and_render_with(
         .to_string();
     match (app_passwords, ssh_keys) {
         (Ok(passwords), Ok(keys)) => render(SettingsTemplate {
-            page: PageContext::from_user(&user, "settings"),
+            page: PageContext::from_user_with_config(&user, "settings", config),
             user_email: user.email.clone(),
             user_language: user.language.clone().unwrap_or_default(),
             user_timezone: user.timezone.clone().unwrap_or_default(),

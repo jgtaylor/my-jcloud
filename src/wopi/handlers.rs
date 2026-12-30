@@ -680,7 +680,7 @@ pub async fn wopi_open(
     let external = config.server.external_url.trim_end_matches('/');
     let wopi_src = format!("{external}/wopi/files/{file_id}");
 
-    let chrome = PageContext::from_user(&user, "files");
+    let chrome = PageContext::from_user_with_config(&user, "files", &config);
     render(FileWopiPage {
         page: chrome,
         name: filename_of(&rel_path),

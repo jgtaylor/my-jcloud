@@ -10,12 +10,20 @@
 
 {% block breadcrumb %}
 <nav aria-label="Breadcrumb">
-    <ol class="flex flex-wrap items-center gap-gutter-xs">
+    {# Default: the M3 breadcrumb chip. Cyber Dead: the terminal prompt
+       from the All Files (Terminal) screen (`jcloud@node: ~/path $`),
+       kept in sync by filesTree() (#cd-cwd). #}
+    <ol class="cd-hide flex flex-wrap items-center gap-gutter-xs">
         <li aria-current="page" class="inline-flex items-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded bg-light-surface-container-low dark:bg-dark-surface-container-low">
             <span class="material-symbols-outlined text-[18px] text-light-primary dark:text-dark-primary" aria-hidden="true">folder</span>
             <span class="font-label text-label-lg text-light-on-surface dark:text-dark-on-surface whitespace-nowrap">All Files</span>
         </li>
     </ol>
+    <div class="cd-only flex items-center gap-gutter-sm font-mono text-mono-sm text-light-on-surface dark:text-dark-on-surface" aria-label="Terminal path">
+        <span class="text-light-primary dark:text-dark-primary">jcloud@node:</span>
+        <span id="cd-cwd" class="text-light-on-surface dark:text-dark-on-surface">~/all-files</span>
+        <span class="text-light-primary dark:text-dark-primary" aria-hidden="true">$</span>
+    </div>
 </nav>
 {% endblock %}
 
@@ -222,6 +230,7 @@
             startTree(initialDir) {
                 var self = this;
                 this.currentRoot = String(initialDir || '').replace(/^\/+|\/+$/g, '');
+                this.updateCwd();
                 this.loadingRoot = true;
                 this.loadDir('').catch(function (err) {
                     self.rootError = err.message || 'could not load the file tree';
@@ -258,6 +267,12 @@
                     return;
                 }
                 if (this.menu.open || this.shareDialog.open || this.moveDialog.open) return;
+                // Cyber Dead screen hint: "/" focuses the filter field.
+                if (e.key === '/') {
+                    var fi = document.getElementById('file-search-input');
+                    if (fi) { fi.focus(); e.preventDefault(); }
+                    return;
+                }
                 var nodes = this.visibleNodes;
                 if (nodes.length === 0) return;
                 var self = this;
@@ -458,6 +473,7 @@
                 await this.expandTo(target);
                 this.currentRoot = target;
                 this.rebuild();
+                this.updateCwd();
                 var url = target ? '/files?dir=' + encodeURIComponent(target) : '/files';
                 window.history.replaceState(null, '', url);
             },
@@ -474,6 +490,9 @@
                         rel: e.rel, name: e.name, is_dir: e.is_dir,
                         size: e.size, size_display: e.size_display,
                         mtime: e.mtime, share_count: e.share_count,
+                        // Cyber Dead skin: POSIX mode bits for the tree's
+                        // `ls -l` style mode column (inert in Default).
+                        mode: e.mode,
                         media_kind: e.media_kind,
                         mime: e.mime,
                         preview_kind: e.preview_kind,
@@ -539,7 +558,88 @@
                         collect(this.currentRoot, 1).forEach(function (row) { out.push(row); });
                     }
                 }
+                // Cyber Dead skin: tree-drawing guides for nested rows
+                // (the screen's ├──/└── connectors). In the pre-order list,
+                // a row is the last visible child when the next row is
+                // shallower (we went up) or there is no next row; a
+                // same-depth next row is always a sibling, a deeper one a
+                // child.
+                for (var i = 0; i < out.length; i++) {
+                    var row = out[i];
+                    if (row.depth > 1) {
+                        var isLast = i + 1 >= out.length || out[i + 1].depth < row.depth;
+                        row.guide = isLast ? '└──' : '├──';
+                    } else {
+                        row.guide = '';
+                    }
+                }
                 this.visibleNodes = out;
+            },
+
+            // ----- Cyber Dead skin helpers (inert in the Default theme) ----
+            // Bureaucratic file stamp: DIR/OPEN for folders, the uppercased
+            // extension for files — color-keyed like iconOf() on the screen.
+            stampOf(node) {
+                if (node.is_dir) {
+                    return {
+                        text: node.expanded ? 'OPEN' : 'DIR',
+                        cls: 'text-light-primary dark:text-dark-primary',
+                    };
+                }
+                var parts = node.name.split('.');
+                var ext = parts.length > 1 ? parts[parts.length - 1].toUpperCase() : '';
+                if (!ext || ext.length > 4) ext = 'FILE';
+                var primary = ['PNG', 'JPG', 'JPEG', 'GIF', 'WEBP', 'SVG', 'YML', 'YAML', 'JSON', 'TOML', 'PY', 'RS'];
+                var danger = ['PDF'];
+                var amber = ['SH', 'ZIP', 'TAR', 'GZ', 'XZ', 'BZ'];
+                var cls;
+                if (danger.indexOf(ext) !== -1) cls = 'text-light-error dark:text-dark-error';
+                else if (amber.indexOf(ext) !== -1) cls = 'text-light-tertiary dark:text-dark-tertiary';
+                else if (primary.indexOf(ext) !== -1) cls = 'text-light-primary dark:text-dark-primary';
+                else if (node.name.startsWith('.')) cls = 'text-light-on-surface-variant dark:text-dark-on-surface-variant';
+                else cls = 'text-light-secondary dark:text-dark-secondary';
+                return { text: ext, cls: cls };
+            },
+
+            // `ls -l` style mode string (drwxr-xr-x / -rw-r--r--) from the
+            // octal mode the tree JSON carries.
+            permDisplay(node) {
+                var mode = String(node.mode || (node.is_dir ? '755' : '644'));
+                while (mode.length < 4) mode = '0' + mode;
+                var digits = mode.slice(-4).split('').map(Number);
+                var out = node.is_dir ? 'd' : '-';
+                var flags = ['r', 'w', 'x'];
+                for (var g = 1; g <= 3; g++) {
+                    for (var b = 0; b < 3; b++) {
+                        out += digits[g] & (1 << (2 - b)) ? flags[b] : '-';
+                    }
+                }
+                return out;
+            },
+
+            // Tree-drawing guide for nested rows ('' at the root level).
+            guideOf(node) {
+                return node.guide || '';
+            },
+
+            // The screen's pane footer tally: "N dirs, M files".
+            dirFileCounts() {
+                var dirs = 0;
+                var files = 0;
+                this.visibleNodes.forEach(function (n) {
+                    if (n.is_dir) dirs++;
+                    else files++;
+                });
+                return dirs + ' dirs, ' + files + ' files';
+            },
+
+            // Keep the terminal breadcrumb's `~/path` in sync with the
+            // browsing root (the element only exists under the skin).
+            updateCwd() {
+                var el = document.getElementById('cd-cwd');
+                if (el) {
+                    el.textContent = this.currentRoot ? '~/' + this.currentRoot : '~/all-files';
+                }
             },
 
             async toggleDir(rel) {

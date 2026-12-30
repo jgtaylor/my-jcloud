@@ -42,14 +42,14 @@
             </p>
         </div>
         <div class="flex flex-wrap items-center gap-gutter-md">
-            <span id="editor-status" role="status" aria-live="polite" class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">{% if saved %}Saved{% else %}Loaded{% endif %}</span>
+            <span id="editor-status" role="status" aria-live="polite" class="brazil-stamp brazil-stamp-r font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">{% if saved %}Saved{% else %}Loaded{% endif %}</span>
             {% if error.is_empty() %}
-            <button id="editor-save-btn" type="button" class="inline-flex items-center justify-center gap-gutter-sm px-gutter-lg py-gutter-sm rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary hover:opacity-90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-light-primary dark:focus-visible:outline-dark-primary transition-opacity duration-[100ms] ease-state-change">
+            <button id="editor-save-btn" type="button" class="mech-key-primary inline-flex items-center justify-center gap-gutter-sm px-gutter-lg py-gutter-sm rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary hover:opacity-90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-light-primary dark:focus-visible:outline-dark-primary transition-opacity duration-[100ms] ease-state-change">
                 <span class="material-symbols-outlined text-[18px]" aria-hidden="true">save</span>
                 <span class="font-label text-label-lg whitespace-nowrap">Save</span>
             </button>
             {% endif %}
-            <a href="/files" class="inline-flex items-center justify-center gap-gutter-sm px-gutter-lg py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-light-primary dark:focus-visible:outline-dark-primary transition-colors duration-[100ms] ease-state-change">
+            <a href="/files" class="mech-key mech-key-sm inline-flex items-center justify-center gap-gutter-sm px-gutter-lg py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-light-primary dark:focus-visible:outline-dark-primary transition-colors duration-[100ms] ease-state-change">
                 <span class="material-symbols-outlined text-[18px]" aria-hidden="true">arrow_back</span>
                 <span class="font-label text-label-lg whitespace-nowrap">Back to files</span>
             </a>
@@ -68,14 +68,19 @@
     {% endif %}
 
     {% if saved %}
-    <div class="rounded-md border border-light-primary dark:border-dark-primary bg-light-secondary-container dark:bg-dark-secondary-container p-gutter-lg flex items-center gap-gutter-sm" role="status">
+    <div class="crt-active-row rounded-md border border-light-primary dark:border-dark-primary bg-light-secondary-container dark:bg-dark-secondary-container p-gutter-lg flex items-center gap-gutter-sm" role="status">
         <span class="material-symbols-outlined text-[20px] text-light-on-secondary-container dark:text-dark-on-secondary-container" aria-hidden="true">check_circle</span>
         <span class="font-label text-label-lg text-light-on-secondary-container dark:text-dark-on-secondary-container">All changes saved.</span>
     </div>
     {% endif %}
 
     {% if error.is_empty() %}
-    <div class="rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest overflow-hidden">
+    <div class="crt-pane crt-phosphor rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest overflow-hidden">
+        {# Cyber Dead screen: ANSI buffer header over the editor pane. #}
+        <div class="cd-only flex items-center justify-between gap-gutter-md px-gutter-lg py-gutter-xs border-b border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low" aria-hidden="true">
+            <span class="font-mono text-mono-sm text-light-primary dark:text-dark-primary">┌─[ BUFFER // {{ name }} ]</span>
+            <span class="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">{{ rel }}</span>
+        </div>
         <label for="editor-content" class="sr-only">File content</label>
         <textarea id="editor-content" spellcheck="false" autocomplete="off"
                   class="w-full min-h-[60vh] resize-y px-gutter-lg py-gutter-lg bg-transparent font-mono text-mono-sm leading-relaxed text-light-on-surface dark:text-dark-on-surface focus:outline-none">{{ content }}</textarea>

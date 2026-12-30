@@ -161,7 +161,7 @@ pub async fn compress(
                         }));
                     }
                     match reauthenticate(req, pool.get_ref(), &config).await {
-                        Ok(user) => render_files(&user, &parent_rel),
+                        Ok(user) => render_files(&user, &parent_rel, &config),
                         Err(err) => err.error_response(),
                     }
                 }

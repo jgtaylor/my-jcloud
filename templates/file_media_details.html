@@ -4,8 +4,12 @@
     standalone: no base template, no chrome — just the box contents so
     `hx-swap="outerHTML"` drops in cleanly.
 -->
-<div class="rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest p-gutter-lg flex flex-col gap-gutter-lg" aria-label="File details">
-    <div class="flex items-center gap-gutter-sm">
+<div class="crt-box crt-phosphor rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest p-gutter-lg flex flex-col gap-gutter-lg" aria-label="File details">
+    <div class="cd-only rounded-t-md flex items-center justify-between gap-gutter-md -mx-gutter-lg -mt-gutter-lg px-gutter-lg py-gutter-xs border-b border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low" aria-hidden="true">
+        <span class="font-mono text-mono-sm text-light-primary dark:text-dark-primary">┌─[ STREAM ]</span>
+        <span class="brazil-stamp font-mono text-mono-sm text-light-primary dark:text-dark-primary">LINK ACTIVE</span>
+    </div>
+    <div class="cd-hide flex items-center gap-gutter-sm">
         <span class="material-symbols-outlined text-[20px] text-light-primary dark:text-dark-primary" aria-hidden="true">info</span>
         <h2 class="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">Details</h2>
     </div>

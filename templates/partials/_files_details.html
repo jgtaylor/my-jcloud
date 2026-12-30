@@ -6,8 +6,8 @@
      a separate preview page (A8 spec: no preview page links inside the
      tree UI); a Share… button opens the unified share modal (internal
      users/groups + public links). -->
-<aside class="w-full lg:w-[360px] shrink-0 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest p-gutter-lg flex flex-col gap-gutter-lg overflow-y-auto" aria-label="Details">
-    <h2 class="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">Details</h2>
+<aside class="crt-box crt-phosphor w-full lg:w-[360px] shrink-0 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest p-gutter-lg flex flex-col gap-gutter-lg overflow-y-auto" aria-label="Details">
+    <h2 class="cd-hide font-title text-title-md text-light-on-surface dark:text-dark-on-surface">Details</h2>
 
     <template x-if="!details && !detailsError">
         <div class="flex flex-col items-center gap-gutter-sm py-gutter-xl text-center">
@@ -21,9 +21,21 @@
 
     <template x-if="details">
         <div class="flex flex-col gap-gutter-lg">
+            {# Cyber Dead screen: the inspector header — ANSI label plus the
+               APPROVED // mode bureaucratic stamp. #}
+            <div class="cd-only flex items-center justify-between gap-gutter-sm">
+                <span class="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant" aria-hidden="true">┌─[ DETAILS ]</span>
+                <span class="brazil-stamp font-mono text-mono-sm text-light-primary dark:text-dark-primary" aria-hidden="true">
+                    <span class="material-symbols-outlined text-[14px]" aria-hidden="true">approved</span>
+                    <span x-text="'APPROVED // ' + (details.mode || '644')"></span>
+                </span>
+            </div>
             <!-- Identity -->
             <div class="flex items-center gap-gutter-md">
-                <span class="material-symbols-outlined text-[26px]" :class="iconOf(details).cls" :style="iconOf(details).fill ? `font-variation-settings: 'FILL' 1` : ''" aria-hidden="true" x-text="iconOf(details).icon"></span>
+                <span class="cd-only brazil-icon-stamp w-10 h-10 shrink-0" :class="iconOf(details).cls" aria-hidden="true">
+                    <span class="material-symbols-outlined text-[20px]" x-text="iconOf(details).icon"></span>
+                </span>
+                <span class="cd-hide material-symbols-outlined text-[26px]" :class="iconOf(details).cls" :style="iconOf(details).fill ? `font-variation-settings: 'FILL' 1` : ''" aria-hidden="true" x-text="iconOf(details).icon"></span>
                 <div class="min-w-0">
                     <p class="font-title text-title-md truncate" x-text="details.name" :title="details.rel"></p>
                     <p class="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate" x-text="details.rel"></p>
@@ -69,19 +81,19 @@
 
             <!-- Actions -->
             <div class="flex flex-wrap gap-gutter-sm">
-                <button type="button" @click="downloadSelected()" class="inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-gutter-xs rounded border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low font-label text-label-md transition-colors duration-[100ms] ease-state-change">
+                <button type="button" @click="downloadSelected()" class="mech-key mech-key-sm inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-gutter-xs rounded border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low font-label text-label-md transition-colors duration-[100ms] ease-state-change">
                     <span class="material-symbols-outlined text-[16px]" aria-hidden="true">download</span>Download
                 </button>
-                <button type="button" @click="openShareDialog(details)" class="inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-gutter-xs rounded border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low font-label text-label-md transition-colors duration-[100ms] ease-state-change">
+                <button type="button" @click="openShareDialog(details)" class="mech-key mech-key-sm inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-gutter-xs rounded border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low font-label text-label-md transition-colors duration-[100ms] ease-state-change">
                     <span class="material-symbols-outlined text-[16px]" aria-hidden="true">share</span>Share…
                 </button>
-                <button type="button" x-show="details.editable && !details.too_large" @click="editSelected()" :title="details.too_large ? 'File is too large to edit — download it instead' : ''" class="inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-gutter-xs rounded border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low font-label text-label-md transition-colors duration-[100ms] ease-state-change">
+                <button type="button" x-show="details.editable && !details.too_large" @click="editSelected()" :title="details.too_large ? 'File is too large to edit — download it instead' : ''" class="mech-key mech-key-sm inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-gutter-xs rounded border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low font-label text-label-md transition-colors duration-[100ms] ease-state-change">
                     <span class="material-symbols-outlined text-[16px]" aria-hidden="true">edit</span>Edit
                 </button>
-                <button type="button" @click="openLightbox(details)" title="Open the pop-out lightbox" class="inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-gutter-xs rounded border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low font-label text-label-md transition-colors duration-[100ms] ease-state-change">
+                <button type="button" @click="openLightbox(details)" title="Open the pop-out lightbox" class="mech-key mech-key-sm inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-gutter-xs rounded border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low font-label text-label-md transition-colors duration-[100ms] ease-state-change">
                     <span class="material-symbols-outlined text-[16px]" aria-hidden="true">play_circle</span>Preview
                 </button>
-                <button type="button" @click="deleteSelected()" class="inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-gutter-xs rounded border border-light-outline-variant dark:border-dark-outline-variant text-light-error dark:text-dark-error hover:bg-light-error-container dark:hover:bg-dark-error-container font-label text-label-md transition-colors duration-[100ms] ease-state-change">
+                <button type="button" @click="deleteSelected()" class="mech-key-danger mech-key-sm inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-gutter-xs rounded border border-light-outline-variant dark:border-dark-outline-variant text-light-error dark:text-dark-error hover:bg-light-error-container dark:hover:bg-dark-error-container font-label text-label-md transition-colors duration-[100ms] ease-state-change">
                     <span class="material-symbols-outlined text-[16px]" aria-hidden="true">delete</span>Delete
                 </button>
             </div>
@@ -92,7 +104,7 @@
                     <h3 class="font-label text-label-lg text-light-on-surface dark:text-dark-on-surface">
                         Public links <span class="tabular-nums" x-text="details.shares.length"></span>
                     </h3>
-                    <button type="button" @click="openShareDialog(details)" class="inline-flex items-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded text-light-primary dark:text-dark-primary hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low font-label text-label-md transition-colors duration-[100ms] ease-state-change">
+                    <button type="button" @click="openShareDialog(details)" class="mech-key mech-key-sm inline-flex items-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded text-light-primary dark:text-dark-primary hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low font-label text-label-md transition-colors duration-[100ms] ease-state-change">
                         <span class="material-symbols-outlined text-[16px]" aria-hidden="true">add_link</span>Manage shares
                     </button>
                 </div>
@@ -123,6 +135,12 @@
                         </div>
                     </div>
                 </template>
+            </div>
+
+            {# Cyber Dead screen: the inspector footer — inode line + READY. #}
+            <div class="cd-only flex items-center justify-between gap-gutter-sm font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant" aria-hidden="true">
+                <span x-text="'└──[ inode: ' + (details.inode || 0) + ' ]'"></span>
+                <span class="text-light-primary dark:text-dark-primary">READY</span>
             </div>
         </div>
     </template>

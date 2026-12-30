@@ -27,11 +27,19 @@
 </div>
 
 <!-- Card: Profile (self-edit) -->
-<section aria-labelledby="card-profile-title" class="rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest p-gutter-xl flex flex-col gap-gutter-xl">
+<section aria-labelledby="card-profile-title" class="crt-box crt-phosphor rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest p-gutter-xl flex flex-col gap-gutter-xl shrink-0 min-h-fit overflow-hidden">
+    {# Cyber Dead screen: ANSI card header. #}
+    <div class="cd-only flex items-center justify-between gap-gutter-md -mx-gutter-xl -mt-gutter-xl px-gutter-lg py-gutter-sm border-b border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low" aria-hidden="true">
+        <span class="font-mono text-mono-sm text-light-primary dark:text-dark-primary">┌─[ PROFILE // ACCOUNT ]</span>
+        <span class="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">USER</span>
+    </div>
+
     <div class="flex flex-col gap-gutter-xs">
-        <div class="flex items-center gap-gutter-sm">
-            <span class="material-symbols-outlined text-[20px] text-light-primary dark:text-dark-primary" aria-hidden="true">badge</span>
+        <div class="flex items-center gap-gutter-sm w-full">
+            <span class="cd-hide material-symbols-outlined text-[20px] text-light-primary dark:text-dark-primary" aria-hidden="true">badge</span>
+            <span class="cd-only brazil-icon-stamp w-8 h-8 shrink-0 text-light-primary dark:text-dark-primary" aria-hidden="true"><span class="material-symbols-outlined text-[18px]" aria-hidden="true">badge</span></span>
             <h2 id="card-profile-title" class="font-headline text-headline-md text-light-on-surface dark:text-dark-on-surface">Profile</h2>
+            <span class="cd-only brazil-stamp font-mono text-mono-sm text-light-primary dark:text-dark-primary ml-auto shrink-0" aria-hidden="true"><span class="material-symbols-outlined text-[14px]" aria-hidden="true">person</span><span>IDENTITY</span></span>
         </div>
         <p class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant text-pretty">Update your display name, email address, language, timezone, and additional mail addresses. Role and quota are managed by an administrator.</p>
     </div>
@@ -70,20 +78,34 @@
                    class="w-full px-gutter-md py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest text-body-md font-body text-light-on-surface dark:text-dark-on-surface focus:border-light-primary dark:focus:border-dark-primary focus:ring-1 focus:ring-light-primary dark:focus:ring-dark-primary focus:outline-none">
         </div>
         <div class="sm:col-span-2 flex justify-end">
-            <button type="submit" class="inline-flex items-center justify-center gap-gutter-sm px-gutter-lg py-gutter-sm rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary hover:opacity-90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-light-primary dark:focus-visible:outline-dark-primary transition-opacity duration-[100ms] ease-state-change">
+            <button type="submit" class="mech-key-primary inline-flex items-center justify-center gap-gutter-sm px-gutter-lg py-gutter-sm rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary hover:opacity-90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-light-primary dark:focus-visible:outline-dark-primary transition-opacity duration-[100ms] ease-state-change">
                 <span class="material-symbols-outlined text-[18px]" aria-hidden="true">save</span>
                 <span class="font-label text-label-lg whitespace-nowrap">Save profile</span>
             </button>
         </div>
     </form>
+
+    {# Cyber Dead screen: ANSI card footer. #}
+    <div class="cd-only flex items-center justify-between gap-gutter-md -mx-gutter-xl -mb-gutter-xl px-gutter-lg py-gutter-xs border-t border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low" aria-hidden="true">
+        <span class="font-mono text-mono-sm text-light-primary dark:text-dark-primary">└──[ account: {{ page.user_name }} ]</span>
+        <span class="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">CRT_SYNC: OK</span>
+    </div>
 </section>
 
 <!-- Card: Login & Password (local auth fallback) -->
-<section aria-labelledby="card-password-title" class="rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest p-gutter-xl flex flex-col gap-gutter-xl">
+<section aria-labelledby="card-password-title" class="crt-box crt-phosphor rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest p-gutter-xl flex flex-col gap-gutter-xl shrink-0 min-h-fit overflow-hidden">
+    {# Cyber Dead screen: ANSI card header. #}
+    <div class="cd-only flex items-center justify-between gap-gutter-md -mx-gutter-xl -mt-gutter-xl px-gutter-lg py-gutter-sm border-b border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low" aria-hidden="true">
+        <span class="font-mono text-mono-sm text-light-primary dark:text-dark-primary">┌─[ AUTH // LOCAL_CREDENTIALS ]</span>
+        <span class="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">ARGON2ID</span>
+    </div>
+
     <div class="flex flex-col gap-gutter-xs">
-        <div class="flex items-center gap-gutter-sm">
-            <span class="material-symbols-outlined text-[20px] text-light-primary dark:text-dark-primary" aria-hidden="true">lock</span>
+        <div class="flex items-center gap-gutter-sm w-full">
+            <span class="cd-hide material-symbols-outlined text-[20px] text-light-primary dark:text-dark-primary" aria-hidden="true">lock</span>
+            <span class="cd-only brazil-icon-stamp w-8 h-8 shrink-0 text-light-primary dark:text-dark-primary" aria-hidden="true"><span class="material-symbols-outlined text-[18px]" aria-hidden="true">lock</span></span>
             <h2 id="card-password-title" class="font-headline text-headline-md text-light-on-surface dark:text-dark-on-surface">Login &amp; Password</h2>
+            <span class="cd-only brazil-stamp font-mono text-mono-sm text-light-primary dark:text-dark-primary ml-auto shrink-0" aria-hidden="true"><span class="material-symbols-outlined text-[14px]" aria-hidden="true">key</span><span>LOCAL AUTH</span></span>
         </div>
         <p class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant text-pretty">
             {% if has_password %}
@@ -115,20 +137,34 @@
                    class="w-full px-gutter-md py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest text-body-md font-body text-light-on-surface dark:text-dark-on-surface focus:border-light-primary dark:focus:border-dark-primary focus:ring-1 focus:ring-light-primary dark:focus:ring-dark-primary focus:outline-none">
         </div>
         <div class="flex justify-end">
-            <button type="submit" class="inline-flex items-center justify-center gap-gutter-sm px-gutter-lg py-gutter-sm rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary hover:opacity-90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-light-primary dark:focus-visible:outline-dark-primary transition-opacity duration-[100ms] ease-state-change">
+            <button type="submit" class="mech-key-primary inline-flex items-center justify-center gap-gutter-sm px-gutter-lg py-gutter-sm rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary hover:opacity-90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-light-primary dark:focus-visible:outline-dark-primary transition-opacity duration-[100ms] ease-state-change">
                 <span class="material-symbols-outlined text-[18px]" aria-hidden="true">password</span>
                 <span class="font-label text-label-lg whitespace-nowrap">{% if has_password %}Change password{% else %}Set password{% endif %}</span>
             </button>
         </div>
     </form>
+
+    {# Cyber Dead screen: ANSI card footer. #}
+    <div class="cd-only flex items-center justify-between gap-gutter-md -mx-gutter-xl -mb-gutter-xl px-gutter-lg py-gutter-xs border-t border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low" aria-hidden="true">
+        <span class="font-mono text-mono-sm text-light-primary dark:text-dark-primary">└──[ Argon2id hash ]</span>
+        <span class="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">CRT_SYNC: OK</span>
+    </div>
 </section>
 
 <!-- Card: Connected Devices & App Passwords -->
-<section aria-labelledby="card-devices-title" class="rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest p-gutter-xl flex flex-col gap-gutter-xl">
+<section aria-labelledby="card-devices-title" class="crt-pane crt-phosphor rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest p-gutter-xl flex flex-col gap-gutter-xl shrink-0 min-h-fit overflow-hidden">
+    {# Cyber Dead screen: ANSI card header. #}
+    <div class="cd-only flex items-center justify-between gap-gutter-md -mx-gutter-xl -mt-gutter-xl px-gutter-lg py-gutter-sm border-b border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low" aria-hidden="true">
+        <span class="font-mono text-mono-sm text-light-primary dark:text-dark-primary">┌─[ AUTH // DEVICE TOKENS ]</span>
+        <span class="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">TLS 1.3</span>
+    </div>
+
     <div class="flex flex-col gap-gutter-xs">
-        <div class="flex items-center gap-gutter-sm">
-            <span class="material-symbols-outlined text-[20px] text-light-primary dark:text-dark-primary" aria-hidden="true">devices</span>
+        <div class="flex items-center gap-gutter-sm w-full">
+            <span class="cd-hide material-symbols-outlined text-[20px] text-light-primary dark:text-dark-primary" aria-hidden="true">devices</span>
+            <span class="cd-only brazil-icon-stamp w-8 h-8 shrink-0 text-light-primary dark:text-dark-primary" aria-hidden="true"><span class="material-symbols-outlined text-[18px]" aria-hidden="true">devices</span></span>
             <h2 id="card-devices-title" class="font-headline text-headline-md text-light-on-surface dark:text-dark-on-surface">Connected Devices &amp; App Passwords</h2>
+            <span class="cd-only brazil-stamp font-mono text-mono-sm text-light-primary dark:text-dark-primary ml-auto shrink-0" aria-hidden="true"><span class="material-symbols-outlined text-[14px]" aria-hidden="true">approval</span><span>AUTHORIZED</span></span>
         </div>
         <p class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant text-pretty">Generate dedicated app tokens for Nextcloud Desktop and Mobile clients instead of using your primary account password. Revoke a token when a device is retired, or rotate one you've lost — the old token stops working immediately.</p>
     </div>
@@ -142,22 +178,26 @@
 
     {% if !new_app_password.is_empty() %}
     <!-- One-time token banner -->
-    <div id="new-token-banner" class="rounded border border-light-primary dark:border-dark-primary bg-light-secondary-container dark:bg-dark-secondary-container p-gutter-lg flex flex-col gap-gutter-md">
+    <div id="new-token-banner" class="crt-active-row rounded border border-light-primary dark:border-dark-primary bg-light-secondary-container dark:bg-dark-secondary-container p-gutter-lg flex flex-col gap-gutter-md">
         <div class="flex items-start justify-between gap-gutter-md">
             <div class="flex items-start gap-gutter-sm">
-                <span class="material-symbols-outlined text-[20px] text-light-on-secondary-container dark:text-dark-on-secondary-container mt-0.5" aria-hidden="true">verified_user</span>
+                <span class="cd-hide material-symbols-outlined text-[20px] text-light-on-secondary-container dark:text-dark-on-secondary-container mt-0.5" aria-hidden="true">verified_user</span>
+                <span class="cd-only brazil-icon-stamp w-8 h-8 shrink-0 text-light-on-secondary-container dark:text-dark-on-secondary-container mt-0.5" aria-hidden="true"><span class="material-symbols-outlined text-[18px]" aria-hidden="true">approval</span></span>
                 <div class="flex flex-col gap-gutter-xs">
+                    <div class="flex flex-wrap items-center gap-gutter-sm">
                     <span class="font-label text-label-lg text-light-on-secondary-container dark:text-dark-on-secondary-container">New app password created</span>
+                    <span class="cd-only brazil-stamp font-mono text-mono-sm text-light-on-secondary-container dark:text-dark-on-secondary-container" aria-hidden="true">ONE-TIME</span>
+                </div>
                     <span class="font-body text-body-sm text-light-on-secondary-container dark:text-dark-on-secondary-container">Copy this token now. For security, it will not be shown again after you leave this page.</span>
                 </div>
             </div>
-            <button id="dismiss-banner-btn" type="button" aria-label="Dismiss banner" class="inline-flex items-center justify-center w-7 h-7 rounded text-light-on-secondary-container dark:text-dark-on-secondary-container hover:bg-light-surface-container-lowest/30 dark:hover:bg-dark-surface-container-lowest/30">
+            <button id="dismiss-banner-btn" type="button" aria-label="Dismiss banner" class="mech-key mech-key-sm inline-flex items-center justify-center w-7 h-7 rounded text-light-on-secondary-container dark:text-dark-on-secondary-container hover:bg-light-surface-container-lowest/30 dark:hover:bg-dark-surface-container-lowest/30">
                 <span class="material-symbols-outlined text-[18px]" aria-hidden="true">close</span>
             </button>
         </div>
         <div class="flex items-center gap-gutter-sm">
             <code id="generated-password-code" class="flex-1 min-w-0 px-gutter-md py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest font-mono text-mono-sm text-light-on-surface dark:text-dark-on-surface select-all overflow-x-auto">{{ new_app_password }}</code>
-            <button id="copy-app-password-btn" type="button" class="inline-flex items-center justify-center gap-gutter-xs px-gutter-lg py-gutter-sm rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary hover:opacity-90 shrink-0 transition-opacity duration-[100ms] ease-state-change">
+            <button id="copy-app-password-btn" type="button" class="mech-key-primary inline-flex items-center justify-center gap-gutter-xs px-gutter-lg py-gutter-sm rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary hover:opacity-90 shrink-0 transition-opacity duration-[100ms] ease-state-change">
                 <span id="copy-pw-icon" class="material-symbols-outlined text-[18px]" aria-hidden="true">content_copy</span>
                 <span id="copy-pw-label" class="font-label text-label-lg whitespace-nowrap">Copy</span>
             </button>
@@ -172,7 +212,7 @@
             <input id="device-name-input" type="text" name="device_name" placeholder="e.g., MacBook Pro — Nextcloud Desktop" required
                    class="w-full px-gutter-md py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest text-body-md font-body text-light-on-surface dark:text-dark-on-surface placeholder:text-light-on-surface-variant dark:placeholder:text-dark-on-surface-variant focus:border-light-primary dark:focus:border-dark-primary focus:ring-1 focus:ring-light-primary dark:focus:ring-dark-primary focus:outline-none">
         </div>
-        <button type="submit" class="inline-flex items-center justify-center gap-gutter-sm px-gutter-lg py-gutter-sm rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary hover:opacity-90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-light-primary dark:focus-visible:outline-dark-primary transition-opacity duration-[100ms] ease-state-change shrink-0">
+        <button type="submit" class="mech-key-primary inline-flex items-center justify-center gap-gutter-sm px-gutter-lg py-gutter-sm rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary hover:opacity-90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-light-primary dark:focus-visible:outline-dark-primary transition-opacity duration-[100ms] ease-state-change shrink-0">
             <span class="material-symbols-outlined text-[18px]" aria-hidden="true">key</span>
             <span class="font-label text-label-lg whitespace-nowrap">Generate App Password</span>
         </button>
@@ -200,7 +240,8 @@
                 <tr class="hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low transition-colors duration-[100ms] ease-state-change">
                     <td class="px-gutter-lg py-gutter-md">
                         <div class="flex items-center gap-gutter-md">
-                            <span class="material-symbols-outlined text-[18px] text-light-on-surface-variant dark:text-dark-on-surface-variant" aria-hidden="true">laptop_mac</span>
+                            <span class="cd-hide material-symbols-outlined text-[18px] text-light-on-surface-variant dark:text-dark-on-surface-variant" aria-hidden="true">laptop_mac</span>
+                            <span class="cd-only brazil-icon-stamp w-7 h-7 shrink-0 text-light-primary dark:text-dark-primary" aria-hidden="true"><span class="material-symbols-outlined text-[16px]" aria-hidden="true">laptop_mac</span></span>
                             <span class="font-label text-label-lg text-light-on-surface dark:text-dark-on-surface">{{ ap.device_name }}</span>
                         </div>
                     </td>
@@ -214,12 +255,12 @@
                         <div class="flex items-center justify-end gap-gutter-xs">
                             <button type="button" hx-target="body" hx-post="/settings/app-password-rotate" hx-vals='{"id": "{{ ap.id }}"}'
                                     aria-label="Rotate the app password for {{ ap.device_name }}" title="Rotate password — the old token stops working"
-                                    class="inline-flex items-center justify-center w-8 h-8 shrink-0 rounded text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high hover:text-light-primary dark:hover:text-dark-primary transition-colors duration-[100ms] ease-state-change">
+                                    class="mech-key mech-key-sm inline-flex items-center justify-center w-8 h-8 shrink-0 rounded text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high hover:text-light-primary dark:hover:text-dark-primary transition-colors duration-[100ms] ease-state-change">
                                 <span class="material-symbols-outlined text-[18px]" aria-hidden="true">sync</span>
                             </button>
                             <button type="button" hx-target="body" hx-post="/settings/app-password-delete" hx-vals='{"id": "{{ ap.id }}"}'
                                     aria-label="Revoke the app password for {{ ap.device_name }}" title="Revoke app password"
-                                    class="inline-flex items-center justify-center w-8 h-8 shrink-0 rounded text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-error-container dark:hover:bg-dark-error-container hover:text-light-error dark:hover:text-dark-error transition-colors duration-[100ms] ease-state-change">
+                                    class="mech-key-danger mech-key-sm inline-flex items-center justify-center w-8 h-8 shrink-0 rounded text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-error-container dark:hover:bg-dark-error-container hover:text-light-error dark:hover:text-dark-error transition-colors duration-[100ms] ease-state-change">
                                 <span class="material-symbols-outlined text-[18px]" aria-hidden="true">delete</span>
                             </button>
                         </div>
@@ -236,14 +277,28 @@
             </tbody>
         </table>
     </div>
+
+    {# Cyber Dead screen: ANSI card footer. #}
+    <div class="cd-only flex items-center justify-between gap-gutter-md -mx-gutter-xl -mb-gutter-xl px-gutter-lg py-gutter-xs border-t border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low" aria-hidden="true">
+        <span class="font-mono text-mono-sm text-light-primary dark:text-dark-primary">└──[ {{ app_passwords.len() }} active tokens ]</span>
+        <span class="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">CRT_SYNC: OK</span>
+    </div>
 </section>
 
 <!-- Card: Rsync-over-SSH Keys -->
-<section aria-labelledby="card-ssh-title" class="rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest p-gutter-xl flex flex-col gap-gutter-xl">
+<section aria-labelledby="card-ssh-title" class="crt-box crt-phosphor rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest p-gutter-xl flex flex-col gap-gutter-xl shrink-0 min-h-fit overflow-hidden">
+    {# Cyber Dead screen: ANSI card header. #}
+    <div class="cd-only flex items-center justify-between gap-gutter-md -mx-gutter-xl -mt-gutter-xl px-gutter-lg py-gutter-sm border-b border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low" aria-hidden="true">
+        <span class="font-mono text-mono-sm text-light-primary dark:text-dark-primary">┌─[ SSH // RSYNC KEYS ]</span>
+        <span class="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">PORT 2222</span>
+    </div>
+
     <div class="flex flex-col gap-gutter-xs">
-        <div class="flex items-center gap-gutter-sm">
-            <span class="material-symbols-outlined text-[20px] text-light-primary dark:text-dark-primary" aria-hidden="true">terminal</span>
+        <div class="flex items-center gap-gutter-sm w-full">
+            <span class="cd-hide material-symbols-outlined text-[20px] text-light-primary dark:text-dark-primary" aria-hidden="true">terminal</span>
+            <span class="cd-only brazil-icon-stamp w-8 h-8 shrink-0 text-light-primary dark:text-dark-primary" aria-hidden="true"><span class="material-symbols-outlined text-[18px]" aria-hidden="true">terminal</span></span>
             <h2 id="card-ssh-title" class="font-headline text-headline-md text-light-on-surface dark:text-dark-on-surface">Rsync-over-SSH Keys</h2>
+            <span class="cd-only brazil-stamp font-mono text-mono-sm text-light-primary dark:text-dark-primary ml-auto shrink-0" aria-hidden="true"><span class="material-symbols-outlined text-[14px]" aria-hidden="true">vpn_key</span><span>CLEARANCE: SSH</span></span>
         </div>
         <p class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant text-pretty">Sync directories directly over port 2222 using your registered SSH public keys.</p>
     </div>
@@ -253,7 +308,7 @@
         <span class="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">Rsync Connection Command</span>
         <div class="flex items-center gap-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low px-gutter-lg py-gutter-md">
             <code id="rsync-cmd-text" class="flex-1 min-w-0 font-mono text-mono-sm text-light-on-surface dark:text-dark-on-surface overflow-x-auto whitespace-nowrap">rsync -avz -e 'ssh -p 2222' ./local-dir/ {{ page.user_name }}@{{ ssh_host }}:/files/</code>
-            <button id="copy-rsync-btn" type="button" class="inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-gutter-xs rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest text-light-primary dark:text-dark-primary hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high shrink-0 transition-colors duration-[100ms] ease-state-change">
+            <button id="copy-rsync-btn" type="button" class="mech-key inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-gutter-xs rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest text-light-primary dark:text-dark-primary hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high shrink-0 transition-colors duration-[100ms] ease-state-change">
                 <span id="copy-rsync-icon" class="material-symbols-outlined text-[16px]" aria-hidden="true">content_copy</span>
                 <span id="copy-rsync-label" class="font-label text-label-md whitespace-nowrap">Copy</span>
             </button>
@@ -273,7 +328,7 @@
                       class="w-full px-gutter-md py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest font-mono text-mono-sm text-light-on-surface dark:text-dark-on-surface placeholder:text-light-on-surface-variant dark:placeholder:text-dark-on-surface-variant focus:border-light-primary dark:focus:border-dark-primary focus:ring-1 focus:ring-light-primary dark:focus:ring-dark-primary focus:outline-none resize-y"></textarea>
         </div>
         <div class="flex justify-end">
-            <button type="submit" class="inline-flex items-center justify-center gap-gutter-sm px-gutter-lg py-gutter-sm rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary hover:opacity-90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-light-primary dark:focus-visible:outline-dark-primary transition-opacity duration-[100ms] ease-state-change">
+            <button type="submit" class="mech-key-primary inline-flex items-center justify-center gap-gutter-sm px-gutter-lg py-gutter-sm rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary hover:opacity-90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-light-primary dark:focus-visible:outline-dark-primary transition-opacity duration-[100ms] ease-state-change">
                 <span class="material-symbols-outlined text-[18px]" aria-hidden="true">add</span>
                 <span class="font-label text-label-lg whitespace-nowrap">Add SSH Key</span>
             </button>
@@ -287,9 +342,10 @@
             {% for key in ssh_keys %}
             <li class="flex items-center justify-between gap-gutter-lg px-gutter-lg py-gutter-md hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low transition-colors duration-[100ms] ease-state-change">
                 <div class="flex items-start gap-gutter-md min-w-0">
-                    <span class="inline-flex items-center justify-center w-8 h-8 shrink-0 rounded-sm bg-light-surface-container-high dark:bg-dark-surface-container-high text-light-primary dark:text-dark-primary mt-0.5">
+                    <span class="cd-hide inline-flex items-center justify-center w-8 h-8 shrink-0 rounded-sm bg-light-surface-container-high dark:bg-dark-surface-container-high text-light-primary dark:text-dark-primary mt-0.5">
                         <span class="material-symbols-outlined text-[18px]" aria-hidden="true">vpn_key</span>
                     </span>
+                    <span class="cd-only brazil-icon-stamp w-8 h-8 shrink-0 text-light-primary dark:text-dark-primary mt-0.5" aria-hidden="true"><span class="material-symbols-outlined text-[18px]" aria-hidden="true">vpn_key</span></span>
                     <div class="flex flex-col gap-gutter-xs min-w-0">
                         <span class="font-label text-label-lg text-light-on-surface dark:text-dark-on-surface">{{ key.title }}</span>
                         <span class="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant break-all">{{ key.fingerprint }}</span>
@@ -297,7 +353,7 @@
                 </div>
                 <button type="button" hx-target="body" hx-post="/settings/ssh-key-delete" hx-vals='{"id": "{{ key.id }}"}'
                         aria-label="Delete {{ key.title }}" title="Delete SSH key"
-                        class="inline-flex items-center justify-center w-8 h-8 shrink-0 rounded text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-error-container dark:hover:bg-dark-error-container hover:text-light-error dark:hover:text-dark-error transition-colors duration-[100ms] ease-state-change">
+                        class="mech-key-danger mech-key-sm inline-flex items-center justify-center w-8 h-8 shrink-0 rounded text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-error-container dark:hover:bg-dark-error-container hover:text-light-error dark:hover:text-dark-error transition-colors duration-[100ms] ease-state-change">
                     <span class="material-symbols-outlined text-[18px]" aria-hidden="true">delete</span>
                 </button>
             </li>
@@ -309,14 +365,28 @@
             {% endif %}
         </ul>
     </div>
+
+    {# Cyber Dead screen: ANSI card footer. #}
+    <div class="cd-only flex items-center justify-between gap-gutter-md -mx-gutter-xl -mb-gutter-xl px-gutter-lg py-gutter-xs border-t border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low" aria-hidden="true">
+        <span class="font-mono text-mono-sm text-light-primary dark:text-dark-primary">└──[ {{ ssh_keys.len() }} registered keys ]</span>
+        <span class="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">ED25519 / RSA</span>
+    </div>
 </section>
 
 <!-- Card: My public share links -->
-<section aria-labelledby="card-shares-title" class="rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest p-gutter-xl flex flex-col gap-gutter-xl">
+<section aria-labelledby="card-shares-title" class="crt-box crt-phosphor rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest p-gutter-xl flex flex-col gap-gutter-xl shrink-0 min-h-fit overflow-hidden">
+    {# Cyber Dead screen: ANSI card header. #}
+    <div class="cd-only flex items-center justify-between gap-gutter-md -mx-gutter-xl -mt-gutter-xl px-gutter-lg py-gutter-sm border-b border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low" aria-hidden="true">
+        <span class="font-mono text-mono-sm text-light-primary dark:text-dark-primary">┌─[ SHARES // PUBLIC_LINKS ]</span>
+        <span class="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">LINK_CONFIG</span>
+    </div>
+
     <div class="flex flex-col gap-gutter-xs">
-        <div class="flex items-center gap-gutter-sm">
-            <span class="material-symbols-outlined text-[20px] text-light-primary dark:text-dark-primary" aria-hidden="true">public</span>
+        <div class="flex items-center gap-gutter-sm w-full">
+            <span class="cd-hide material-symbols-outlined text-[20px] text-light-primary dark:text-dark-primary" aria-hidden="true">public</span>
+            <span class="cd-only brazil-icon-stamp w-8 h-8 shrink-0 text-light-primary dark:text-dark-primary" aria-hidden="true"><span class="material-symbols-outlined text-[18px]" aria-hidden="true">public</span></span>
             <h2 id="card-shares-title" class="font-headline text-headline-md text-light-on-surface dark:text-dark-on-surface">My Public Share Links</h2>
+            <span class="cd-only brazil-stamp font-mono text-mono-sm text-light-primary dark:text-dark-primary ml-auto shrink-0" aria-hidden="true"><span class="material-symbols-outlined text-[14px]" aria-hidden="true">link</span><span>PUBLIC</span></span>
         </div>
         <p class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant text-pretty">Links you have published to the public internet. Anyone with a link can access the item — create links from the file browser via the Share… action.</p>
     </div>
@@ -392,7 +462,7 @@
                         <form hx-target="body" hx-post="/settings/share-delete" class="inline-flex">
                             <input type="hidden" name="token" value="{{ row.token }}">
                             <button type="submit" title="Revoke this share link" aria-label="Revoke share {{ row.token }}"
-                                    class="inline-flex items-center justify-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-error-container dark:hover:bg-dark-error-container hover:text-light-error dark:hover:text-dark-error transition-colors duration-[100ms] ease-state-change">
+                                    class="mech-key mech-key-sm inline-flex items-center justify-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-error-container dark:hover:bg-dark-error-container hover:text-light-error dark:hover:text-dark-error transition-colors duration-[100ms] ease-state-change">
                                 <span class="material-symbols-outlined text-[16px]" aria-hidden="true">link_off</span>
                             </button>
                         </form>
@@ -403,6 +473,12 @@
         </table>
     </div>
     {% endif %}
+
+    {# Cyber Dead screen: ANSI card footer. #}
+    <div class="cd-only flex items-center justify-between gap-gutter-md -mx-gutter-xl -mb-gutter-xl px-gutter-lg py-gutter-xs border-t border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low" aria-hidden="true">
+        <span class="font-mono text-mono-sm text-light-primary dark:text-dark-primary">└──[ {{ shares.len() }} published links ]</span>
+        <span class="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">CRT_SYNC: OK</span>
+    </div>
 </section>
 {% endblock %}
 

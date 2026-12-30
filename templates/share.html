@@ -10,7 +10,7 @@
 
 {% if expired %}
 <!-- Expired state -->
-<div class="w-full max-w-[460px] rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest p-gutter-xl flex flex-col gap-gutter-xl text-center">
+<div class="crt-pane crt-phosphor w-full max-w-[460px] rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest p-gutter-xl flex flex-col gap-gutter-xl text-center">
     <span class="inline-flex items-center justify-center w-12 h-12 shrink-0 rounded-full bg-light-error-container dark:bg-dark-error-container text-light-on-error-container dark:text-dark-on-error-container mx-auto">
         <span class="material-symbols-outlined text-[24px]" aria-hidden="true">event_busy</span>
     </span>
@@ -20,11 +20,22 @@
     </div>
 </div>
 {% else %}
-<div class="w-full max-w-[460px] mx-auto rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest p-gutter-xl flex flex-col gap-gutter-xl">
+<div class="crt-pane crt-phosphor w-full max-w-[460px] mx-auto rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest overflow-hidden flex flex-col">
+
+    {# Cyber Dead screen: ANSI header + footer wrap the public download card. #}
+    <div class="cd-only flex items-center justify-between gap-gutter-md px-gutter-lg py-gutter-xs border-b border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low" aria-hidden="true">
+        <span class="font-mono text-mono-sm text-light-primary dark:text-dark-primary">┌─[ PUBLIC // /s/{{ token }} ]</span>
+        <span class="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">TLS 1.3</span>
+    </div>
+
+    <div class="p-gutter-xl flex flex-col gap-gutter-xl">
 
     <!-- Top brand -->
     <div class="flex items-center gap-gutter-sm">
-        <span class="inline-flex items-center justify-center w-8 h-8 rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary">
+        <span class="cd-hide inline-flex items-center justify-center w-8 h-8 rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary">
+            <span class="material-symbols-outlined text-[18px]" aria-hidden="true">cloud_done</span>
+        </span>
+        <span class="cd-only brazil-icon-stamp w-8 h-8 text-light-primary dark:text-dark-primary shrink-0" aria-hidden="true">
             <span class="material-symbols-outlined text-[18px]" aria-hidden="true">cloud_done</span>
         </span>
         <div class="flex flex-col">
@@ -37,8 +48,11 @@
          template instead once unlocked, so this card only ever shows either
          a file or a locked folder's name) -->
     <div class="rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low p-gutter-lg flex items-center gap-gutter-lg">
-        <span class="inline-flex items-center justify-center w-12 h-12 shrink-0 rounded {% if is_dir %}bg-light-secondary-container dark:bg-dark-secondary-container text-light-on-secondary-container dark:text-dark-on-secondary-container{% else %}bg-light-error-container dark:bg-dark-error-container text-light-on-error-container dark:text-dark-on-error-container{% endif %}">
+        <span class="cd-hide inline-flex items-center justify-center w-12 h-12 shrink-0 rounded {% if is_dir %}bg-light-secondary-container dark:bg-dark-secondary-container text-light-on-secondary-container dark:text-dark-on-secondary-container{% else %}bg-light-error-container dark:bg-dark-error-container text-light-on-error-container dark:text-dark-on-error-container{% endif %}">
             <span class="material-symbols-outlined text-[24px]" aria-hidden="true">{% if is_dir %}folder{% else %}description{% endif %}</span>
+        </span>
+        <span class="cd-only brazil-icon-stamp w-11 h-11 shrink-0 {% if is_dir %}text-light-secondary dark:text-dark-secondary{% else %}text-light-error dark:text-dark-error{% endif %}" aria-hidden="true">
+            <span class="material-symbols-outlined text-[22px]" aria-hidden="true">{% if is_dir %}folder{% else %}description{% endif %}</span>
         </span>
         <div class="flex flex-col gap-gutter-xs min-w-0 flex-1">
             <h1 class="font-title text-title-md text-light-on-surface dark:text-dark-on-surface break-all">{{ file_name }}</h1>
@@ -68,13 +82,13 @@
                 <span class="material-symbols-outlined text-[18px] text-light-on-surface-variant dark:text-dark-on-surface-variant absolute left-3 pointer-events-none" aria-hidden="true">lock</span>
                 <input id="share-password-input" name="password" type="password" placeholder="Enter password to unlock..." required
                        class="w-full pl-9 pr-10 py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest text-body-md font-body text-light-on-surface dark:text-dark-on-surface placeholder:text-light-on-surface-variant dark:placeholder:text-dark-on-surface-variant focus:border-light-primary dark:focus:border-dark-primary focus:ring-1 focus:ring-light-primary dark:focus:ring-dark-primary focus:outline-none transition-colors duration-[100ms] ease-state-change">
-                <button id="toggle-password-visibility" type="button" aria-label="Show password" class="absolute right-2 inline-flex items-center justify-center w-7 h-7 rounded text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface">
+                <button id="toggle-password-visibility" type="button" aria-label="Show password" class="mech-key absolute right-2 inline-flex items-center justify-center w-7 h-7 rounded text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface">
                     <span id="password-eye-icon" class="material-symbols-outlined text-[18px]" aria-hidden="true">visibility</span>
                 </button>
             </div>
         </div>
 
-        <button type="submit" class="w-full inline-flex items-center justify-center gap-gutter-sm px-gutter-xl py-gutter-md rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary hover:opacity-90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-light-primary dark:focus-visible:outline-dark-primary transition-opacity duration-[100ms] ease-state-change">
+        <button type="submit" class="mech-key-primary w-full inline-flex items-center justify-center gap-gutter-sm px-gutter-xl py-gutter-md rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary hover:opacity-90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-light-primary dark:focus-visible:outline-dark-primary transition-opacity duration-[100ms] ease-state-change">
             <span class="material-symbols-outlined text-[20px]" aria-hidden="true">lock_open</span>
             <span class="font-label text-label-lg whitespace-nowrap">{% if is_dir %}Unlock Folder{% else %}Unlock &amp; Download{% endif %}</span>
         </button>
@@ -82,7 +96,7 @@
     {% else %}
     <!-- Direct download — file shares only; an unprotected folder renders
          the folder listing template (share_folder.html) instead. -->
-    <a href="/s/{{ token }}/download" class="w-full inline-flex items-center justify-center gap-gutter-sm px-gutter-xl py-gutter-md rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary hover:opacity-90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-light-primary dark:focus-visible:outline-dark-primary transition-opacity duration-[100ms] ease-state-change">
+    <a href="/s/{{ token }}/download" class="mech-key-primary w-full inline-flex items-center justify-center gap-gutter-sm px-gutter-xl py-gutter-md rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary hover:opacity-90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-light-primary dark:focus-visible:outline-dark-primary transition-opacity duration-[100ms] ease-state-change">
         <span class="material-symbols-outlined text-[20px]" aria-hidden="true">download</span>
         <span class="font-label text-label-lg whitespace-nowrap">Download File</span>
     </a>
@@ -91,6 +105,12 @@
     <!-- Footer meta -->
     <p class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant text-center">{{ downloads_note }}</p>
 
+    </div>
+
+    <div class="cd-only flex items-center justify-between gap-gutter-md px-gutter-lg py-gutter-xs border-t border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low" aria-hidden="true">
+        <span class="font-mono text-mono-sm text-light-primary dark:text-dark-primary">└──[ /s/{{ token }} ]</span>
+        <span class="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">CRT_SYNC: OK</span>
+    </div>
 </div>
 {% endif %}
 

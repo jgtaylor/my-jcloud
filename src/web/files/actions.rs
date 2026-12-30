@@ -63,7 +63,7 @@ pub async fn mkdir(
                         return HttpResponse::Ok()
                             .json(serde_json::json!({"ok": true, "name": name, "dir": dir}));
                     }
-                    render_files(&user, &dir)
+                    render_files(&user, &dir, &config)
                 }
                 Err(err) => err.error_response(),
             }
@@ -193,7 +193,7 @@ pub async fn rename(
                         }));
                     }
                     match reauthenticate(req, pool.get_ref(), &config).await {
-                        Ok(user) => render_files(&user, &form.dir),
+                        Ok(user) => render_files(&user, &form.dir, &config),
                         Err(err) => err.error_response(),
                     }
                 }
@@ -261,7 +261,7 @@ pub async fn delete(
                         }));
                     }
                     match reauthenticate(req, pool.get_ref(), &config).await {
-                        Ok(user) => render_files(&user, &dir),
+                        Ok(user) => render_files(&user, &dir, &config),
                         Err(err) => err.error_response(),
                     }
                 }
@@ -532,7 +532,7 @@ pub async fn move_entry(
                         }));
                     }
                     match reauthenticate(req, pool.get_ref(), &config).await {
-                        Ok(user) => render_files(&user, &dest_dir),
+                        Ok(user) => render_files(&user, &dest_dir, &config),
                         Err(err) => err.error_response(),
                     }
                 }
