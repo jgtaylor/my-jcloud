@@ -1,42 +1,43 @@
 # STATUS — my-jcloud snapshot
 
-> Living snapshot (≤ 100 lines). Last verified: 2026-12-30 · commit `7f1ce4f`
-> — **0.1.0-35 deployed + verified on cloud1** (re-index optimisation: per-user
-> scoping, checksum reuse, per-batch commits; carries the 0.1.0-34 LINK-badge
-> move). History: `history/PROJECT_STATUS.md`, `history/plans/`, `history/reviews/`.
+> Living snapshot (≤ 100 lines). Last verified: 2026-12-30 · commit `e8608da`
+> — **0.1.0-36 deployed + verified on cloud1** (directory details in the file
+> inspector: child count, internal shares, mtime/ETag/perms/inode). History:
+> `history/PROJECT_STATUS.md`, `history/plans/`, `history/reviews/`.
 
 ## Release & production
 
-- **Production (cloud1.lan): 0.1.0-35** — deployed 2026-12-30 (code `7f1ce4f`,
-  packaging `623f7ec`): the re-index optimisation on top of 0.1.0-34. Battery
-  green: `dpkg -i` 0.1.0-34 → 0.1.0-35 (`--force-confold`; site config preserved,
-  md5 `9ac8cb5a…` verified); service active; `status.php` 33.0.0.1; 8080 + 2222
-  up; deployed binary md5 `540848c3…` == the local 0.1.0-35 build; journal clean;
-  external HTTPS 200. Prior batteries in `history/PROJECT_STATUS.md`. Prod
-  `proxy_mode = false`: browser/admin UI uses session login; direct-header
-  302-to-`/login` and Basic-only WebDAV are the expected posture.
+- **Production (cloud1.lan): 0.1.0-36** — deployed 2026-12-30 (code `e8608da`,
+  packaging `659fd74`): directory details in the file inspector, on top of the
+  0.1.0-35 re-index optimisation. Battery green: `dpkg -i` 0.1.0-35 → 0.1.0-36
+  (`--force-confold`; site config preserved, md5 `9ac8cb5a…` verified); service
+  active; `status.php` 200; 8080 + 2222 up; deployed binary md5 `965dfc95…` ==
+  the 0.1.0-36 binary in the .deb; journal clean; external HTTPS 200. Prior
+  batteries in `history/PROJECT_STATUS.md`. Prod `proxy_mode = false`:
+  browser/admin UI uses session login; direct-header 302-to-`/login` and
+  Basic-only WebDAV are the expected posture.
 - Desktop client (mirall 35.0.7daily) syncing against production; iOS
   compatibility preserved (WebDAV + Photos/albums + OCS v2).
 - D21 file locking + D23 offboarding lifecycle live in production.
 
+## Directory details in the inspector (2026-12-30) — DONE, deployed in 0.1.0-36
+
+- User request: folders opened no details pane. Clicking a directory now loads
+  it with the folder icon: a Children count (Cyber Dead: SUB-NODES) one level
+  deep, public-link AND internal user/group share lists, mtime, ETag, perms mode
+  and inode — same styling as the file inspector. `/files/meta` gains
+  child_count (fs readdir, matches the tree even pre-index) + internal_shares;
+  Download/Preview/Edit hide for folders (`e8608da`). Verified live in both
+  themes; gate 306/0/1, clippy 0, fmt clean, lintian 0.
+
 ## Re-index optimisation + LINK badge (2026-12-30) — DONE, deployed in 0.1.0-35
 
-- User-reported: a password/expiry/upload-only public "drop box" share failed
-  with "service temporarily unavailable" (503) and once 404 "not indexed yet".
-  Root cause: the admin re-index held ONE SQLite transaction for the whole tree
-  walk — incl. a full SHA-256 of every file — so concurrent writers (telemetry,
-  POST /files/share) blocked on the 5s busy_timeout; a whole-user re-index ran
-  401s and the share timed out behind it (`7f1ce4f`).
-- Fix: `sync_subtree` commits per batch + reopens a short transaction (write lock
-  held only during the fast upsert); unchanged files (size+mtime) reuse the stored
-  checksum instead of re-reading; the bottom-up ETag pass runs in its own short
-  transaction. `POST /admin/reindex` takes an optional `user` field (per-user
-  re-index; the Users table gains a per-user Re-index button). `create_share`
-  auto-indexes the shared path on demand — "index only the path being shared".
-- 0.1.0-34 (`6d57205`): the share badge (Cyber Dead LINK stamp / Default link
-  icon) moves left of the date column; date/size/mode keep fixed widths, so
-  alignment is unchanged; verified live in both themes. Gate at `7f1ce4f`: 306/0/1
-  (cargo test --workspace), clippy 0, fmt clean; lintian 0.
+- Password/expiry/upload-only public "drop box" shares failed 503/404: the admin
+  re-index held ONE SQLite transaction for the whole tree walk, blocking
+  concurrent writers. `sync_subtree` now commits per batch and reuses unchanged
+  checksums; `POST /admin/reindex` takes a `user` field (per-user re-index);
+  `create_share` auto-indexes the shared path (`7f1ce4f`; 0.1.0-34 `6d57205`
+  moved the share badge left of the date). Detail: `history/PROJECT_STATUS.md`.
 
 ## File-tree UX batch (2026-12-30) — DONE, deployed
 
@@ -46,11 +47,9 @@
 
 ## File-tree feedback round 2 (2026-12-30) — DONE, deployed in 0.1.0-33
 
-- The "missing date column" was a latent global bug: base.html's `.hidden`
-  !important pin beat every responsive display utility; scoped with
-  `:not([class*=…])` (`a399527`). Sorting moved onto clickable tree column
-  headers; Upload Folder button + >1 GiB orange highlight (`7ed3961`). Detail:
-  `history/PROJECT_STATUS.md`.
+- The "missing date column" was base.html's `.hidden` !important pin beating
+  every responsive display utility; scoped `:not([class*=…])` (`a399527`).
+  Sorting → clickable headers; Upload Folder + >1 GiB highlight (`7ed3961`).
 
 ## Android client compat — round-1 fixes delivered (2026-12-30)
 
