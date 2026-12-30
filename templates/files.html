@@ -161,6 +161,12 @@
             rootError: '',
             loadingRoot: false,
             selectedRel: null,
+            // T1 multi-select: membership list + shift-click anchor.
+            // `selectedRel` stays the primary row (last clicked/keyboard):
+            // the details pane, context-menu actions and the New Folder
+            // target all keep reading it.
+            selectedRels: [],
+            selAnchor: null,
             filter: '',
             // A8: user-facing browsing root — the tree shows the children
             // of `currentRoot`; double-click, breadcrumb and the ".." row
@@ -283,6 +289,8 @@
 
                 function selectRow(row) {
                     self.selectedRel = row.rel;
+                    self.selectedRels = [row.rel];
+                    self.selAnchor = row.rel;
                     if (row.is_dir) {
                         self.details = null;
                         self.detailsError = '';
@@ -322,6 +330,15 @@
                         break;
                     case 'End':
                         selectRow(nodes[nodes.length - 1]);
+                        break;
+                    case 'Delete':
+                    case 'Backspace':
+                        // T1: Delete/Backspace removes the whole selection
+                        // (one confirm inside deleteSelection).
+                        if (self.selectedRels.length || self.selectedRel) {
+                            self.deleteSelection();
+                            e.preventDefault();
+                        }
                         break;
                     case 'ArrowRight':
                         if (!row) { selectRow(nodes[0]); break; }
@@ -467,6 +484,8 @@
                 var target = String(rel || '').replace(/^\/+|\/+$/g, '');
                 this.closeMenu();
                 this.selectedRel = null;
+                this.selectedRels = [];
+                this.selAnchor = null;
                 this.details = null;
                 this.detailsError = '';
                 this.filter = '';
@@ -654,8 +673,73 @@
             // Single click selects (A8): folders select and clear the
             // details pane; files load it. Expansion is the chevron's job
             // (chevronClick); chdir is double-click's (rowDblClick).
-            rowClick(node) {
+            // T1: Ctrl/Cmd+click toggles one row in/out of the selection,
+            // Shift+click selects the contiguous range from the anchor.
+            rowClick(node, event) {
+                var mods = event || {};
+                if (mods.ctrlKey || mods.metaKey) {
+                    this.toggleSelect(node);
+                    return;
+                }
+                if (mods.shiftKey) {
+                    this.rangeSelect(node);
+                    return;
+                }
                 this.selectedRel = node.rel;
+                this.selectedRels = [node.rel];
+                this.selAnchor = node.rel;
+                if (node.is_dir) {
+                    this.details = null;
+                    this.detailsError = '';
+                } else {
+                    this.selectFile(node.rel);
+                }
+            },
+
+            // T1 Ctrl/Cmd+click: toggle one row in the selection. The
+            // primary row follows the selection — the last remaining
+            // member when the clicked row was the primary — and the
+            // details pane stays consistent with it.
+            toggleSelect(node) {
+                var idx = this.selectedRels.indexOf(node.rel);
+                if (idx === -1) this.selectedRels.push(node.rel);
+                else this.selectedRels.splice(idx, 1);
+                this.selAnchor = node.rel;
+                if (this.selectedRel === node.rel) {
+                    this.selectedRel = this.selectedRels.length
+                        ? this.selectedRels[this.selectedRels.length - 1]
+                        : null;
+                }
+                var primary = this.selectedRel ? this.findNode(this.selectedRel) : null;
+                if (primary && !primary.is_dir) {
+                    this.selectFile(primary.rel);
+                } else {
+                    this.details = null;
+                    this.detailsError = '';
+                }
+            },
+
+            // T1 Shift+click: select the contiguous visible range between
+            // the anchor row and the clicked row (inclusive).
+            rangeSelect(node) {
+                var nodes = this.visibleNodes;
+                var from = -1;
+                var to = -1;
+                for (var i = 0; i < nodes.length; i++) {
+                    if (nodes[i].rel === node.rel) to = i;
+                    if (this.selAnchor && nodes[i].rel === this.selAnchor) from = i;
+                }
+                if (from === -1) from = to;
+                if (to < from) {
+                    var t = from;
+                    from = to;
+                    to = t;
+                }
+                this.selectedRels = nodes.slice(from, to + 1).map(function (n) {
+                    return n.rel;
+                });
+                this.selectedRel = node.rel;
+                if (!this.selAnchor) this.selAnchor = node.rel;
                 if (node.is_dir) {
                     this.details = null;
                     this.detailsError = '';
@@ -866,6 +950,9 @@
                               '&name=' + encodeURIComponent(node.name),
                     });
                     this.showToast('Deleted "' + node.name + '"');
+                    this.selectedRels = this.selectedRels.filter(function (r) {
+                        return r !== node.rel && r.indexOf(node.rel + '/') !== 0;
+                    });
                     if (this.selectedRel === node.rel ||
                         (this.selectedRel && this.selectedRel.indexOf(node.rel + '/') === 0)) {
                         this.selectedRel = null;
@@ -1164,7 +1251,11 @@
 
             rowClass(node) {
                 var cls = 'cursor-pointer hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-high';
-                if (node.rel === this.selectedRel) {
+                // T1: every member of the multi-selection highlights (the
+                // `selectedRel` arm keeps keyboard-set primaries visible
+                // even when membership lags behind).
+                if (node.rel === this.selectedRel ||
+                    this.selectedRels.indexOf(node.rel) !== -1) {
                     cls += ' bg-light-secondary-container dark:bg-dark-secondary-container';
                 }
                 if (this.dropActive && this.dropTarget === node.rel && node.is_dir) {
@@ -1218,22 +1309,48 @@
                 }
             },
 
-            deleteSelected() {
-                if (!this.details) return;
-                this.deleteEntry({
-                    rel: this.details.rel,
-                    name: this.details.name,
-                    is_dir: false,
-                    parent: this.details.parent_dir,
-                });
+            // T1: the Delete button and the Delete/Backspace key remove
+            // the whole multi-selection when there is one, otherwise the
+            // details-pane entry.
+            async deleteSelection() {
+                var rels = this.selectedRels.length
+                    ? this.selectedRels.slice()
+                    : (this.details ? [this.details.rel] : []);
+                if (rels.length === 0) return;
+                if (rels.length > 1) {
+                    if (!window.confirm('Delete ' + rels.length + ' selected items?')) return;
+                    for (var i = 0; i < rels.length; i++) {
+                        var multi = this.findNode(rels[i]);
+                        if (multi) await this.deleteEntry(multi, true);
+                    }
+                    return;
+                }
+                var node = this.findNode(rels[0]);
+                if (!node && this.details) {
+                    node = {
+                        rel: this.details.rel,
+                        name: this.details.name,
+                        is_dir: false,
+                        parent: this.details.parent_dir,
+                    };
+                }
+                if (node) await this.deleteEntry(node, false);
             },
 
-            async deleteEntry(node) {
+            deleteSelected() {
+                this.deleteSelection();
+            },
+
+            // `skipConfirm`: the caller already confirmed (the multi-select
+            // delete asks once for the whole selection).
+            async deleteEntry(node, skipConfirm) {
                 var self = this;
-                var prompt = node.is_dir
-                    ? 'Delete "' + node.name + '" and everything inside it?'
-                    : 'Delete "' + node.name + '"?';
-                if (!window.confirm(prompt)) return;
+                if (!skipConfirm) {
+                    var prompt = node.is_dir
+                        ? 'Delete "' + node.name + '" and everything inside it?'
+                        : 'Delete "' + node.name + '"?';
+                    if (!window.confirm(prompt)) return;
+                }
                 try {
                     await this.api('/files/delete', {
                         method: 'POST',
@@ -1242,6 +1359,9 @@
                               '&name=' + encodeURIComponent(node.name),
                     });
                     this.showToast('Deleted "' + node.name + '"');
+                    this.selectedRels = this.selectedRels.filter(function (r) {
+                        return r !== node.rel && r.indexOf(node.rel + '/') !== 0;
+                    });
                     if (this.selectedRel === node.rel ||
                         (this.selectedRel && this.selectedRel.indexOf(node.rel + '/') === 0)) {
                         this.selectedRel = null;
@@ -1255,6 +1375,21 @@
 
             // ----- context menu -----
             openMenu(event, node) {
+                // T1: right-clicking a row outside the current selection
+                // collapses the selection to that row first (file-manager
+                // behaviour); right-clicking inside keeps the selection so
+                // Delete can act on the whole set.
+                if (this.selectedRels.length && this.selectedRels.indexOf(node.rel) === -1) {
+                    this.selectedRel = node.rel;
+                    this.selectedRels = [node.rel];
+                    this.selAnchor = node.rel;
+                    if (node.is_dir) {
+                        this.details = null;
+                        this.detailsError = '';
+                    } else {
+                        this.selectFile(node.rel);
+                    }
+                }
                 this.menu.target = node;
                 var x = event.clientX;
                 var y = event.clientY;
@@ -1314,6 +1449,14 @@
                 if (this.menu.open) { this.closeMenu(); return; }
                 if (this.shareDialog.open) { this.closeShareDialog(); return; }
                 if (this.moveDialog.open) { this.closeMoveDialog(); return; }
+                // T1: Escape clears the tree selection (multi included).
+                if (this.selectedRels.length || this.selectedRel) {
+                    this.selectedRels = [];
+                    this.selAnchor = null;
+                    this.selectedRel = null;
+                    this.details = null;
+                    this.detailsError = '';
+                }
             },
 
             // ----- context-menu actions (A8 item set) -----
@@ -1359,7 +1502,18 @@
             menuShare() { var t = this.menu.target; this.closeMenu(); if (t) this.openShareDialog(t); },
             menuRename() { var t = this.menu.target; this.closeMenu(); if (t) this.promptRename(t); },
             menuMove() { var t = this.menu.target; this.closeMenu(); if (t) this.openMoveDialog(t); },
-            menuDelete() { var t = this.menu.target; this.closeMenu(); if (t) this.deleteEntry(t); },
+            menuDelete() {
+                var t = this.menu.target;
+                this.closeMenu();
+                if (!t) return;
+                // T1: right-clicking inside a multi-selection deletes the
+                // whole selection; otherwise the target alone.
+                if (this.selectedRels.length > 1 && this.selectedRels.indexOf(t.rel) !== -1) {
+                    this.deleteSelection();
+                } else {
+                    this.deleteEntry(t);
+                }
+            },
 
             // ----- new folder -----
             toolbarMkdir() {
