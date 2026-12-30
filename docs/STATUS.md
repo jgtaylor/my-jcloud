@@ -1,20 +1,18 @@
 # STATUS — my-jcloud snapshot
 
-> Living snapshot (≤ 100 lines). Last verified: 2026-12-29 · commit `d6067ac`
-> — **0.1.0-29 deployed + verified on cloud1** (security batch + O-7;
-> gate 305/0/1 at `45f3760`, re-run 305/0/1 at `d6067ac`). History:
+> Living snapshot (≤ 100 lines). Last verified: 2026-12-30 · commit `d3fe615`
+> — **0.1.0-30 deployed + verified on cloud1** (Cyber Dead theme + structural
+> redesign pass; gate 305/0/1 at `d3fe615`). History:
 > `history/PROJECT_STATUS.md`, `history/plans/`, `history/reviews/`.
 
 ## Release & production
 
-- **Production (cloud1.lan): 0.1.0-29** — deployed 2026-12-29 (packaging
-  `885054b`): audit O-7 + the SECURITY_TRIAGE Medium/Low batch on top of
-  0.1.0-28. Battery green: service active, NRestarts 0, zero journal
-  warnings; `status.php` 200 `installed: true`; login page 200
-  `text/html`; 8080 + 2222 up; conffile md5 unchanged; pre-upgrade DB
-  backup `jcloud.db.pre-0.1.0-29-20261229T142142` (integrity ok, kept);
-  migrations 16–18 all success (no new). Prior batteries (0.1.0-28,
-  0.1.0-27, 0.1.0-25 wire) remain in `history/PROJECT_STATUS.md`. Prod
+- **Production (cloud1.lan): 0.1.0-30** — deployed 2026-12-30 (packaging
+  `f1c6196`): the Cyber Dead theme + structural redesign pass on top of
+  0.1.0-29. Battery green: clean `dpkg -i` 0.1.0-29 → 0.1.0-30; service
+  active; `status.php` 200; root → login 200; 8080 + 2222 up; conffile md5
+  unchanged (`9ac8cb5a…`); no new migrations. Prior batteries (0.1.0-29,
+  0.1.0-28, 0.1.0-27) remain in `history/PROJECT_STATUS.md`. Prod
   `proxy_mode = false`: browser/admin UI uses session login; the
   direct-header 302-to-`/login` and Basic-only WebDAV are the expected
   posture.
@@ -23,20 +21,23 @@
 - D21 file locking + D23 offboarding lifecycle now live in production
   (0.1.0-28 carries both).
 
+## Cyber Dead theme + structural redesign (2026-12-30) — DONE
+
+- Opt-in "Cyber Dead" skin (`d3fe615`) beside the untouched Default —
+  `_skin_cyber_dead.html`/`_theme_boot.html` + footer "Visual theme"
+  dropdown (localStorage `my-jcloud-skin`); gated by `.cd-only`/`.cd-hide`,
+  inert without `.theme-cyber-dead`. Structural pass across all pages
+  (stamped headers, terminal path/code blocks, details pane, tree
+  mode/inode). Zoom fix: `shrink-0` on 19 cards + shell `min-height:fit-
+  content` (Firefox/Zen miscalculated `fit-content`; Chromium fine) —
+  upstream **webcompat#243490**. Packaged 0.1.0-30 (`f1c6196`) + deployed.
+  Gate at `d3fe615`: 305/0/1, clippy 0, fmt clean.
+
 ## D23 offboarding lifecycle (2026-12-29) — DONE
 
-- Plan `e1627be` → implementation `82ee831` (archived to
-  `history/plans/OFFBOARDING_LIFECYCLE_PLAN.md`). State machine
-  `active → offboarding → archived → purged` per MANAGEMENT_AND_LIFECYCLE
-  §3: offboard = suspend (app-password revocation, `OFFBOARD` audit);
-  archive = verified (decompress round-trip) + `.sha256` manifest +
-  `retain_until` + wipe (`ARCHIVE` audit); purge = artifacts deleted →
-  terminal `purged` (`PURGE` audit); lazy retention sweep on admin-page
-  render; `REINDEX` audit row; migration 0018 remaps legacy `offboarded`.
-- Gate at `82ee831`: **299 passed / 0 failed / 1 ignored**, clippy 0
-  warnings, fmt clean, check-docs clean. Reference docs synced in the
-  docs pass (DATABASE_SCHEMA §1/§3/§5, API_SPEC §5, CONFIG_AND_PODMAN
-  `[retention]`).
+- Plan `e1627be` → implementation `82ee831` (archived
+  `history/plans/OFFBOARDING_LIFECYCLE_PLAN.md`): state machine `active →
+  offboarding → archived → purged` + migration 0018. Gate 299/0/1, clippy 0.
 
 ## Hardening batch 2 (2026-12-27) — DONE
 
