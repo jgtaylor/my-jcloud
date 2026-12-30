@@ -1,8 +1,8 @@
 # STATUS — my-jcloud snapshot
 
-> Living snapshot (≤ 100 lines). Last verified: 2026-12-30 · commit `e8608da`
-> — **0.1.0-36 deployed + verified on cloud1** (directory details in the file
-> inspector: child count, internal shares, mtime/ETag/perms/inode). History:
+> Living snapshot (≤ 100 lines). Last verified: 2026-12-30 · commit `ce7c632`
+> — **0.1.0-37 (tar.gz directory downloads) gated 307/0/1 + packaged;
+> production is 0.1.0-36, 0.1.0-37 deploy pending**. History:
 > `history/PROJECT_STATUS.md`, `history/plans/`, `history/reviews/`.
 
 ## Release & production
@@ -20,15 +20,20 @@
   compatibility preserved (WebDAV + Photos/albums + OCS v2).
 - D21 file locking + D23 offboarding lifecycle live in production.
 
+## Directory downloads as tar.gz (2026-12-30) — DONE, packaged 0.1.0-37
+
+- Folders 404'd on `/files/download` and the inspector hid Download; internal
+  folder shares 400'd. Directories now stream an on-the-fly tar.gz (the
+  compress.rs `add_tree` walk: symlinks as symlinks, (dev,ino) cycle guard,
+  mode/mtime preserved) over a bounded channel into actix's streaming body —
+  nothing on disk, no quota charge; the same bundle serves folder shares.
+  `ce7c632`; gate 307/0/1, clippy 0, fmt clean; deploy to cloud1 pending.
+
 ## Directory details in the inspector (2026-12-30) — DONE, deployed in 0.1.0-36
 
-- User request: folders opened no details pane. Clicking a directory now loads
-  it with the folder icon: a Children count (Cyber Dead: SUB-NODES) one level
-  deep, public-link AND internal user/group share lists, mtime, ETag, perms mode
-  and inode — same styling as the file inspector. `/files/meta` gains
-  child_count (fs readdir, matches the tree even pre-index) + internal_shares;
-  Download/Preview/Edit hide for folders (`e8608da`). Verified live in both
-  themes; gate 306/0/1, clippy 0, fmt clean, lintian 0.
+- Folders opened no details pane; clicking one now loads a child count, public
+  + internal share lists, mtime/ETag/perms/inode (`e8608da`). `/files/meta`
+  gains child_count + internal_shares. Gate 306/0/1; verified both themes.
 
 ## Re-index optimisation + LINK badge (2026-12-30) — DONE, deployed in 0.1.0-35
 
@@ -39,17 +44,12 @@
   `create_share` auto-indexes the shared path (`7f1ce4f`; 0.1.0-34 `6d57205`
   moved the share badge left of the date). Detail: `history/PROJECT_STATUS.md`.
 
-## File-tree UX batch (2026-12-30) — DONE, deployed
+## File-tree UX batches (2026-12-30) — DONE, deployed in 0.1.0-32/33
 
-- Multi-select, tree sort, date column, Upload File button and ACE/CodeMirror
-  editors — one commit each (`dcfa346`, `9c36b6e`, `f5dae64`, `526dcae`,
-  `195b288`); plan + per-task hashes: `history/plans/FILETREE_UX_PLAN.md`.
-
-## File-tree feedback round 2 (2026-12-30) — DONE, deployed in 0.1.0-33
-
-- The "missing date column" was base.html's `.hidden` !important pin beating
-  every responsive display utility; scoped `:not([class*=…])` (`a399527`).
-  Sorting → clickable headers; Upload Folder + >1 GiB highlight (`7ed3961`).
+- Multi-select, tree sort, date column, Upload File, ACE/CodeMirror editors
+  (`dcfa346`…`195b288`; 0.1.0-32); round-2 feedback: the `.hidden` !important
+  pin scoped so responsive utilities work, header sorting, Upload Folder,
+  >1 GiB highlight (`a399527`, `7ed3961`; 0.1.0-33). Plan: `FILETREE_UX_PLAN.md`.
 
 ## Android client compat — round-1 fixes delivered (2026-12-30)
 
