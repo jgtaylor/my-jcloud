@@ -188,8 +188,17 @@
         }
         [hidden] { display: none !important; }
         /* Tailwind v4 orders `.inline-flex` after `.hidden` inside @layer utilities,
-           so pin the display:none toggle for JS show/hide outside the cascade layers. */
-        .hidden { display: none !important; }
+           so pin the display:none toggle for JS show/hide outside the cascade layers.
+           The :not(...) guard keeps responsive visibility patterns working
+           (`hidden sm:flex`, `hidden sm:block`, …): elements carrying a variant
+           class let the pin step aside, and Tailwind's own variant ordering
+           (variants after base utilities) then decides per viewport. Without the
+           guard the pin's !important beat every `sm:`/`md:` display utility, so
+           responsive show/hide silently never happened — the file-tree date
+           column was stuck display:none at every viewport width. */
+        .hidden:not([class*="sm:"], [class*="md:"], [class*="lg:"], [class*="xl:"], [class*="max-"]) {
+            display: none !important;
+        }
         /* Growable content containers. The app shell's <main> is a
            height-constrained flex column (it is the scroll container), so its
            children are flex items. Any item with overflow:hidden loses
