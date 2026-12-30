@@ -167,6 +167,10 @@
             // target all keep reading it.
             selectedRels: [],
             selAnchor: null,
+            // T2 tree sort: key ('name'|'date'|'size'|'type') + direction,
+            // persisted in localStorage across sessions.
+            sortKey: 'name',
+            sortAsc: true,
             filter: '',
             // A8: user-facing browsing root — the tree shows the children
             // of `currentRoot`; double-click, breadcrumb and the ".." row
@@ -235,6 +239,15 @@
             // selection two rows ("skipping" one file).
             startTree(initialDir) {
                 var self = this;
+                // T2: restore the saved tree sort (invalid values fall back
+                // to the default: name, ascending).
+                try {
+                    var sk = localStorage.getItem('my-jcloud-sort');
+                    if (sk === 'name' || sk === 'date' || sk === 'size' || sk === 'type') {
+                        this.sortKey = sk;
+                    }
+                    this.sortAsc = localStorage.getItem('my-jcloud-sort-dir') !== 'desc';
+                } catch (e) { /* storage unavailable */ }
                 this.currentRoot = String(initialDir || '').replace(/^\/+|\/+$/g, '');
                 this.updateCwd();
                 this.loadingRoot = true;
@@ -540,6 +553,60 @@
                 }
             },
 
+            // ----- T2 tree sort -----
+            // Comparator for one directory level: folders stay first (the
+            // long-standing contract), then entries order by the chosen key
+            // in the chosen direction. 'type' sorts by extension, then name;
+            // extension-less names sort last under 'type'.
+            comparator() {
+                var self = this;
+                var key = this.sortKey;
+                var dir = this.sortAsc ? 1 : -1;
+                return function (a, b) {
+                    if (a.is_dir !== b.is_dir) return a.is_dir ? -1 : 1;
+                    var c = 0;
+                    if (key === 'date') {
+                        c = (a.mtime || 0) - (b.mtime || 0);
+                    } else if (key === 'size') {
+                        c = (a.size || 0) - (b.size || 0);
+                    } else if (key === 'type') {
+                        var ea = self.extOf(a.name);
+                        var eb = self.extOf(b.name);
+                        c = ea < eb ? -1 : ea > eb ? 1 : 0;
+                        if (c === 0) {
+                            c = a.name.toLowerCase().localeCompare(b.name.toLowerCase());
+                        }
+                    } else {
+                        c = a.name.toLowerCase().localeCompare(b.name.toLowerCase());
+                    }
+                    if (c === 0) return 0;
+                    return c * dir;
+                };
+            },
+
+            // Extension of a name, lowercased; '' when there is none (the
+            // 'zzz' sentinel keeps extension-less entries last under 'type').
+            extOf(name) {
+                var i = String(name || '').lastIndexOf('.');
+                if (i <= 0) return 'zzz';
+                return String(name).slice(i + 1).toLowerCase();
+            },
+
+            // Persist the sort choice + direction, then re-render every
+            // loaded level.
+            persistSort() {
+                try {
+                    localStorage.setItem('my-jcloud-sort', this.sortKey);
+                    localStorage.setItem('my-jcloud-sort-dir', this.sortAsc ? 'asc' : 'desc');
+                } catch (e) { /* storage unavailable */ }
+                this.rebuild();
+            },
+
+            toggleSortDir() {
+                this.sortAsc = !this.sortAsc;
+                this.persistSort();
+            },
+
             rebuild() {
                 var self = this;
                 var query = (this.filter || '').trim().toLowerCase();
@@ -547,7 +614,12 @@
 
                 function collect(rel, depth) {
                     var rows = [];
-                    (self.entries[rel] || []).forEach(function (node) {
+                    // T2: sort each directory level (folders first, then the
+                    // chosen key + direction). Client-side so it applies
+                    // instantly to every loaded level; the server order
+                    // stays the default until the user picks otherwise.
+                    var level = (self.entries[rel] || []).slice().sort(self.comparator());
+                    level.forEach(function (node) {
                         var expanded = node.is_dir && !!self.expanded[node.rel];
                         var childRows = expanded ? collect(node.rel, depth + 1) : [];
                         var matches = !query || node.name.toLowerCase().indexOf(query) !== -1;
