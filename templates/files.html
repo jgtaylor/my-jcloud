@@ -438,6 +438,27 @@
                 return d.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
             },
 
+            // T3: tree date column — POSIX-style "YYYY-MM-DD HH:MM" in local
+            // time, zero-padded so the column stays aligned (tabular-nums).
+            // `fmtTreeDateFull` adds the seconds for the title attribute.
+            fmtTreeDate(epochSec) {
+                if (!epochSec) return '';
+                var d = new Date(epochSec * 1000);
+                if (isNaN(d.getTime())) return '';
+                function p(n) { return n < 10 ? '0' + n : String(n); }
+                return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) +
+                    ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
+            },
+
+            fmtTreeDateFull(epochSec) {
+                if (!epochSec) return '';
+                var d = new Date(epochSec * 1000);
+                if (isNaN(d.getTime())) return '';
+                function p(n) { return n < 10 ? '0' + n : String(n); }
+                return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) +
+                    ' ' + p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
+            },
+
             iconOf(node) {
                 return iconFor(node.name, node.is_dir);
             },

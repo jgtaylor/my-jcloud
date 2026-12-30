@@ -66,6 +66,7 @@
             <span class="truncate" x-text="'tree -L 2 --dirsfirst ~/' + (currentRoot || 'all-files')"></span>
         </span>
         <span class="flex items-center gap-gutter-md shrink-0">
+            <span class="hidden sm:block w-32 text-right">DATE</span>
             <span>MODE</span>
             <span class="w-16 text-right">SIZE</span>
         </span>
@@ -144,6 +145,12 @@
                 </template>
                 <span class="cd-only font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant shrink-0" x-text="guideOf(node)" aria-hidden="true"></span>
                 <span class="font-label text-label-lg truncate flex-1" x-text="node.name" :title="node.rel"></span>
+                {# T3: date column — POSIX-style "YYYY-MM-DD HH:MM" (local
+                   time), files only; the full datetime rides in the title. #}
+                <template x-if="!node.is_dir">
+                    <span class="hidden sm:block w-32 shrink-0 text-right font-mono text-mono-sm tabular-nums text-light-on-surface-variant dark:text-dark-on-surface-variant"
+                          x-text="fmtTreeDate(node.mtime)" :title="fmtTreeDateFull(node.mtime)"></span>
+                </template>
                 <span class="cd-size font-mono text-mono-sm tabular-nums text-light-on-surface-variant dark:text-dark-on-surface-variant shrink-0" x-text="node.is_dir ? '' : node.size_display"></span>
                 <span class="cd-only font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant shrink-0" x-text="permDisplay(node)" aria-hidden="true"></span>
                 <template x-if="node.share_count > 0">
