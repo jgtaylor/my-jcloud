@@ -19,11 +19,19 @@
             Drag files or folders onto any directory node to upload. Press <span class="font-mono text-mono-sm">/</span> to filter.
         </p>
     </div>
-    <div class="flex flex-wrap items-center gap-gutter-md">
+    <div class="flex flex-col items-stretch gap-gutter-sm">
         <button id="mkdir-btn" type="button" @click="toolbarMkdir()" class="mech-key inline-flex items-center justify-center gap-gutter-sm px-gutter-lg py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-light-primary dark:focus-visible:outline-dark-primary transition-colors duration-[100ms] ease-state-change">
             <span class="material-symbols-outlined text-[18px] text-light-on-surface-variant dark:text-dark-on-surface-variant" aria-hidden="true">create_new_folder</span>
             <span class="font-label text-label-lg whitespace-nowrap">New Folder</span>
         </button>
+        {# T4: upload direction — the native multi-select picker feeds the
+           same chunked /files/upload pipeline as drag-and-drop; the target
+           is the folder currently being browsed. #}
+        <button id="upload-btn" type="button" @click="toolbarUpload()" title="Upload one or more files into the folder you are browsing" class="mech-key inline-flex items-center justify-center gap-gutter-sm px-gutter-lg py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-light-primary dark:focus-visible:outline-dark-primary transition-colors duration-[100ms] ease-state-change">
+            <span class="material-symbols-outlined text-[18px] text-light-on-surface-variant dark:text-dark-on-surface-variant" aria-hidden="true">upload_file</span>
+            <span class="font-label text-label-lg whitespace-nowrap">Upload File</span>
+        </button>
+        <input id="file-upload-input" type="file" multiple class="hidden" @change="filePicked($event)">
     </div>
 </div>
 

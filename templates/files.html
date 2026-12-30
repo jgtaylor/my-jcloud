@@ -1608,6 +1608,29 @@
                 }
             },
 
+            // ----- T4 upload button -----
+            // Open the native multi-select picker; the change handler feeds
+            // the picked files into the existing chunked upload pipeline
+            // (progress bar, retry, quota errors unchanged). The target is
+            // the folder currently being browsed.
+            toolbarUpload() {
+                var input = document.getElementById('file-upload-input');
+                if (input) input.click();
+            },
+
+            filePicked(event) {
+                var input = event.target;
+                var files = input.files || [];
+                if (files.length === 0) return;
+                var items = [];
+                for (var i = 0; i < files.length; i++) {
+                    items.push({ rel: files[i].name, file: files[i] });
+                }
+                // Reset first so picking the same file again still fires.
+                input.value = '';
+                this.uploadItems(items, [], this.currentRoot);
+            },
+
             // ----- new folder -----
             toolbarMkdir() {
                 // A8: default the new folder to the folder being browsed
