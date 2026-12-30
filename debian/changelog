@@ -1,3 +1,32 @@
+my-jcloud (0.1.0-30) unstable; urgency=medium
+
+  * "Cyber Dead" theme + structural redesign pass, on top of 0.1.0-29.
+    Gate at d3fe615: 305 workspace tests / 0 failed / 1 ignored, clippy
+    0 warnings, fmt clean.
+
+    Theme (d3fe615): optional Stitch-derived "Cyber Dead" skin alongside
+    the untouched Default theme — _skin_cyber_dead.html token overrides +
+    structural components, _theme_boot.html pre-paint boot, footer
+    "Visual theme" dropdown (localStorage my-jcloud-skin). Markup gated
+    by .cd-only/.cd-hide; component classes inert without
+    .theme-cyber-dead, so Default is behaviorally unchanged.
+
+    Structural pass (d3fe615): files, settings, admin, admin_logs, login,
+    share, media, editor, lightbox — stamped section headers,
+    terminal-style path/code blocks, details pane, file-tree mode/inode
+    metadata.
+
+    Zoom-robust layout (d3fe615): shrink-0 on all 19 content cards +
+    shell-level min-height:fit-content so cards keep natural height and
+    <main> scrolls. Firefox/Zen miscalculated fit-content for
+    overflow:hidden cards with negative-margin flex children under zoom
+    (Chromium correct); filed upstream webcompat#243490.
+
+    Supporting fixes (d3fe615): PageContext::from_user_with_config drift
+    across call sites, wopi E0308, files API tree metadata (mode/inode).
+
+ -- Hermes Agent <hermes-agent@nousresearch.com>  Wed, 30 Dec 2026 14:57:41 +0100
+
 my-jcloud (0.1.0-29) unstable; urgency=medium
 
   * SECURITY_TRIAGE Medium/Low backlog delivered + audit O-7, on top of
