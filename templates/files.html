@@ -243,7 +243,7 @@
                 // to the default: name, ascending).
                 try {
                     var sk = localStorage.getItem('my-jcloud-sort');
-                    if (sk === 'name' || sk === 'date' || sk === 'size' || sk === 'type') {
+                    if (sk === 'name' || sk === 'date' || sk === 'size' || sk === 'mode' || sk === 'type') {
                         this.sortKey = sk;
                     }
                     this.sortAsc = localStorage.getItem('my-jcloud-sort-dir') !== 'desc';
@@ -590,6 +590,11 @@
                         c = (a.mtime || 0) - (b.mtime || 0);
                     } else if (key === 'size') {
                         c = (a.size || 0) - (b.size || 0);
+                    } else if (key === 'mode') {
+                        c = String(a.mode || '').localeCompare(String(b.mode || ''));
+                        if (c === 0) {
+                            c = a.name.toLowerCase().localeCompare(b.name.toLowerCase());
+                        }
                     } else if (key === 'type') {
                         var ea = self.extOf(a.name);
                         var eb = self.extOf(b.name);
@@ -623,8 +628,16 @@
                 this.rebuild();
             },
 
-            toggleSortDir() {
-                this.sortAsc = !this.sortAsc;
+            // Clickable-header sort (feedback round 2): clicking the active
+            // column toggles the direction; clicking another column sorts by
+            // it ascending. The arrow in the header shows the direction.
+            sortBy(key) {
+                if (this.sortKey === key) {
+                    this.sortAsc = !this.sortAsc;
+                } else {
+                    this.sortKey = key;
+                    this.sortAsc = true;
+                }
                 this.persistSort();
             },
 
@@ -1627,6 +1640,28 @@
                     items.push({ rel: files[i].name, file: files[i] });
                 }
                 // Reset first so picking the same file again still fires.
+                input.value = '';
+                this.uploadItems(items, [], this.currentRoot);
+            },
+
+            // ----- folder upload (feedback round 2) -----
+            // The webkitdirectory picker hands back every file of the chosen
+            // folder with its webkitRelativePath ("Top/sub/file.txt"); the
+            // upload endpoint accepts those relative paths and recreates the
+            // tree under the folder currently being browsed.
+            toolbarUploadFolder() {
+                var input = document.getElementById('folder-upload-input');
+                if (input) input.click();
+            },
+
+            filePickedFolder(event) {
+                var input = event.target;
+                var files = input.files || [];
+                if (files.length === 0) return;
+                var items = [];
+                for (var i = 0; i < files.length; i++) {
+                    items.push({ rel: files[i].webkitRelativePath || files[i].name, file: files[i] });
+                }
                 input.value = '';
                 this.uploadItems(items, [], this.currentRoot);
             },

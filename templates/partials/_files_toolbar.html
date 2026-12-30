@@ -32,6 +32,14 @@
             <span class="font-label text-label-lg whitespace-nowrap">Upload File</span>
         </button>
         <input id="file-upload-input" type="file" multiple class="hidden" @change="filePicked($event)">
+        {# Feedback round 2: a folder picker hands back the whole tree; the
+           upload endpoint accepts relative paths and recreates the folder
+           structure under the browsed directory. #}
+        <button id="upload-folder-btn" type="button" @click="toolbarUploadFolder()" title="Upload a whole folder — its tree is recreated in the folder you are browsing" class="mech-key inline-flex items-center justify-center gap-gutter-sm px-gutter-lg py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-light-primary dark:focus-visible:outline-dark-primary transition-colors duration-[100ms] ease-state-change">
+            <span class="material-symbols-outlined text-[18px] text-light-on-surface-variant dark:text-dark-on-surface-variant" aria-hidden="true">drive_folder_upload</span>
+            <span class="font-label text-label-lg whitespace-nowrap">Upload Folder</span>
+        </button>
+        <input id="folder-upload-input" type="file" webkitdirectory class="hidden" @change="filePickedFolder($event)">
     </div>
 </div>
 
@@ -44,21 +52,6 @@
                class="w-full pl-9 pr-3 py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest text-body-md font-body text-light-on-surface dark:text-dark-on-surface placeholder:text-light-on-surface-variant dark:placeholder:text-dark-on-surface-variant focus:border-light-primary dark:focus:border-light-primary focus:ring-1 focus:ring-light-primary dark:focus:ring-dark-primary focus:outline-none transition-colors duration-[100ms] ease-state-change">
     </form>
     <div class="flex items-center gap-gutter-sm shrink-0">
-        {# T2: tree sort controls — key select + direction toggle. #}
-        <label for="sort-select" class="sr-only">Sort tree by</label>
-        <select id="sort-select" x-model="sortKey" @change="persistSort()" title="Sort the tree by…"
-                class="py-gutter-sm pl-gutter-md pr-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest text-body-md font-body text-light-on-surface dark:text-dark-on-surface focus:border-light-primary dark:focus:border-dark-primary focus:outline-none transition-colors duration-[100ms] ease-state-change">
-            <option value="name">Name</option>
-            <option value="date">Date</option>
-            <option value="size">Size</option>
-            <option value="type">Type</option>
-        </select>
-        <button type="button" @click="toggleSortDir()"
-                :title="sortAsc ? 'Ascending — click for descending' : 'Descending — click for ascending'"
-                :aria-label="sortAsc ? 'Sort descending' : 'Sort ascending'"
-                class="mech-key mech-key-sm inline-flex items-center justify-center w-9 h-9 rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-light-primary dark:focus-visible:outline-dark-primary transition-colors duration-[100ms] ease-state-change">
-            <span class="material-symbols-outlined text-[18px]" aria-hidden="true" x-text="sortAsc ? 'arrow_upward' : 'arrow_downward'"></span>
-        </button>
         <span class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant hidden xl:inline">Tip: right-click a file for actions</span>
     </div>
 </div>

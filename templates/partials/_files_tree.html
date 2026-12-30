@@ -58,18 +58,32 @@
      @dragleave.prevent="dragLeave($event)"
      @drop.prevent="dropFiles($event)"
      @click="closeMenu()">
-    {# Cyber Dead screen: ANSI box-drawing pane header + MODE/SIZE column
-       labels. Inert in the Default theme. #}
+    {# Cyber Dead screen: ANSI box-drawing pane header. Inert in the
+       Default theme. The column labels moved to the clickable header row
+       below (feedback round 2). #}
     <div class="cd-only flex items-center justify-between gap-gutter-sm font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant" aria-hidden="true">
         <span class="flex items-center gap-gutter-xs min-w-0">
             <span class="material-symbols-outlined text-[14px] shrink-0" aria-hidden="true">account_tree</span>
             <span class="truncate" x-text="'tree -L 2 --dirsfirst ~/' + (currentRoot || 'all-files')"></span>
         </span>
-        <span class="flex items-center gap-gutter-md shrink-0">
-            <span class="hidden sm:block w-32 text-right">DATE</span>
-            <span>MODE</span>
-            <span class="w-16 text-right">SIZE</span>
-        </span>
+    </div>
+    {# Clickable column headers (feedback round 2): clicking a header sorts
+       by that column; clicking the active header toggles ascending /
+       descending (the arrow shows the current direction). The MODE header
+       is Cyber Dead-only because the mode column is. #}
+    <div class="flex items-center gap-gutter-sm px-gutter-sm select-none font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant" role="row" aria-label="Column headers — click to sort">
+        <button type="button" @click="sortBy('name')" title="Sort by name"
+                class="flex-1 min-w-0 text-left pl-10 hover:underline hover:text-light-primary dark:hover:text-dark-primary"
+                :aria-sort="sortKey === 'name' ? (sortAsc ? 'ascending' : 'descending') : 'none'">Name<span class="ml-1" x-show="sortKey === 'name'" x-text="sortAsc ? '↑' : '↓'" aria-hidden="true"></span></button>
+        <button type="button" @click="sortBy('date')" title="Sort by modification date"
+                class="hidden sm:block w-32 shrink-0 text-right hover:underline hover:text-light-primary dark:hover:text-dark-primary"
+                :aria-sort="sortKey === 'date' ? (sortAsc ? 'ascending' : 'descending') : 'none'">Date<span class="ml-1" x-show="sortKey === 'date'" x-text="sortAsc ? '↑' : '↓'" aria-hidden="true"></span></button>
+        <button type="button" @click="sortBy('size')" title="Sort by size"
+                class="w-[4.5rem] shrink-0 text-right hover:underline hover:text-light-primary dark:hover:text-dark-primary"
+                :aria-sort="sortKey === 'size' ? (sortAsc ? 'ascending' : 'descending') : 'none'">Size<span class="ml-1" x-show="sortKey === 'size'" x-text="sortAsc ? '↑' : '↓'" aria-hidden="true"></span></button>
+        <button type="button" @click="sortBy('mode')" title="Sort by permissions"
+                class="cd-only w-24 shrink-0 text-right hover:underline hover:text-light-primary dark:hover:text-dark-primary"
+                :aria-sort="sortKey === 'mode' ? (sortAsc ? 'ascending' : 'descending') : 'none'">Mode<span class="ml-1" x-show="sortKey === 'mode'" x-text="sortAsc ? '↑' : '↓'" aria-hidden="true"></span></button>
     </div>
     <div class="cd-hide flex items-center gap-gutter-xs font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">
         <span class="material-symbols-outlined text-[16px]" aria-hidden="true">drive_folder_upload</span>
@@ -151,8 +165,14 @@
                     <span class="hidden sm:block w-32 shrink-0 text-right font-mono text-mono-sm tabular-nums text-light-on-surface-variant dark:text-dark-on-surface-variant"
                           x-text="fmtTreeDate(node.mtime)" :title="fmtTreeDateFull(node.mtime)"></span>
                 </template>
-                <span class="cd-size font-mono text-mono-sm tabular-nums text-light-on-surface-variant dark:text-dark-on-surface-variant shrink-0" x-text="node.is_dir ? '' : node.size_display"></span>
-                <span class="cd-only font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant shrink-0" x-text="permDisplay(node)" aria-hidden="true"></span>
+                {# Feedback round 2: files over 1 GiB get an orange, bold
+                   size cell (the warning token, skin-aware) so big files
+                   stand out. The fixed width + right alignment keeps the
+                   size column under its header in both themes. #}
+                <span class="cd-size font-mono text-mono-sm tabular-nums w-[4.5rem] text-right shrink-0"
+                      :class="!node.is_dir && node.size > 1073741824 ? 'text-warning font-bold' : 'text-light-on-surface-variant dark:text-dark-on-surface-variant'"
+                      x-text="node.is_dir ? '' : node.size_display"></span>
+                <span class="cd-only font-mono text-mono-sm w-24 text-right shrink-0 text-light-on-surface-variant dark:text-dark-on-surface-variant" x-text="permDisplay(node)" aria-hidden="true"></span>
                 <template x-if="node.share_count > 0">
                     <span class="cd-hide material-symbols-outlined text-[16px] shrink-0 text-light-primary dark:text-dark-primary" title="Has public share links" aria-hidden="true">link</span>
                 </template>
