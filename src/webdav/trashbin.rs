@@ -367,7 +367,7 @@ pub async fn restore(
     if is_dir == 1 {
         // Re-index only the restored subtree, then update the parents above
         // it; a full-tree re-index per restore was needless work.
-        storage::sync_subtree(pool, &user.id, &files_root, &dest).await?;
+        storage::sync_subtree(pool, &user.id, &files_root, &dest, None).await?;
         storage::propagate_etags(pool, &user.id, &files_root, &original_path).await?;
     } else {
         storage::sync_entry(pool, &user.id, &files_root, &dest).await?;

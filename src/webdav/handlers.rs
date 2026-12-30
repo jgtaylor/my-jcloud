@@ -2070,7 +2070,7 @@ async fn move_resource(
         // gone and every descendant path changed), then update the
         // destination-side parents. Re-indexing the whole root on every
         // directory move used to dominate sync-client folder operations.
-        storage::sync_subtree(pool, &user.id, &files_root, &dest_abs).await?;
+        storage::sync_subtree(pool, &user.id, &files_root, &dest_abs, None).await?;
     } else {
         storage::sync_entry(pool, &user.id, &files_root, &dest_abs).await?;
     }
@@ -2241,7 +2241,7 @@ async fn copy_resource(
         // Index only the copied subtree; propagate the destination-side
         // parents afterwards (one indexed query per level) instead of
         // re-indexing the whole root.
-        storage::sync_subtree(pool, &user.id, &files_root, &dest_abs).await?;
+        storage::sync_subtree(pool, &user.id, &files_root, &dest_abs, None).await?;
         storage::propagate_etags(pool, &user.id, &files_root, &dest_rel).await?;
     } else {
         storage::sync_entry(pool, &user.id, &files_root, &dest_abs).await?;

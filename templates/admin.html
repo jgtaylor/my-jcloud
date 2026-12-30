@@ -258,6 +258,12 @@
                                 <span class="material-symbols-outlined text-[16px]" aria-hidden="true">edit</span>
                                 <span class="font-label text-label-md whitespace-nowrap">Edit</span>
                             </a>
+                            <button type="button" hx-target="body" hx-post="/admin/reindex" hx-vals='{"user": "{{ row.username }}"}'
+                                    title="Re-index {{ row.username }}"
+                                    class="mech-key mech-key-sm inline-flex items-center justify-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-high transition-colors duration-[100ms] ease-state-change">
+                                <span class="material-symbols-outlined text-[16px]" aria-hidden="true">refresh</span>
+                                <span class="font-label text-label-md whitespace-nowrap">Re-index</span>
+                            </button>
                             <!-- Set/reset local login password (Authelia-less fallback auth) -->
                             <form hx-target="body" hx-post="/admin/password" class="inline-flex items-center gap-gutter-xs">
                                 <input type="hidden" name="id" value="{{ row.id }}">

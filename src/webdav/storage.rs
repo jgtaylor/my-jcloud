@@ -693,6 +693,31 @@ async fn flush_index_rows(
     Ok(())
 }
 
+/// 0.1.0-35: per-entry prior state used to skip the expensive content
+/// checksum on re-index. Keyed by `rel_path`, value is `(size_bytes, mtime,
+/// checksum)`. A file whose size AND mtime are unchanged since the last
+/// index keeps its stored SHA-256 instead of being re-read in full — that
+/// full re-read (`content_checksum`) was the dominant cost of a whole-tree
+/// re-index (minutes on a media-heavy tree).
+pub type PriorRows = std::collections::HashMap<String, (i64, i64, Option<String>)>;
+
+/// Snapshot the user's `files_metadata` rows (rel_path -> size, mtime,
+/// checksum) so a following [`sync_tree`] can reuse unchanged files'
+/// checksums. Call this BEFORE any `remove_metadata` that deletes the rows —
+/// the snapshot is what makes an unchanged tree cheap to re-index.
+pub async fn load_prior_rows(pool: &SqlitePool, user_id: &str) -> PriorRows {
+    sqlx::query_as::<_, (String, i64, i64, Option<String>)>(
+        "SELECT rel_path, size_bytes, mtime, checksum FROM files_metadata WHERE user_id = ?",
+    )
+    .bind(user_id)
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default()
+    .into_iter()
+    .map(|(rel, size, mtime, checksum)| (rel, (size, mtime, checksum)))
+    .collect()
+}
+
 /// Recursively index the subtree beneath `sub`, computing user-relative
 /// paths against `root` (`sub` is normally `root` itself or a descendant).
 ///
@@ -716,6 +741,7 @@ pub async fn sync_subtree(
     user_id: &str,
     root: &Path,
     sub: &Path,
+    prior: Option<&PriorRows>,
 ) -> Result<(), AppError> {
     if !sub.exists() {
         return Ok(());
@@ -813,8 +839,17 @@ pub async fn sync_subtree(
             // D13: content checksum for files (directories carry none). A
             // file that races away mid-walk yields None and indexes without
             // the property — the next re-index heals it (C-3).
+            // 0.1.0-35: reuse the prior checksum when size AND mtime are
+            // unchanged — re-reading every file in full was the re-index's
+            // dominant cost. Changed/new files still pay for one hash.
             let checksum = if is_dir {
                 None
+            } else if let Some((p_size, p_mtime, p_cs)) = prior.and_then(|m| m.get(&rel)) {
+                if *p_size == meta.len() as i64 && *p_mtime == mtime_epoch(&meta) {
+                    p_cs.clone()
+                } else {
+                    content_checksum(&entry).await
+                }
             } else {
                 content_checksum(&entry).await
             };
@@ -831,6 +866,18 @@ pub async fn sync_subtree(
             if batch.len() >= INDEX_BATCH_CHUNK {
                 flush_index_rows(&mut tx, user_id, &now, &batch).await?;
                 batch.clear();
+                // 0.1.0-35: commit and reopen per chunk so the write lock is
+                // held only during the (fast) multi-row INSERT — never across
+                // the walk's read_dir/stat/content_checksum I/O. A full
+                // re-index of a large tree used to keep ONE transaction open
+                // for minutes (the checksum pass reads whole files), and every
+                // other writer — share creation, telemetry, uploads — then
+                // died with "database is locked" once the 5 s busy_timeout
+                // expired. A crash mid-walk now leaves a partial index, which
+                // is self-healing: rows are idempotent upserts and the next
+                // re-index/PUT completes the picture.
+                tx.commit().await?;
+                tx = pool.begin().await?;
             }
             if is_dir {
                 // Item 12: descend only into not-yet-entered canonical
@@ -859,6 +906,11 @@ pub async fn sync_subtree(
         }
     }
     flush_index_rows(&mut tx, user_id, &now, &batch).await?;
+    // 0.1.0-35: release the walk's write lock before the bottom-up ETag
+    // pass — it only reads committed rows, so it runs in its own short
+    // transaction instead of extending the last chunk's lock hold.
+    tx.commit().await?;
+    let mut tx = pool.begin().await?;
     // Deepest directories first: each level sees its children's final ETags.
     dir_rels.sort_by_key(|rel| std::cmp::Reverse(rel.matches('/').count()));
     for rel in dir_rels {
@@ -895,8 +947,13 @@ pub async fn sync_subtree(
 /// ETags are recomputed bottom-up afterwards — one indexed query per
 /// directory — so a full re-index costs O(entries) rather than the old
 /// O(entries × depth × subtree) of per-entry propagation.
-pub async fn sync_tree(pool: &SqlitePool, user_id: &str, root: &Path) -> Result<(), AppError> {
-    sync_subtree(pool, user_id, root, root).await
+pub async fn sync_tree(
+    pool: &SqlitePool,
+    user_id: &str,
+    root: &Path,
+    prior: Option<&PriorRows>,
+) -> Result<(), AppError> {
+    sync_subtree(pool, user_id, root, root, prior).await
 }
 
 /// Remove the `files_metadata` rows for one entry (recursive for dirs).

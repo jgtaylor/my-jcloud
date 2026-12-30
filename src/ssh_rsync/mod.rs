@@ -258,6 +258,9 @@ impl Drop for RsyncHandler {
                 let members = crate::webdav::albums::snapshot_memberships(&pool, &user_id)
                     .await
                     .unwrap_or_default();
+                // 0.1.0-35: snapshot prior rows so the re-index reuses
+                // unchanged files' checksums instead of re-reading them all.
+                let prior = crate::webdav::storage::load_prior_rows(&pool, &user_id).await;
                 // Drop stale rows first: rsync may have deleted files on disk,
                 // and the re-index below only adds/updates what exists now.
                 if let Err(err) =
@@ -266,7 +269,7 @@ impl Drop for RsyncHandler {
                     tracing::warn!(%err, %username, "re-index after rsync: pruning failed");
                     return;
                 }
-                match crate::webdav::storage::sync_tree(&pool, &user_id, &root).await {
+                match crate::webdav::storage::sync_tree(&pool, &user_id, &root, Some(&prior)).await {
                     Ok(()) => {
                         // triage #10: fire-and-forget context — log the
                         // failure instead of swallowing it silently.

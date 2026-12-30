@@ -45,6 +45,26 @@ pub async fn create_share(
                     sqlx::query_scalar("SELECT COALESCE(MAX(seq), 0) + 1 FROM public_shares")
                         .fetch_one(pool.get_ref())
                         .await?;
+                // 0.1.0-35: index the shared path on demand so a link can be
+                // created for an entry the index hasn't seen (e.g. a folder
+                // created outside the DAV API) without a full re-index —
+                // "index only the path being shared". The INSERT's existence
+                // fold below still guards against a dangling FK.
+                let target = _root.join(&rel);
+                let indexed: bool = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM files_metadata WHERE user_id = ? AND rel_path = ?)",
+                )
+                .bind(&user.id)
+                .bind(&rel)
+                .fetch_one(pool.get_ref())
+                .await?;
+                if !indexed && target.exists() {
+                    storage::sync_entry(pool.get_ref(), &user.id, &_root, &target).await?;
+                    if target.is_dir() {
+                        storage::sync_subtree(pool.get_ref(), &user.id, &_root, &target, None)
+                            .await?;
+                    }
+                }
                 // O-5: the existence check folds into the INSERT itself —
                 // zero rows inserted means the file is not indexed, and
                 // the NOT NULL `file_id` FK keeps a dangling share from

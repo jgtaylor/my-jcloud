@@ -152,12 +152,15 @@ pub async fn rename(
                 // memberships re-insert as no-ops).
                 let members =
                     crate::webdav::albums::snapshot_memberships(pool.get_ref(), &user.id).await?;
+                // 0.1.0-35: snapshot prior rows before dropping them so the
+                // whole-tree re-index reuses unchanged files' checksums.
+                let prior = storage::load_prior_rows(pool.get_ref(), &user.id).await;
                 storage::remove_metadata(pool.get_ref(), &user.id, &old_rel).await?;
                 if dest.is_dir() {
                     // A directory rename moves every descendant's path;
                     // re-index the whole tree so their rows follow (the old
                     // rows were just removed, so nothing stale survives).
-                    storage::sync_tree(pool.get_ref(), &user.id, &root).await?;
+                    storage::sync_tree(pool.get_ref(), &user.id, &root, Some(&prior)).await?;
                 } else {
                     storage::sync_entry(pool.get_ref(), &user.id, &root, &dest).await?;
                 }
@@ -496,12 +499,15 @@ pub async fn move_entry(
                 let shares = storage::snapshot_shares(pool.get_ref(), &user.id, &src).await?;
                 let internals = snapshot_internal_shares(pool.get_ref(), &user.id, &src).await?;
                 let members = albums::snapshot_memberships(pool.get_ref(), &user.id).await?;
+                // 0.1.0-35: snapshot prior rows before dropping them so the
+                // whole-tree re-index reuses unchanged files' checksums.
+                let prior = storage::load_prior_rows(pool.get_ref(), &user.id).await;
                 storage::remove_metadata(pool.get_ref(), &user.id, &src).await?;
                 std::fs::rename(&source, &dest)?;
                 if is_dir {
                     // A directory move changes every descendant's path;
                     // re-index the whole tree so their rows follow.
-                    storage::sync_tree(pool.get_ref(), &user.id, &root).await?;
+                    storage::sync_tree(pool.get_ref(), &user.id, &root, Some(&prior)).await?;
                 } else {
                     storage::sync_entry(pool.get_ref(), &user.id, &root, &dest).await?;
                 }

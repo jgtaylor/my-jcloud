@@ -4258,7 +4258,7 @@ async fn search_getlastmodified_is_filesystem_mtime_not_index_time() {
     // Re-index (as `POST /admin/reindex` or an rsync reconciliation would):
     // filesystem mtimes land in `mtime`, write stamps move to now.
     let pool = db::init_pool(&server.data_dir).await.expect("pool");
-    webdav::storage::sync_tree(&pool, &user_id, &files_root)
+    webdav::storage::sync_tree(&pool, &user_id, &files_root, None)
         .await
         .expect("reindex");
 
@@ -4379,7 +4379,7 @@ async fn reindex_batched_survives_races_at_scale() {
 
     // First sync: index everything so the share and membership have real
     // file ids to point at.
-    webdav::storage::sync_tree(&pool, &user_id, &files_root)
+    webdav::storage::sync_tree(&pool, &user_id, &files_root, None)
         .await
         .expect("first sync");
     let etag_before: String =
@@ -4450,7 +4450,7 @@ async fn reindex_batched_survives_races_at_scale() {
         .await
         .expect("remove");
     // RED pre-fix: the dangling symlink aborts the whole walk here.
-    webdav::storage::sync_tree(&pool, &user_id, &files_root)
+    webdav::storage::sync_tree(&pool, &user_id, &files_root, None)
         .await
         .expect("re-index");
     let restored_shares = webdav::storage::restore_shares(&pool, &user_id, &shares, "", "")
@@ -5248,7 +5248,7 @@ async fn photos_album_memberships_survive_reindex() {
         .expect("count");
     assert_eq!(after_wipe, 0, "cascade wiped memberships (expected)");
     let root = data_dir.path().join("users").join("walter").join("files");
-    webdav::storage::sync_tree(&pool, &user_id, &root)
+    webdav::storage::sync_tree(&pool, &user_id, &root, None)
         .await
         .expect("sync_tree");
     let restored = webdav::albums::restore_memberships(&pool, &user_id, &snaps)
@@ -5417,7 +5417,7 @@ async fn photos_album_membership_rename_remap() {
         .expect("remove old");
     let root = data_dir.path().join("users").join("walter").join("files");
     std::fs::rename(root.join("sub"), root.join("folder")).expect("fs rename");
-    webdav::storage::sync_tree(&pool, &user_id, &root)
+    webdav::storage::sync_tree(&pool, &user_id, &root, None)
         .await
         .expect("sync_tree");
     let remapped =
@@ -7526,7 +7526,7 @@ async fn symlink_cycle_reindex_terminates() {
     std::os::unix::fs::symlink(".", files_root.join("loop")).expect("self-referential symlink");
 
     let pool = db::init_pool(&server.data_dir).await.expect("pool");
-    let reindex = webdav::storage::sync_tree(&pool, &user_id, &files_root);
+    let reindex = webdav::storage::sync_tree(&pool, &user_id, &files_root, None);
     tokio::time::timeout(std::time::Duration::from_secs(20), reindex)
         .await
         .expect("re-index must not hang on the symlink cycle")

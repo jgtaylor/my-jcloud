@@ -1684,7 +1684,10 @@ async fn upload_batched_etags_match_reindex() {
         server.addr,
         "POST",
         "/admin/reindex",
-        &[("Remote-User", "etaguser")],
+        &[
+            ("Remote-User", "etaguser"),
+            ("Content-Type", "application/x-www-form-urlencoded"),
+        ],
         b"",
     )
     .await;

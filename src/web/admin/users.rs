@@ -652,21 +652,42 @@ pub async fn onboard(
     }
 }
 
-/// `POST /admin/reindex` — rebuild the metadata index for every user.
+/// `POST /admin/reindex` — rebuild the metadata index. An optional `user`
+/// form field re-indexes just that one user; with no field, every active
+/// user is rebuilt. 0.1.0-35: prior rows are snapshotted first so unchanged
+/// files keep their checksums instead of being re-read in full.
+#[derive(serde::Deserialize)]
+pub struct ReindexForm {
+    /// Empty = all active users; otherwise the single username to rebuild.
+    #[serde(default)]
+    user: String,
+}
+
+/// Rebuild the metadata index for one user (when `user` is set) or every
+/// active user. See [`ReindexForm`] for the 0.1.0-35 checksum-reuse notes.
 pub async fn reindex(
     req: HttpRequest,
     pool: web::Data<sqlx::SqlitePool>,
     config: web::Data<AppConfig>,
+    form: web::Form<ReindexForm>,
 ) -> HttpResponse {
     let actor = match require_admin(&req, pool.get_ref(), &config).await {
         Ok(actor) => actor,
         Err(err) => return ui_auth_error(err, &req),
     };
-    let users = sqlx::query_as::<_, (String, String)>(
-        "SELECT id, username FROM users WHERE status = 'active'",
-    )
-    .fetch_all(pool.get_ref())
-    .await;
+    let want = form.user.trim();
+    let users = if want.is_empty() {
+        sqlx::query_as::<_, (String, String)>(
+            "SELECT id, username FROM users WHERE status = 'active'",
+        )
+        .fetch_all(pool.get_ref())
+        .await
+    } else {
+        sqlx::query_as::<_, (String, String)>("SELECT id, username FROM users WHERE username = ?")
+            .bind(want)
+            .fetch_all(pool.get_ref())
+            .await
+    };
     let mut count = 0usize;
     if let Ok(users) = users {
         for (user_id, username) in users {
@@ -684,10 +705,14 @@ pub async fn reindex(
             let members = crate::webdav::albums::snapshot_memberships(pool.get_ref(), &user_id)
                 .await
                 .unwrap_or_default();
+            // 0.1.0-35: snapshot prior rows BEFORE dropping them so the
+            // rebuild reuses unchanged files' checksums (a full re-hash of a
+            // media tree used to dominate the re-index wall time).
+            let prior = crate::webdav::storage::load_prior_rows(pool.get_ref(), &user_id).await;
             if crate::webdav::storage::remove_metadata(pool.get_ref(), &user_id, "")
                 .await
                 .is_ok()
-                && crate::webdav::storage::sync_tree(pool.get_ref(), &user_id, &root)
+                && crate::webdav::storage::sync_tree(pool.get_ref(), &user_id, &root, Some(&prior))
                     .await
                     .is_ok()
             {
