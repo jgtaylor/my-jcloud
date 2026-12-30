@@ -1,3 +1,16 @@
+my-jcloud (0.1.0-34) unstable; urgency=medium
+
+  * File-tree polish (6d57205), on top of 0.1.0-33: the share badge —
+    the Cyber Dead LINK stamp and the Default-theme link icon — moves
+    from the row end to directly left of the date column, per user
+    request. Date/size/mode keep their fixed widths, so column alignment
+    is unchanged; the name column truncates a little earlier on shared
+    rows. Verified live in both themes (badge left-of-date, right edges
+    identical, unshared rows unaffected). Gate at 6d57205: 306 passed /
+    0 failed / 1 ignored, clippy 0 warnings, fmt clean.
+
+ -- Hermes Agent <hermes-agent@nousresearch.com>  Wed, 30 Dec 2026 18:37:10 +0100
+
 my-jcloud (0.1.0-33) unstable; urgency=medium
 
   * File-tree feedback round 2 (a399527 + 7ed3961), on top of 0.1.0-32.
