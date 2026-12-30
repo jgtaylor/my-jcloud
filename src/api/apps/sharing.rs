@@ -35,11 +35,18 @@ struct ShareRow {
     is_dir: i64,
 }
 
-/// Query parameters of `GET .../shares`. Clients send filters
-/// (`shared_with_me`, `reshares`, `subfiles`, `include_tags`, …) this
-/// server does not distinguish; serde accepts and ignores them.
+/// Query parameters of `GET .../shares`. The client's share-details
+/// view sends `path` (list only the shares of that file/folder) and
+/// `subfiles` (also shares inside that folder); the remaining filters
+/// (`shared_with_me`, `reshares`, `include_tags`, …) this server does
+/// not distinguish — serde accepts and ignores them.
 #[derive(serde::Deserialize, Default)]
-pub struct ListSharesQuery {}
+pub struct ListSharesQuery {
+    #[serde(default)]
+    path: Option<String>,
+    #[serde(default)]
+    subfiles: Option<bool>,
+}
 
 /// Form fields of `POST .../shares` and `PUT .../shares/{id}`. NextcloudKit
 /// form-encodes these; only the public-link types (3 and 4) are supported.
@@ -71,7 +78,7 @@ pub async fn list_shares(
     req: HttpRequest,
     pool: web::Data<sqlx::SqlitePool>,
     config: web::Data<AppConfig>,
-    _query: web::Query<ListSharesQuery>,
+    query: web::Query<ListSharesQuery>,
 ) -> Result<HttpResponse, AppError> {
     let user = authenticate_dav(&req, pool.get_ref(), &config).await?;
     let rows: Vec<ShareRow> = sqlx::query_as(
@@ -84,12 +91,39 @@ pub async fn list_shares(
     .bind(&user.id)
     .fetch_all(pool.get_ref())
     .await?;
-    let shares: Vec<serde_json::Value> = rows
+    // NC `path` semantics: shares of exactly that item, plus — when
+    // `subfiles=true` — shares inside that folder. Without the filter
+    // the share-details view of file B would show file A's links.
+    let filter = query
+        .path
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .map(|p| p.trim_matches('/').to_string());
+    let subfiles = query.subfiles.unwrap_or(false);
+    let visible: Vec<&ShareRow> = rows
+        .iter()
+        .filter(|row| match &filter {
+            None => true,
+            Some(p) => {
+                row.rel_path == *p || (subfiles && row.rel_path.starts_with(&format!("{p}/")))
+            }
+        })
+        .collect();
+    let shares: Vec<serde_json::Value> = visible
         .iter()
         .map(|row| share_json(row, &user, &config))
         .collect();
+    // The XML arm carries the same shares as `<element>` blocks: the
+    // official clients parse `GET .../shares` with ShareXMLParser
+    // (no `format=json` is sent), and an empty `data` read as "Got 0
+    // shares" even when links existed (IRL Android test 2026-12-29).
+    let data_xml = visible
+        .iter()
+        .map(|row| share_xml_element(row, &user, &config))
+        .collect::<Vec<_>>()
+        .join("\n");
     let data_json = json!(shares);
-    let data_xml = String::new();
     Ok(ocs_response(&req, &data_xml, &data_json, false))
 }
 
@@ -323,6 +357,7 @@ pub async fn sharees(
     let user = authenticate_dav(&req, pool.get_ref(), &config).await?;
     let search = query.get("search").map(String::as_str).unwrap_or("");
     let share_type = query.get("shareType").map(String::as_str).unwrap_or("0");
+    let share_type_num: i64 = share_type.parse().unwrap_or(0);
     let like = format!("%{}%", search.trim().trim_start_matches('@'));
     let rows: Vec<(String, String)> = sqlx::query_as(
         "SELECT username, display_name FROM users \
@@ -333,8 +368,7 @@ pub async fn sharees(
     .bind(&like)
     .fetch_all(pool.get_ref())
     .await?;
-    let share_type_num: i64 = share_type.parse().unwrap_or(0);
-    let data: Vec<serde_json::Value> = rows
+    let items: Vec<serde_json::Value> = rows
         .into_iter()
         .map(|(username, display_name)| {
             json!({
@@ -354,10 +388,62 @@ pub async fn sharees(
             })
         })
         .collect();
-    let data_json = json!(data);
+    // The official clients parse the sharees result as an OCS object:
+    // `data.exact.{users,groups,remotes,remote_groups,emails}` (exact
+    // matches) plus `data.{users,groups,remotes,remote_groups}` (partial
+    // matches) — every array is read unguarded (`getJSONArray`), so all
+    // ten must be present; a flat array threw "Exception while getting
+    // users/groups" (IRL Android test 2026-12-29, R-3). Matches go into
+    // the `exact` arrays only — the client concatenates all arrays, so
+    // duplicating them in the partial ones would double every row.
+    let exact_users = if share_type_num == 0 {
+        items.clone()
+    } else {
+        Vec::new()
+    };
+    let exact_groups = if share_type_num == 1 {
+        items.clone()
+    } else {
+        Vec::new()
+    };
+    let empty: Vec<serde_json::Value> = Vec::new();
+    let data_json = json!({
+        "exact": {
+            "users": exact_users,
+            "groups": exact_groups,
+            "remotes": empty,
+            "remote_groups": empty,
+            "emails": empty,
+        },
+        "users": empty,
+        "groups": empty,
+        "remotes": empty,
+        "remote_groups": empty,
+    });
     let data_xml = String::new();
     let _ = user;
     Ok(ocs_response(&req, &data_xml, &data_json, false))
+}
+
+/// `GET /ocs/v2.php/apps/files_sharing/api/v1/shares/{id}`
+///
+/// One share's details. The resource previously registered PUT/DELETE
+/// only, so the client's `GetShareRemoteOperation` (GET) hit actix's
+/// bare 405 on the path-matched resource (IRL Android test 2026-12-29).
+/// The answer carries the full `<element>` XML the client's
+/// `ShareToRemoteOperationResultParser` requires.
+pub async fn get_share(
+    req: HttpRequest,
+    pool: web::Data<sqlx::SqlitePool>,
+    config: web::Data<AppConfig>,
+    id: web::Path<i64>,
+) -> Result<HttpResponse, AppError> {
+    let user = authenticate_dav(&req, pool.get_ref(), &config).await?;
+    let id = id.into_inner();
+    let row = fetch_share(pool.get_ref(), &user.id, id)
+        .await?
+        .ok_or_else(|| AppError::NotFound(format!("share {id} not found")))?;
+    Ok(share_response(&req, &row, &user, &config))
 }
 
 /// Fetch one share row by its numeric `seq`.
@@ -388,8 +474,78 @@ fn share_response(
     config: &AppConfig,
 ) -> HttpResponse {
     let data_json = share_json(row, user, config);
-    let data_xml = format!("<element id=\"{}\"/>", row.seq.unwrap_or(0));
+    let data_xml = share_xml_element(row, user, config);
     ocs_response(req, &data_xml, &data_json, false)
+}
+
+/// One share as the `<element>` block of the OCS XML envelope — the node
+/// names `ShareXMLParser` reads on the official clients (booleans are
+/// `"1"`/`"0"`; `password` counts as set when non-empty). Field values
+/// mirror [`share_json`]; operator/file-controlled text is XML-escaped.
+fn share_xml_element(
+    row: &ShareRow,
+    user: &crate::auth::users::UserRow,
+    config: &AppConfig,
+) -> String {
+    let esc = crate::webdav::handlers::xml_escape;
+    let stime = chrono::DateTime::parse_from_rfc3339(&row.created_at)
+        .map(|dt| dt.timestamp())
+        .unwrap_or(0);
+    // The client parses `expiration` as "YYYY-MM-dd HH:mm:ss" (same
+    // shape as `share_json`).
+    let expiration = row.expires_at.as_deref().and_then(|raw| {
+        chrono::DateTime::parse_from_rfc3339(raw)
+            .ok()
+            .map(|dt| dt.format("%Y-%m-%d %H:%M:%S").to_string())
+    });
+    let mut xml = format!(
+        "<element>\n \
+         <id>{}</id>\n \
+         <item_type>{}</item_type>\n \
+         <item_source>{}</item_source>\n \
+         <file_source>{}</file_source>\n \
+         <path>{}</path>\n \
+         <share_type>3</share_type>\n \
+         <share_with></share_with>\n \
+         <permissions>1</permissions>\n \
+         <stime>{}</stime>{}",
+        row.seq.unwrap_or(0),
+        if row.is_dir == 1 { "folder" } else { "file" },
+        row.file_id,
+        row.file_id,
+        esc(&row.rel_path),
+        stime,
+        expiration
+            .map(|e| format!("\n  \n         <expiration>{e}</expiration>"))
+            .unwrap_or_default()
+    );
+    let url = format!("{}/s/{}", config.server.external_url, row.token);
+    xml.push_str(&format!(
+        "\n  \
+         <token>{}</token>\n  \
+         <storage>0</storage>\n  \
+         <mail_send>0</mail_send>\n  \
+         <password>{}</password>\n  \
+         <share_with_displayname></share_with_displayname>\n  \
+         <note></note>\n  \
+         <hide_download>0</hide_download>\n  \
+         <send_password_by_talk>0</send_password_by_talk>\n  \
+         <uid_owner>{}</uid_owner>\n  \
+         <label></label>\n  \
+         <has_preview>1</has_preview>\n  \
+         <mimetype>{}</mimetype>\n  \
+         <displayname_file_owner>{}</displayname_file_owner>\n  \
+         <url>{}</url>\n  \
+         <attributes></attributes>\n \
+        </element>",
+        esc(&row.token),
+        if row.password_hash.is_some() { "1" } else { "" },
+        esc(&user.username),
+        esc(&row.mime_type),
+        esc(&user.display_name),
+        url,
+    ));
+    xml
 }
 
 /// The share object in the real server's JSON shape (NextcloudKit maps

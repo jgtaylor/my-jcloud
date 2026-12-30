@@ -141,6 +141,11 @@ async fn run() -> anyhow::Result<()> {
             ))
             .service(api::status::healthz)
             .service(api::status::status_php)
+            // Walled-garden probe: the official clients gate uploads on
+            // this path answering `204 + empty body` (anything else —
+            // including the unknown-path 404 — reads as "walled" and
+            // blocks every PUT; IRL Android test 2026-12-29, R-1).
+            .service(api::status::walled_garden_probe)
             .service(api::avatar::avatar_index_php)
             .service(api::avatar::avatar_legacy)
             .service(api::avatar::avatar_dav)
@@ -289,7 +294,23 @@ async fn run() -> anyhow::Result<()> {
             .service(
                 web::resource("/ocs/v2.php/apps/notifications/api/v2/push")
                     .route(web::post().to(api::apps::misc::push_register))
-                    .route(web::put().to(api::apps::misc::push_register)),
+                    .route(web::put().to(api::apps::misc::push_register))
+                    // DELETE answers the 2xx the client's unregister
+                    // operation requires (the method-unmatched resource
+                    // used to return a bare 405; IRL 2026-12-29, R-7).
+                    .route(web::delete().to(api::apps::misc::push_unregister)),
+            )
+            // Notification list: no backend, so a protocol-valid empty
+            // list — the catch-all 404 made every client poll fail
+            // (IRL Android test 2026-12-29, R-5).
+            .service(
+                web::resource("/ocs/v2.php/apps/notifications/api/v2/notifications")
+                    .route(web::get().to(api::apps::misc::notifications_list)),
+            )
+            // Recommendations feed: disabled + empty (IRL 2026-12-29, R-6).
+            .service(
+                web::resource("/ocs/v2.php/apps/recommendations/api/v1/recommendations")
+                    .route(web::get().to(api::apps::misc::recommendations_list)),
             )
             .service(
                 web::resource("/ocs/v2.php/apps/activity/api/v2/activity")
@@ -321,6 +342,7 @@ async fn run() -> anyhow::Result<()> {
             )
             .service(
                 web::resource("/ocs/v2.php/apps/files_sharing/api/v1/shares/{id}")
+                    .route(web::get().to(api::apps::sharing::get_share))
                     .route(web::put().to(api::apps::sharing::update_share))
                     .route(web::delete().to(api::apps::sharing::delete_share)),
             )

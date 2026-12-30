@@ -215,6 +215,7 @@ fn capabilities_payload(config: &AppConfig) -> (String, Value) {
               <unlimited_quota>{unlimited}</unlimited_quota>\n  \
               <undelete>true</undelete>\n  \
               <locking>1.0</locking>\n  \
+              <windows_compatible_filenames>true</windows_compatible_filenames>\n  \
               <api-feature-lock-type>true</api-feature-lock-type>\n \
              </files>\n \
              <files_sharing>\n  \
@@ -225,7 +226,7 @@ fn capabilities_payload(config: &AppConfig) -> (String, Value) {
               <public>\n   \
                <enabled>true</enabled>\n   \
                <password><enforced>false</enforced></password>\n   \
-               <expire_date><enforced>false</enforced><days>7</days></expire_date>\n  \
+               <expire_date><enabled>true</enabled><enforced>false</enforced><days>7</days></expire_date>\n  \
               </public>\n \
              </files_sharing>\n \
              <activity>\n \
@@ -274,6 +275,7 @@ fn capabilities_payload(config: &AppConfig) -> (String, Value) {
                 // (the iOS lock/unlock menu needs it non-empty). Shape and
                 // values mirror the `files_lock` server app's Capability.php.
                 "locking": "1.0",
+                "windows_compatible_filenames": true,
                 "api-feature-lock-type": true,
             },
             "files_sharing": {
@@ -284,7 +286,7 @@ fn capabilities_payload(config: &AppConfig) -> (String, Value) {
                 "public": {
                     "enabled": true,
                     "password": {"enforced": false},
-                    "expire_date": {"enforced": false, "days": 7},
+                    "expire_date": {"enabled": true, "enforced": false, "days": 7},
                 },
             },
             "activity": {

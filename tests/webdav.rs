@@ -121,6 +121,7 @@ async fn spawn_server_with(data_dir: PathBuf, version: Option<&str>) -> TestServ
             .app_data(web::Data::new(login_throttle.clone()))
             .service(my_jcloud::api::status::healthz)
             .service(my_jcloud::api::status::status_php)
+            .service(my_jcloud::api::status::walled_garden_probe)
             .service(
                 web::resource("/index.php/core/preview")
                     .route(web::get().to(my_jcloud::web::files::preview)),
@@ -135,7 +136,16 @@ async fn spawn_server_with(data_dir: PathBuf, version: Option<&str>) -> TestServ
             .service(
                 web::resource("/ocs/v2.php/apps/notifications/api/v2/push")
                     .route(web::post().to(my_jcloud::api::apps::misc::push_register))
-                    .route(web::put().to(my_jcloud::api::apps::misc::push_register)),
+                    .route(web::put().to(my_jcloud::api::apps::misc::push_register))
+                    .route(web::delete().to(my_jcloud::api::apps::misc::push_unregister)),
+            )
+            .service(
+                web::resource("/ocs/v2.php/apps/notifications/api/v2/notifications")
+                    .route(web::get().to(my_jcloud::api::apps::misc::notifications_list)),
+            )
+            .service(
+                web::resource("/ocs/v2.php/apps/recommendations/api/v1/recommendations")
+                    .route(web::get().to(my_jcloud::api::apps::misc::recommendations_list)),
             )
             .service(
                 web::resource("/ocs/v2.php/apps/activity/api/v2/activity")
@@ -173,6 +183,7 @@ async fn spawn_server_with(data_dir: PathBuf, version: Option<&str>) -> TestServ
             )
             .service(
                 web::resource("/ocs/v2.php/apps/files_sharing/api/v1/shares/{id}")
+                    .route(web::get().to(my_jcloud::api::apps::sharing::get_share))
                     .route(web::put().to(my_jcloud::api::apps::sharing::update_share))
                     .route(web::delete().to(my_jcloud::api::apps::sharing::delete_share)),
             )
@@ -9342,6 +9353,296 @@ async fn dav_offboarding_user_forbidden() {
     )
     .await;
     assert_eq!(status, 404, "active user reaches the resource");
+
+    server._handle.abort();
+}
+
+/// Android IRL 2026-12-29 server-side fix set (R-1..R-7 + the EOL
+/// version gate): locks the behaviours the official client actually
+/// depends on — the walled-garden probe, the capabilities version and
+/// `expire_date.enabled`/WCF nodes, the notifications/recommendations/
+/// push-unregister stubs, the sharees OCS envelope, the share XML wire
+/// shape + `path` filter, `GET shares/{id}`, and PUT parent
+/// auto-indexing for version-gated (>= 32) clients.
+#[actix_web::test]
+async fn android_irl_2026_12_29_server_side_fixes() {
+    let data_dir = temp_data_dir("android-irl");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let (username, password, _user_id) = seed_user(&server, "androidirl").await;
+    let auth = basic(&username, &password);
+    let ocs_headers = vec![
+        auth.clone(),
+        ("OCS-APIRequest".to_string(), "true".to_string()),
+    ];
+
+    // R-1: the walled-garden probe answers `204 + empty body` —
+    // anything else made the client cache "walled" and abort every
+    // upload with NO_NETWORK_CONNECTION before a byte was sent.
+    let (status, body) = http(
+        server.addr,
+        "GET",
+        "/index.php/204",
+        &[] as &[(&str, &str)],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 204, "walled-garden probe");
+    assert!(body.is_empty(), "the 204 body is empty");
+
+    // EOL banner gate + R-2 + WCF: capabilities report a major the
+    // clients consider supported, `expire_date.enabled` (the unguarded
+    // client read that threw "Exception while getting capabilities"),
+    // and the WCF node that keeps client-side filename restrictions on
+    // at >= 32.
+    let (status, body) = http(
+        server.addr,
+        "GET",
+        "/ocs/v2.php/cloud/capabilities?format=json",
+        &ocs_headers,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200, "capabilities");
+    let caps: serde_json::Value = serde_json::from_slice(&body).expect("caps json");
+    let data = &caps["ocs"]["data"];
+    assert_eq!(
+        data["version"]["major"], 33,
+        "the reported major clears the EOL banner"
+    );
+    let capabilities = &data["capabilities"];
+    assert_eq!(
+        capabilities["files_sharing"]["public"]["expire_date"]["enabled"],
+        serde_json::Value::Bool(true),
+        "expire_date.enabled is present (R-2)"
+    );
+    assert_eq!(
+        capabilities["files"]["windows_compatible_filenames"],
+        serde_json::Value::Bool(true),
+        "the WCF node keeps filename restrictions on at >= 32"
+    );
+
+    // R-5: the notifications list answers 200 with an empty JSON array
+    // (the client parses `ocs.data` with an unguarded getAsJsonArray).
+    let (status, body) = http(
+        server.addr,
+        "GET",
+        "/ocs/v2.php/apps/notifications/api/v2/notifications?format=json",
+        &ocs_headers,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200, "notifications list (R-5)");
+    let v: serde_json::Value = serde_json::from_slice(&body).expect("notif json");
+    assert_eq!(v["ocs"]["data"], serde_json::json!([]), "empty array data");
+
+    // R-6: recommendations answer a disabled, empty feed.
+    let (status, body) = http(
+        server.addr,
+        "GET",
+        "/ocs/v2.php/apps/recommendations/api/v1/recommendations?format=json",
+        &ocs_headers,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200, "recommendations (R-6)");
+    let v: serde_json::Value = serde_json::from_slice(&body).expect("rec json");
+    assert_eq!(v["ocs"]["data"]["enabled"], serde_json::Value::Bool(false));
+    assert_eq!(v["ocs"]["data"]["recommendations"], serde_json::json!([]));
+
+    // R-7: push unregister answers 2xx (was a bare 405).
+    let (status, _) = http(
+        server.addr,
+        "DELETE",
+        "/ocs/v2.php/apps/notifications/api/v2/push?format=json",
+        &ocs_headers,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200, "push unregister (R-7)");
+
+    // R-3: sharees answer the OCS envelope with every array the client
+    // reads unguarded present; the seeded user is an exact match.
+    let (status, body) = http(
+        server.addr,
+        "GET",
+        "/ocs/v2.php/apps/files_sharing/api/v1/sharees?format=json&search=androidirl",
+        &ocs_headers,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200, "sharees (R-3)");
+    let v: serde_json::Value = serde_json::from_slice(&body).expect("sharees json");
+    let data = &v["ocs"]["data"];
+    for key in ["users", "groups", "remotes", "remote_groups"] {
+        assert!(data[key].is_array(), "data.{key} array present");
+    }
+    for key in ["users", "groups", "remotes", "remote_groups", "emails"] {
+        assert!(data["exact"][key].is_array(), "exact.{key} array present");
+    }
+    let users = data["exact"]["users"].as_array().expect("exact.users");
+    assert!(
+        users
+            .iter()
+            .any(|u| u["value"]["shareWith"] == serde_json::Value::String(username.clone())),
+        "the seeded user is an exact match"
+    );
+
+    // R-4: the share wire shape. Index a file, create a link, then the
+    // XML list carries the share as an <element> block, `GET
+    // shares/{id}` answers 200 with the same block, and the `path`
+    // filter excludes other files' shares.
+    let (status, _) = http(
+        server.addr,
+        "PUT",
+        &format!("/remote.php/dav/files/{username}/irl.txt"),
+        std::slice::from_ref(&auth),
+        b"irl",
+    )
+    .await;
+    assert_eq!(status, 201, "PUT indexes the file");
+    let form_headers = {
+        let mut h = ocs_headers.clone();
+        h.push((
+            "Content-Type".to_string(),
+            "application/x-www-form-urlencoded".to_string(),
+        ));
+        h
+    };
+    let (status, _, body) = http_with_headers(
+        server.addr,
+        "POST",
+        "/ocs/v2.php/apps/files_sharing/api/v1/shares?format=json",
+        &form_headers,
+        b"path=irl.txt",
+    )
+    .await;
+    assert_eq!(status, 200, "create share");
+    let created: serde_json::Value = serde_json::from_slice(&body).expect("share json");
+    let share_id = created["ocs"]["data"]["id"].as_i64().expect("share id");
+
+    // The XML list (the client sends no format=json on this call).
+    let (status, body) = http(
+        server.addr,
+        "GET",
+        "/ocs/v2.php/apps/files_sharing/api/v1/shares?path=irl.txt",
+        &ocs_headers,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200, "shares list (XML)");
+    let xml = String::from_utf8_lossy(&body);
+    assert!(xml.contains("<element>"), "element block present: {xml}");
+    assert!(
+        xml.contains(&format!("<id>{share_id}</id>")),
+        "share id in XML"
+    );
+    assert!(xml.contains("<share_type>3</share_type>"), "share type");
+    assert!(xml.contains("<token>"), "token present");
+    assert!(xml.contains("/s/"), "public URL present");
+
+    // The path filter: a second file's share is excluded.
+    let (status, _) = http(
+        server.addr,
+        "PUT",
+        &format!("/remote.php/dav/files/{username}/other.txt"),
+        std::slice::from_ref(&auth),
+        b"other",
+    )
+    .await;
+    assert_eq!(status, 201, "second file");
+    let (status, _, _) = http_with_headers(
+        server.addr,
+        "POST",
+        "/ocs/v2.php/apps/files_sharing/api/v1/shares?format=json",
+        &form_headers,
+        b"path=other.txt",
+    )
+    .await;
+    assert_eq!(status, 200, "second share");
+    let (status, body) = http(
+        server.addr,
+        "GET",
+        "/ocs/v2.php/apps/files_sharing/api/v1/shares?path=irl.txt",
+        &ocs_headers,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200, "filtered list");
+    let xml = String::from_utf8_lossy(&body);
+    assert_eq!(
+        xml.matches("<element>").count(),
+        1,
+        "only the requested file's share: {xml}"
+    );
+
+    // GET shares/{id} answers 200 with the element block (was 405).
+    let (status, body) = http(
+        server.addr,
+        "GET",
+        &format!("/ocs/v2.php/apps/files_sharing/api/v1/shares/{share_id}"),
+        &ocs_headers,
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200, "GET shares/{{id}} (R-4)");
+    let xml = String::from_utf8_lossy(&body);
+    assert!(xml.contains("<element>"), "element block: {xml}");
+    assert!(xml.contains(&format!("<id>{share_id}</id>")));
+
+    // The >= 32 client path: a PUT into a never-created nested path
+    // auto-indexes the parents, so listings see the new hierarchy
+    // (the client skips its MKCOL chain at this version).
+    let (status, _) = http(
+        server.addr,
+        "PUT",
+        &format!("/remote.php/dav/files/{username}/deep/nested/irl2.txt"),
+        std::slice::from_ref(&auth),
+        b"deep",
+    )
+    .await;
+    assert_eq!(status, 201, "PUT creates parents");
+    let (status, body) = http(
+        server.addr,
+        "PROPFIND",
+        &format!("/remote.php/dav/files/{username}/deep/"),
+        &[("Depth".to_string(), "1".to_string()), auth.clone()],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 207, "PROPFIND deep/");
+    let xml = String::from_utf8_lossy(&body);
+    assert!(
+        xml.contains("nested"),
+        "auto-created folder is listed: {xml}"
+    );
+    let (status, body) = http(
+        server.addr,
+        "PROPFIND",
+        &format!("/remote.php/dav/files/{username}/deep/nested/"),
+        &[("Depth".to_string(), "1".to_string()), auth.clone()],
+        b"",
+    )
+    .await;
+    assert_eq!(status, 207, "PROPFIND deep/nested/");
+    let xml = String::from_utf8_lossy(&body);
+    assert!(xml.contains("irl2.txt"), "uploaded file is listed: {xml}");
+    let (status, body) = http(
+        server.addr,
+        "PROPFIND",
+        &format!("/remote.php/dav/files/{username}/deep/nested/"),
+        &[("Depth".to_string(), "0".to_string()), auth.clone()],
+        b"",
+    )
+    .await;
+    assert_eq!(
+        status, 207,
+        "PROPFIND deep/nested/ answers on the indexed target row"
+    );
+    let xml = String::from_utf8_lossy(&body);
+    assert!(
+        xml.contains("fileid"),
+        "the auto-indexed target carries an oc:fileid: {xml}"
+    );
 
     server._handle.abort();
 }

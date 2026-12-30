@@ -56,8 +56,11 @@ pub struct ServerConfig {
     pub data_dir: PathBuf,
     /// Version string reported by `/status.php` and the OCS capabilities
     /// `core.server` block. The version feeds client feature gates (the
-    /// desktop client compares it against its minimum-supported version),
-    /// so it is configurable rather than hardcoded.
+    /// desktop client compares it against its minimum-supported version;
+    /// the mobile clients banner "server end of life" at or below the
+    /// major they consider outdated — Nextcloud Android 35.x banners at
+    /// <= 30), so it is configurable rather than hardcoded. Keep it inside
+    /// the currently-supported Nextcloud window (33/34/35 as of 2026-12).
     pub version: String,
     /// Instance identifier appended to every WebDAV `<oc:id>` and
     /// `OC-FileID` value (`00000007oc9l3j5ur4db`). Nextcloud namespaces
@@ -88,7 +91,7 @@ impl Default for ServerConfig {
             port: 8080,
             external_url: "http://localhost:8080".to_string(),
             data_dir: PathBuf::from("/data"),
-            version: "30.0.0.1".to_string(),
+            version: "33.0.0.1".to_string(),
             instance_id: String::new(),
             max_dav_body_size_mb: 16,
             lock_timeout_minutes: -1,

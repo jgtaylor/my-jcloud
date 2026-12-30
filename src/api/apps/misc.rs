@@ -85,3 +85,41 @@ pub async fn direct(
 pub async fn push_register(req: HttpRequest) -> HttpResponse {
     ocs_response(&req, "", &json!({}), false)
 }
+
+/// `DELETE /ocs/v2.php/apps/notifications/api/v2/push` — push
+/// unregistration. `push_register` accepted and dropped the
+/// subscription, so there is nothing to remove; the answer is the 2xx
+/// the client's `UnregisterAccountDeviceForNotificationsOperation`
+/// requires (`delete.isSuccess()`). The route previously answered a
+/// bare 405 from the method-unmatched resource (IRL Android test
+/// 2026-12-29: `UNHANDLED_HTTP_CODE: 405`).
+pub async fn push_unregister(req: HttpRequest) -> HttpResponse {
+    ocs_response(&req, "", &json!({}), false)
+}
+
+/// `GET /ocs/v2.php/apps/notifications/api/v2/notifications` — the
+/// notification list. my-jcloud has no notification backend, so the
+/// answer is a protocol-valid empty list: the client's
+/// `GetNotificationsRemoteOperation` parses `ocs.data` with an
+/// unguarded `getAsJsonArray`, so `data` MUST be a JSON array. The
+/// unknown-app catch-all used to answer 404, which the client logged
+/// as a failed request on every poll cycle (IRL Android test
+/// 2026-12-29: 27x per session).
+pub async fn notifications_list(req: HttpRequest) -> HttpResponse {
+    ocs_response(&req, "", &json!([]), false)
+}
+
+/// `GET /ocs/v2.php/apps/recommendations/api/v1/recommendations` —
+/// the "Files recommendations" feed. No recommendation engine exists,
+/// so the answer is a disabled, empty feed in the shape the client's
+/// `RecommendationResponse` decoder expects (`enabled` +
+/// `recommendations`). IRL Android test 2026-12-29: 404 x25 from the
+/// unknown-app catch-all.
+pub async fn recommendations_list(req: HttpRequest) -> HttpResponse {
+    ocs_response(
+        &req,
+        "",
+        &json!({"enabled": false, "recommendations": []}),
+        false,
+    )
+}

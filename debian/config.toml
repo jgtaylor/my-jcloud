@@ -28,9 +28,11 @@ data_dir = "/var/lib/my-jcloud"
 
 # Version string reported to Nextcloud clients (status.php + OCS
 # capabilities); clients compare it against their minimum supported
-# version, so the default mimics Nextcloud 30 rather than the package
-# version. Uncomment to override.
-#version = "30.0.0.1"
+# version and banner "server end of life" at or below the major they
+# consider outdated (Nextcloud Android 35.x banners at <= 30), so the
+# default mimics a currently-supported Nextcloud major (33 as of
+# 2026-12) rather than the package version. Uncomment to override.
+#version = "33.0.0.1"
 
 [auth]
 # Trust Remote-User / Remote-Groups / Remote-Email headers from a reverse

@@ -20,6 +20,21 @@ pub async fn healthz(pool: web::Data<SqlitePool>) -> impl Responder {
     }
 }
 
+/// `GET /index.php/204` — the walled-garden probe.
+///
+/// The official mobile clients probe this path to decide whether the
+/// server sits behind a walled garden: anything other than `204 + empty
+/// body` is treated as "walled", and the Android client then gates every
+/// upload with `NO_NETWORK_CONNECTION` before a single byte is sent
+/// (`ConnectivityServiceImpl.isInternetWalled`; IRL Android test
+/// 2026-12-29 — the 404 from the unknown-path fallback blocked all PUTs,
+/// T2 FAIL). Real Nextcloud answers 204 with no body when no walled
+/// garden is configured; my-jcloud never is, so the answer is always 204.
+#[actix_web::get("/index.php/204")]
+pub async fn walled_garden_probe() -> HttpResponse {
+    HttpResponse::NoContent().finish()
+}
+
 /// Truncates a dotted version to its first three components — the
 /// `versionstring` shape real Nextcloud reports (e.g. `30.0.0.1` -> `30.0.0`).
 pub fn version_string(version: &str) -> String {

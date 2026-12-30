@@ -1427,6 +1427,45 @@ async fn put(
     // Auto-create parents (required for chunked-upload staging dirs).
     tokio::fs::create_dir_all(parent).await?;
 
+    // NC 32+ clients (gated on the reported server version) skip the
+    // MKCOL chain and PUT straight into paths whose parents were never
+    // created; real Nextcloud 32 creates the missing parents on PUT
+    // (server#57875). The filesystem above has them — give the index
+    // the same view: upsert every not-yet-indexed ancestor directory
+    // so PROPFIND and folder listings see the new hierarchy immediately.
+    // Root-ward last: the PUT's own `sync_entry` below propagates ETags
+    // upward through these rows once, so they are created without a
+    // second propagation pass here.
+    if tree == DavTree::Files {
+        let mut dir = parent;
+        let mut missing: Vec<&std::path::Path> = Vec::new();
+        while dir != root && dir.starts_with(root) {
+            let dir_rel = dir
+                .strip_prefix(root)
+                .unwrap_or(dir)
+                .to_string_lossy()
+                .to_string();
+            let indexed: Option<String> = sqlx::query_scalar(
+                "SELECT rel_path FROM files_metadata WHERE user_id = ? AND rel_path = ?",
+            )
+            .bind(&user.id)
+            .bind(&dir_rel)
+            .fetch_optional(pool)
+            .await?;
+            if indexed.is_none() {
+                missing.push(dir);
+            }
+            match dir.parent() {
+                Some(p) if p != dir => dir = p,
+                _ => break,
+            }
+        }
+        missing.reverse();
+        for dir in missing {
+            storage::sync_entry_row(pool, &user.id, root, dir).await?;
+        }
+    }
+
     // D16: snapshot the old content before the overwrite. The rename is
     // quota-neutral (the old bytes were already charged as the live file
     // and stay charged as a version), and retention eviction runs here —

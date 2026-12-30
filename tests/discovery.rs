@@ -79,6 +79,7 @@ async fn discovery_endpoints_over_tempdir_database() {
             .app_data(actix_web::web::Data::new(cfg.clone()))
             .service(api::status::healthz)
             .service(api::status::status_php)
+            .service(api::status::walled_garden_probe)
     })
     .bind("127.0.0.1:0")
     .expect("bind ephemeral port");
@@ -105,13 +106,22 @@ async fn discovery_endpoints_over_tempdir_database() {
             "installed": true,
             "maintenance": false,
             "needsDbUpgrade": false,
-            "version": "30.0.0.1",
-            "versionstring": "30.0.0",
+            "version": "33.0.0.1",
+            "versionstring": "33.0.0",
             "edition": "",
             "productname": "my-jcloud",
             "extendedSupport": false,
         })
     );
+
+    // The walled-garden probe must answer `204 + empty body`: the
+    // official clients treat anything else as "walled" and gate every
+    // upload with NO_NETWORK_CONNECTION before sending a byte (the
+    // Android IRL test of 2026-12-29 failed all uploads on the 404
+    // this route used to get from the unknown-path fallback).
+    let (status, body) = http_get(addr, "/index.php/204").await;
+    assert_eq!(status, 204, "walled-garden probe status");
+    assert!(body.trim().is_empty(), "walled-garden probe body");
 
     handle.abort();
 }
