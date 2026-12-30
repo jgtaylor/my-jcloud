@@ -159,6 +159,16 @@
                 </template>
                 <span class="cd-only font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant shrink-0" x-text="guideOf(node)" aria-hidden="true"></span>
                 <span class="font-label text-label-lg truncate flex-1" x-text="node.name" :title="node.rel"></span>
+                {# Share badge sits directly left of the date column (user
+                   request 2026-12-30); date/size/mode keep their fixed
+                   widths, so column alignment is unaffected — the name
+                   column truncates a little earlier on shared rows. #}
+                <template x-if="node.share_count > 0">
+                    <span class="cd-hide material-symbols-outlined text-[16px] shrink-0 text-light-primary dark:text-dark-primary" title="Has public share links" aria-hidden="true">link</span>
+                </template>
+                <template x-if="node.share_count > 0">
+                    <span class="cd-only brazil-file-stamp font-mono text-mono-sm shrink-0 text-light-primary dark:text-dark-primary" title="Has public share links">LINK</span>
+                </template>
                 {# T3: date column — POSIX-style "YYYY-MM-DD HH:MM" (local
                    time), files only; the full datetime rides in the title. #}
                 <template x-if="!node.is_dir">
@@ -173,12 +183,6 @@
                       :class="!node.is_dir && node.size > 1073741824 ? 'text-warning font-bold' : 'text-light-on-surface-variant dark:text-dark-on-surface-variant'"
                       x-text="node.is_dir ? '' : node.size_display"></span>
                 <span class="cd-only font-mono text-mono-sm w-24 text-right shrink-0 text-light-on-surface-variant dark:text-dark-on-surface-variant" x-text="permDisplay(node)" aria-hidden="true"></span>
-                <template x-if="node.share_count > 0">
-                    <span class="cd-hide material-symbols-outlined text-[16px] shrink-0 text-light-primary dark:text-dark-primary" title="Has public share links" aria-hidden="true">link</span>
-                </template>
-                <template x-if="node.share_count > 0">
-                    <span class="cd-only brazil-file-stamp font-mono text-mono-sm shrink-0 text-light-primary dark:text-dark-primary" title="Has public share links">LINK</span>
-                </template>
             </div>
         </template>
     </div>
