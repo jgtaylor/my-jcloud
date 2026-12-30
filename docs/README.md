@@ -21,6 +21,7 @@ docs/
 │   └── TESTING_CHECKLISTS.md
 ├── planning/                    ← active backlogs & uncompleted plans only
 │   ├── OPEN_ITEMS.md            (consolidated open backlog — single source of open items)
+│   ├── FILETREE_UX_PLAN.md      (multi-select/sort/dates/upload button/code editors — in execution)
 │   └── ANDROID_CLIENT_TEST_PLAN.md (first on-device Android testing — user review pending)
 ├── history/                     ← append-only logs & archived completed plans (never rewrite)
 │   ├── PROJECT_STATUS.md        (full dated work log, §2.x entries)
