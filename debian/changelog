@@ -1,3 +1,31 @@
+my-jcloud (0.1.0-32) unstable; urgency=medium
+
+  * File-tree UX batch (dcfa346..195b288), on top of 0.1.0-31. Gate at
+    195b288: 306 workspace tests / 0 failed / 1 ignored, clippy 0 warnings,
+    fmt clean, check-docs OK.
+
+    - Multi-select in the file tree: ctrl/cmd+click toggles a row in/out
+      of the selection, shift+click selects the contiguous visible range
+      from the anchor; every member row highlights; Escape clears;
+      Delete/Backspace and the Delete button/context menu remove the whole
+      selection behind one confirm (dcfa346).
+    - Tree sort controls: a name/date/size/type select + direction toggle
+      orders every loaded directory level client-side (folders stay first),
+      persisted in localStorage (9c36b6e).
+    - Date column: every file row shows its mtime POSIX-style
+      (YYYY-MM-DD HH:MM, tabular-nums) between name and size; the Cyber
+      Dead pane header gains the matching DATE label (f5dae64).
+    - Upload File button directly under New Folder: opens the native
+      multi-select picker and uploads into the folder being browsed through
+      the existing chunked pipeline (526dcae).
+    - /files/edit: code files open in ACE with a per-extension mode,
+      markdown in CodeMirror 5 (both lazy-loaded from CDN; the textarea
+      stays as the no-JS/CDN-failure fallback; editor themes follow the
+      dark class). Server adds pl/pm to the editable extension list
+      (195b288).
+
+ -- Hermes Agent <hermes-agent@nousresearch.com>  Wed, 30 Dec 2026 17:30:52 +0100
+
 my-jcloud (0.1.0-31) unstable; urgency=medium
 
   * Android IRL round-1 server-side fixes (f95196e), on top of 0.1.0-30.
