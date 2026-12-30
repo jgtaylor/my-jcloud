@@ -1,20 +1,22 @@
 # STATUS — my-jcloud snapshot
 
-> Living snapshot (≤ 100 lines). Last verified: 2026-12-30 · commit `f95196e`
-> — **Android IRL round-1 server-side fixes delivered** (code; production
-> stays 0.1.0-30 until the next on-device round + deploy). History:
+> Living snapshot (≤ 100 lines). Last verified: 2026-12-30 · commit `cf5ad48`
+> — **0.1.0-31 deployed + verified on cloud1** (Android IRL round-1 server
+> fixes `f95196e`; on-device re-run pending). History:
 > `history/PROJECT_STATUS.md`, `history/plans/`, `history/reviews/`.
 
 ## Release & production
 
-- **Production (cloud1.lan): 0.1.0-30** — deployed 2026-12-30 (packaging
-  `f1c6196`): Cyber Dead theme + structural redesign on top of 0.1.0-29.
-  Battery green: clean `dpkg -i` upgrade; service active; `status.php` 200;
-  root → login 200; 8080 + 2222 up; conffile md5 unchanged
-  (`9ac8cb5a…`); no new migrations. Prior batteries in
-  `history/PROJECT_STATUS.md`. Prod `proxy_mode = false`: browser/admin UI
-  uses session login; direct-header 302-to-`/login` and Basic-only WebDAV
-  are the expected posture.
+- **Production (cloud1.lan): 0.1.0-31** — deployed 2026-12-30 (packaging
+  `cf5ad48`): Android IRL round-1 server fixes on top of 0.1.0-30. Battery
+  green: clean `dpkg -i` 0.1.0-30 → 0.1.0-31 (`--force-confold`; site
+  config preserved, md5 `9ac8cb5a…` verified); service active; `status.php`
+  reports version 33.0.0.1; `/index.php/204` → 204; notifications /
+  recommendations / `DELETE push` / capabilities nodes all probe-clean in
+  the client's `?format=json` shape; 8080 + 2222 up; no new migrations.
+  Prior batteries in `history/PROJECT_STATUS.md`. Prod `proxy_mode =
+  false`: browser/admin UI uses session login; direct-header 302-to-
+  `/login` and Basic-only WebDAV are the expected posture.
 - Desktop client (mirall 35.0.7daily) syncing against production; iOS
   compatibility preserved (WebDAV + Photos/albums + OCS v2).
 - D21 file locking + D23 offboarding lifecycle live in production
@@ -36,9 +38,10 @@
   `planning/ANDROID_CLIENT_TEST_PLAN.md`; session log:
   `history/IRL_TESTS.md`; research snapshot moved to
   `reviews/ANDROID_CLIENT_API_RESEARCH.md`.
-- Pending: on-device re-run (T2 upload flow, T3/T4/T6, T5 share wire
-  shape, ≥32 MKCOL-skip), then package + deploy. Open gaps R-8..R-15
-  (proxy register + albums double-segment UNVERIFIED).
+- Deployed 2026-12-30 as 0.1.0-31 (`cf5ad48`, lintian 0 warnings);
+  pending: on-device re-run (T2 upload flow, T3/T4/T6, T5 share wire
+  shape, ≥32 MKCOL-skip). Open gaps R-8..R-15 (proxy register + albums
+  double-segment UNVERIFIED).
 
 ## Cyber Dead theme + structural redesign (2026-12-30) — DONE
 
@@ -76,8 +79,8 @@
   `planning/OPEN_ITEMS.md` (V5 on hold; D19/D22 Nice-to-Have; IF-9–16;
   PA-1–PA-4; D21 residual; UNVERIFIED investigation questions).
 - Dogfood V4 member-removal confirmed (`7cfdc05`).
-- Android: round-1 fixes delivered (`f95196e`); re-run + deploy pending
-  (tracker: `planning/ANDROID_CLIENT_TEST_PLAN.md`).
+- Android: round-1 fixes delivered (`f95196e`) + deployed (0.1.0-31);
+  on-device re-run pending (tracker: `planning/ANDROID_CLIENT_TEST_PLAN.md`).
 
 ## Conventions (carry forward)
 
