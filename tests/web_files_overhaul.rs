@@ -2117,6 +2117,162 @@ async fn internal_share_revoke_blocks_access() {
     );
 }
 
+/// Decode an HTTP/1.1 chunked transfer body. The streaming tar.gz has no
+/// Content-Length, so actix frames it in chunks; the tar/gzip decoders need
+/// the raw bytes back.
+fn dechunk(body: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < body.len() {
+        let Some(pos) = body[i..].windows(2).position(|w| w == b"\r\n") else {
+            break;
+        };
+        let size = usize::from_str_radix(
+            std::str::from_utf8(&body[i..i + pos]).unwrap_or("0").trim(),
+            16,
+        )
+        .unwrap_or(0);
+        i += pos + 2;
+        if size == 0 {
+            break; // terminal chunk
+        }
+        let end = (i + size).min(body.len());
+        out.extend_from_slice(&body[i..end]);
+        i = end + 2; // skip the trailing CRLF
+    }
+    out
+}
+
+/// 0.1.0-37: directories download as an on-the-fly tar.gz. The owner's
+/// `/files/download` and the recipient's `/files/shared/download` both
+/// stream a valid gzip'd tar of the folder — entries and bytes intact —
+/// with the gzip content type and a `.tar.gz` disposition.
+#[actix_web::test]
+async fn directory_downloads_stream_tar_gz() {
+    use std::io::Read;
+
+    let data_dir = temp_data_dir("dir-tar-gz");
+    let server = spawn_server(data_dir.path().to_path_buf()).await;
+    let h = headers("owner", "owner@example.com");
+
+    // Projects/notes.txt + Projects/Archive/old.txt (one nested level).
+    for (dir, name) in [("", "Projects"), ("Projects", "Archive")] {
+        let (status, _) = http(
+            server.addr,
+            "POST",
+            "/files/mkdir",
+            &h,
+            &form_body(&[("dir", dir), ("name", name)]),
+        )
+        .await;
+        assert_eq!(status, 200, "mkdir {name}");
+    }
+    let (uh, ubody) = upload_request("owner", "Projects", "notes.txt", b"project notes");
+    let (status, _) = http(server.addr, "POST", "/files/upload", &uh, &ubody).await;
+    assert_eq!(status, 200, "upload notes.txt");
+    let (uh, ubody) = upload_request("owner", "Projects/Archive", "old.txt", b"archived");
+    let (status, _) = http(server.addr, "POST", "/files/upload", &uh, &ubody).await;
+    assert_eq!(status, 200, "upload old.txt");
+
+    // The owner downloads the folder: 200, gzip content type, tar.gz name.
+    let raw = http_raw_bytes(server.addr, "GET", "/files/download?file=Projects", &h, b"").await;
+    let sep = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .map(|i| i + 4)
+        .unwrap_or(raw.len());
+    let head = String::from_utf8_lossy(&raw[..sep]).to_lowercase();
+    assert!(head.starts_with("http/1.1 200"), "dir download 200: {head}");
+    assert!(
+        head.contains("content-type: application/gzip"),
+        "gzip content type: {head}"
+    );
+    assert!(
+        head.contains("filename=\"projects.tar.gz\""),
+        "tar.gz disposition: {head}"
+    );
+
+    // The body is a valid tar.gz whose entries carry the folder's bytes.
+    let bytes = dechunk(&raw[sep..]);
+    let gz = flate2::read::MultiGzDecoder::new(bytes.as_slice());
+    let mut archive = tar::Archive::new(gz);
+    let mut files: std::collections::BTreeMap<String, Vec<u8>> = Default::default();
+    for entry in archive.entries().expect("tar entries") {
+        let mut entry = entry.expect("tar entry");
+        let path = entry.path().unwrap().to_string_lossy().to_string();
+        let mut buf = Vec::new();
+        entry.read_to_end(&mut buf).expect("read entry");
+        files.insert(path, buf);
+    }
+    assert_eq!(
+        files.get("Projects/notes.txt").map(Vec::as_slice),
+        Some(&b"project notes"[..])
+    );
+    assert_eq!(
+        files.get("Projects/Archive/old.txt").map(Vec::as_slice),
+        Some(&b"archived"[..])
+    );
+
+    // Internal-share the folder; the recipient gets the same bundle (it
+    // used to answer 400 without a `sub` parameter).
+    let alice = provision_user(&server, "alice", "alice@example.com").await;
+    let pool = db::init_pool(&server.data_dir).await.expect("pool");
+    let alice_id = user_id(&pool, "alice").await;
+    let (status, body) = http(
+        server.addr,
+        "POST",
+        "/files/share-internal",
+        &headers("owner", "owner@example.com"),
+        &form_body(&[
+            ("file", "Projects"),
+            ("target_type", "user"),
+            ("target_id", alice_id.as_str()),
+            ("permission", "read"),
+        ]),
+    )
+    .await;
+    assert_eq!(
+        status,
+        200,
+        "share folder: {}",
+        String::from_utf8_lossy(&body)
+    );
+    let share_id = serde_json::from_slice::<serde_json::Value>(&body).expect("json")["id"]
+        .as_str()
+        .expect("share id")
+        .to_string();
+
+    let url = format!("/files/shared/download?share_id={share_id}");
+    let raw = http_raw_bytes(server.addr, "GET", &url, &alice, b"").await;
+    let sep = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .map(|i| i + 4)
+        .unwrap_or(raw.len());
+    assert!(
+        String::from_utf8_lossy(&raw[..sep])
+            .to_lowercase()
+            .starts_with("http/1.1 200"),
+        "recipient dir download 200"
+    );
+    let bytes = dechunk(&raw[sep..]);
+    let gz = flate2::read::MultiGzDecoder::new(bytes.as_slice());
+    let mut archive = tar::Archive::new(gz);
+    let mut found = false;
+    for entry in archive.entries().expect("tar entries") {
+        let mut entry = entry.expect("tar entry");
+        if entry.path().unwrap().to_str() == Some("Projects/notes.txt") {
+            let mut buf = Vec::new();
+            entry.read_to_end(&mut buf).expect("read entry");
+            assert_eq!(buf, b"project notes");
+            found = true;
+        }
+    }
+    assert!(found, "the shared folder's bytes arrive intact");
+
+    server._handle.abort();
+}
+
 /// The tree JSON flags WOPI-editable entries: office extensions are
 /// `wopi_supported` but greyed out (`wopi_ready: false`) while Collabora is
 /// unconfigured, and the meta endpoint explains the reason and carries the

@@ -139,8 +139,9 @@ fn items_note(count: usize) -> String {
 /// Percent-encode a value for use inside a URL query parameter or a
 /// `filename*` header parameter: only unreserved characters stay literal, so
 /// the result survives both HTML-attribute escaping (askama) and cookie
-/// parsing (`;`/space become `%3B`/`%20`).
-fn pct_encode(value: &str) -> String {
+/// parsing (`;`/space become `%3B`/`%20`). `pub(crate)`: the tar.gz download
+/// disposition ([`crate::web::files::compress`]) reuses it.
+pub(crate) fn pct_encode(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     for byte in value.bytes() {
         match byte {

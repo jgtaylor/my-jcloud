@@ -150,7 +150,10 @@ pub async fn download(
                 Err(e) => return storage::fs_error(e, &abs).error_response(),
             };
             if meta.is_dir() {
-                return AppError::NotFound("download expects a file".to_string()).error_response();
+                // 0.1.0-37: a directory downloads as an on-the-fly tar.gz
+                // instead of 404 — streamed straight from the walk, never
+                // written to disk, so no quota charge and no sibling entry.
+                return compress::stream_dir_tar_gz(&abs);
             }
             serve_file(
                 &req,

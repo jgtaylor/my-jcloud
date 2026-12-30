@@ -97,7 +97,8 @@
 
             <!-- Actions -->
             <div class="flex flex-wrap gap-gutter-sm">
-                <button type="button" x-show="!details.is_dir" @click="downloadSelected()" class="mech-key mech-key-sm inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-gutter-xs rounded border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low font-label text-label-md transition-colors duration-[100ms] ease-state-change">
+                {# 0.1.0-37: folders download as an on-the-fly tar.gz. #}
+                <button type="button" @click="downloadSelected()" class="mech-key mech-key-sm inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-gutter-xs rounded border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low font-label text-label-md transition-colors duration-[100ms] ease-state-change">
                     <span class="material-symbols-outlined text-[16px]" aria-hidden="true">download</span>Download
                 </button>
                 <button type="button" @click="openShareDialog(details)" class="mech-key mech-key-sm inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-gutter-xs rounded border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low font-label text-label-md transition-colors duration-[100ms] ease-state-change">

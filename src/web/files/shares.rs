@@ -728,8 +728,8 @@ pub struct SharedDownloadQuery {
 /// `GET /files/shared/download?share_id=<id>[&sub=<rel>]` — download one
 /// internal share. Membership is enforced (404 for strangers), expired
 /// shares return 410. The `sub` parameter browses inside a shared folder;
-/// a directory share without `sub` is a 400 (folders download as the files
-/// inside them, never as a bundle).
+/// a directory (the share itself or a `sub` target) streams as an on-the-fly
+/// tar.gz (0.1.0-37) — the same bundle the owner's `/files/download` serves.
 pub async fn shared_download(
     req: HttpRequest,
     pool: web::Data<sqlx::SqlitePool>,
@@ -793,10 +793,11 @@ pub async fn shared_download(
         };
         let abs = storage::resolve_within(&owner_root, &rel).await?;
         let meta = std::fs::metadata(&abs).map_err(|e| storage::fs_error(e, &abs))?;
+        // 0.1.0-37: a directory downloads as an on-the-fly tar.gz — the
+        // same bundle the owner's `/files/download` serves. It used to
+        // demand a `sub` pointing at a file inside the folder.
         if meta.is_dir() {
-            return Err(AppError::BadRequest(
-                "shared directory: pass &sub=<rel> to download a file inside it".to_string(),
-            ));
+            return Ok(super::compress::stream_dir_tar_gz(&abs));
         }
         Ok(super::serve_file(&req, &abs, &meta, "attachment").await)
     }

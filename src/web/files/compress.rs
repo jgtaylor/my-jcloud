@@ -1,10 +1,14 @@
 //! Compression: turn a file into a `.gz` or a directory into a `.tar.gz`
-//! archive as a sibling entry (task A2).
+//! archive as a sibling entry (task A2), plus the on-the-fly tar.gz stream
+//! behind `GET /files/download?file=<dir>` (0.1.0-37).
 //!
-//! The archive is streamed into a sibling temp file off the runtime thread,
-//! quota-checked against the *compressed* size, then atomically renamed into
-//! place and indexed — so sync clients and the DB stay consistent (the same
-//! reserve-then-publish discipline the upload and move handlers use).
+//! The persisted archive is streamed into a sibling temp file off the
+//! runtime thread, quota-checked against the *compressed* size, then
+//! atomically renamed into place and indexed — so sync clients and the DB
+//! stay consistent (the same reserve-then-publish discipline the upload and
+//! move handlers use). The download stream skips all of that: the walk runs
+//! on a blocking thread and its bytes ride a bounded channel straight into
+//! the response body — nothing lands on disk, nothing charges quota.
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -14,6 +18,7 @@ use flate2::Compression;
 use flate2::write::GzEncoder;
 use tar::{Builder, EntryType, Header};
 
+use crate::web::zip::ChannelStream;
 use crate::{
     config::AppConfig,
     error::AppError,
@@ -174,8 +179,11 @@ pub async fn compress(
 
 /// Recursively add a directory tree to the archive. Symlinks are archived as
 /// symlinks (never followed) and a visited `(dev, ino)` set breaks cycles.
-fn add_tree(
-    builder: &mut Builder<GzEncoder<std::fs::File>>,
+/// Generic over the archive's byte sink: the sibling-file writer (task A2)
+/// and the channel-backed streaming writer ([`stream_dir_tar_gz`]) share
+/// this walk.
+fn add_tree<W: std::io::Write>(
+    builder: &mut Builder<GzEncoder<W>>,
     dir: &Path,
     prefix: &Path,
     visited: &mut HashSet<(u64, u64)>,
@@ -216,4 +224,83 @@ fn add_tree(
         }
     }
     Ok(())
+}
+
+/// Bridges the tar+gzip writer into the bounded streaming channel: every
+/// `write` becomes one `blocking_send`, so the producer blocks when the
+/// response stream falls behind and memory stays flat regardless of tree
+/// size (the same discipline as the folder-share zip). A dropped receiver —
+/// the client disconnected mid-download — surfaces as `BrokenPipe`, which
+/// unwinds the walk.
+struct ChannelWriter(tokio::sync::mpsc::Sender<Vec<u8>>);
+
+impl std::io::Write for ChannelWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.blocking_send(buf.to_vec()).map_err(|_| {
+            std::io::Error::new(std::io::ErrorKind::BrokenPipe, "response stream closed")
+        })?;
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// `GET /files/download?file=<dir>` — stream the directory as a tar.gz on
+/// the fly (0.1.0-37). The archive is never written to disk: the walk runs
+/// on a blocking thread and its bytes ride a bounded channel into actix's
+/// streaming body, so there is no quota charge and no sibling entry to
+/// clean up. Symlinks are archived as symlinks (never followed) and a
+/// visited `(dev, ino)` set breaks cycles — the same discipline as the
+/// persisted [`compress`] handler.
+pub(super) fn stream_dir_tar_gz(abs: &Path) -> HttpResponse {
+    let dir_name = abs
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| "archive".to_string());
+    let (tx, rx) = tokio::sync::mpsc::channel::<Vec<u8>>(8);
+    let source = abs.to_path_buf();
+    let prefix = dir_name.clone();
+    tokio::task::spawn_blocking(move || {
+        let result = (|| -> std::io::Result<()> {
+            let gz = GzEncoder::new(ChannelWriter(tx), Compression::default());
+            let mut builder = Builder::new(gz);
+            builder.follow_symlinks(false);
+            let mut visited = HashSet::new();
+            add_tree(&mut builder, &source, Path::new(&prefix), &mut visited)?;
+            // Finish the tar container, then flush the gzip footer; dropping
+            // the writer closes the channel and ends the response body.
+            builder.into_inner()?.finish()?;
+            Ok(())
+        })();
+        if let Err(err) = result {
+            tracing::debug!("directory tar.gz stream failed for '{prefix}': {err}");
+        }
+    });
+    HttpResponse::Ok()
+        .content_type("application/gzip")
+        .insert_header(("Content-Disposition", tar_gz_disposition(&dir_name)))
+        .streaming(ChannelStream(rx))
+}
+
+/// `Content-Disposition` for the tar.gz: an ASCII fallback plus the
+/// RFC 5987 UTF-8 form so non-ASCII folder names survive every browser
+/// (the same shape the folder-share zip uses).
+fn tar_gz_disposition(dir_name: &str) -> String {
+    let ascii: String = dir_name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_graphic() && c != '"' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    format!(
+        "attachment; filename=\"{ascii}.tar.gz\"; filename*=UTF-8''{}.tar.gz",
+        crate::web::share::pct_encode(dir_name)
+    )
 }
