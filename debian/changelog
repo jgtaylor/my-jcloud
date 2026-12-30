@@ -1,3 +1,26 @@
+my-jcloud (0.1.0-37) unstable; urgency=medium
+
+  * Directory downloads as an on-the-fly tar.gz (ce7c632). GET
+    /files/download?file=<dir> answered 404 ("download expects a
+    file") and the inspector hid the Download button for folders;
+    internal folder shares answered 400 without a &sub parameter.
+    Directories now stream a tar.gz generated at request time: the
+    walk reuses the compress.rs add_tree discipline (symlinks archived
+    as symlinks, visited (dev,ino) cycle guard, mode/mtime preserved)
+    on a blocking thread, and its bytes ride a bounded mpsc channel
+    into actix's streaming body through a ChannelWriter bridge —
+    nothing lands on disk, no quota charge, no sibling entry. The same
+    bundle serves recipients of internal folder shares. Content-
+    Disposition carries an ASCII fallback plus the RFC 5987 UTF-8 form.
+    The inspector's Download button shows for directories again;
+    Preview/Edit stay file-only. New integration test decodes both
+    streams (dechunk + MultiGzDecoder + tar) and asserts entries,
+    bytes, content type and disposition; verified live in both themes
+    against a scratch server. Gate at ce7c632: 307 passed / 0 failed /
+    1 ignored (cargo test --workspace), clippy 0, fmt clean.
+
+ -- Hermes Agent <hermes-agent@nousresearch.com>  Wed, 30 Dec 2026 20:35:00 +0100
+
 my-jcloud (0.1.0-36) unstable; urgency=medium
 
   * Directory details in the file inspector (e8608da). Clicking a folder
