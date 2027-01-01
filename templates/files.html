@@ -36,14 +36,16 @@
 <section x-data="filesTree()" x-init="startTree('{{ initial_dir }}')" @keydown.escape.window="onEscape()" class="flex-1 min-h-0 flex flex-col gap-gutter-lg overflow-hidden">
     {% include "partials/_files_toolbar.html" %}
 
-    <!-- Two panes: tree (left) + details (right) -->
-    <div class="flex flex-col lg:flex-row gap-gutter-lg items-stretch flex-1 min-h-0">
+    <!-- Two panes: tree (left) + details (right). The media preview
+         replaces both panes in place (absolute inset-0 inside this
+         relative row) instead of blanketing the whole viewport. -->
+    <div class="relative flex flex-col lg:flex-row gap-gutter-lg items-stretch flex-1 min-h-0">
         {% include "partials/_files_tree.html" %}
         {% include "partials/_files_details.html" %}
+        {% include "partials/_files_lightbox.html" %}
     </div>
 
     {% include "partials/_files_context_menu.html" %}
-    {% include "partials/_files_lightbox.html" %}
     {% include "partials/_files_share_modal.html" %}
     {% include "partials/_files_modals.html" %}
 
@@ -531,6 +533,9 @@
             async chdirTo(rel) {
                 var target = String(rel || '').replace(/^\/+|\/+$/g, '');
                 this.closeMenu();
+                // Folder navigation replaces the panes — the preview that
+                // occupied them is stale once we land elsewhere.
+                if (this.lightbox.open) this.closeLightbox();
                 this.selectedRel = null;
                 this.selectedRels = [];
                 this.selAnchor = null;
@@ -1426,13 +1431,22 @@
             // ----- A9 in-preview context menu -----
             openLightboxMenu(event) {
                 if (!this.lightbox.open) return;
-                var x = event.clientX;
-                var y = event.clientY;
+                // The menu is absolutely positioned inside #files-lightbox,
+                // so left/top are relative to the lightbox box, not the
+                // viewport — convert the pointer coordinates accordingly.
+                var root = document.getElementById('files-lightbox');
+                var box = root ? root.getBoundingClientRect() : null;
+                var ox = box ? box.left : 0;
+                var oy = box ? box.top : 0;
+                var bw = box ? box.width : window.innerWidth;
+                var bh = box ? box.height : window.innerHeight;
+                var x = event.clientX - ox;
+                var y = event.clientY - oy;
                 var self = this;
                 this.lightbox.menu.x = x;
                 this.lightbox.menu.y = y;
                 this.lightbox.menu.open = true;
-                // Clamp into the viewport after mount: the menu's real
+                // Clamp into the lightbox after mount: the menu's real
                 // dimensions are unknown before render, so position first,
                 // remeasure on $nextTick, and correct if it overflowed.
                 this.$nextTick(function () {
@@ -1441,8 +1455,8 @@
                     var rect = el.getBoundingClientRect();
                     var nx = x;
                     var ny = y;
-                    if (x + rect.width > window.innerWidth) nx = Math.max(8, window.innerWidth - rect.width - 8);
-                    if (y + rect.height > window.innerHeight) ny = Math.max(8, window.innerHeight - rect.height - 8);
+                    if (x + rect.width > bw) nx = Math.max(8, bw - rect.width - 8);
+                    if (y + rect.height > bh) ny = Math.max(8, bh - rect.height - 8);
                     if (nx !== x || ny !== y) {
                         self.lightbox.menu.x = nx;
                         self.lightbox.menu.y = ny;

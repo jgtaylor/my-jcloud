@@ -53,7 +53,7 @@ MIME-populated per the A9 spec and positioned by openLightboxMenu()
 with the same $nextTick remeasure clamp the tree menu uses.
 -->
 <template x-if="lightbox.open">
-    <div id="files-lightbox" class="fixed inset-0 z-50 bg-light-surface/95 dark:bg-dark-surface/95 backdrop-blur-sm flex flex-col"
+    <div id="files-lightbox" class="absolute inset-0 z-50 bg-light-surface/95 dark:bg-dark-surface/95 backdrop-blur-sm flex flex-col"
          role="dialog" aria-modal="true" :aria-label="lightbox.node ? lightbox.node.name : 'Preview'">
         <!-- contextual top bar: close, vault path, counter, actions -->
         <div class="flex items-center gap-gutter-md px-page-margin py-gutter-md border-b border-light-outline-variant dark:border-dark-outline-variant shrink-0">
@@ -432,7 +432,7 @@ with the same $nextTick remeasure clamp the tree menu uses.
         <!-- in-preview context menu: MIME-populated per the A9 spec -->
         <template x-if="lightbox.menu.open">
             <div x-ref="lightboxMenu"
-                 class="fixed z-50 min-w-[220px] rounded-md border border-white/15 bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest shadow-lg py-gutter-xs flex flex-col"
+                 class="absolute z-50 min-w-[220px] rounded-md border border-white/15 bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest shadow-lg py-gutter-xs flex flex-col"
                  role="menu"
                  :style="`left: ${lightbox.menu.x}px; top: ${lightbox.menu.y}px`"
                  @click="lightbox.menu.open = false">

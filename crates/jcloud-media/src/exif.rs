@@ -60,7 +60,7 @@ fn ifd_value(le: bool, tag: u16, dtype: u16, raw: &[u8]) -> Option<String> {
                 return None;
             }
             Some(match tag {
-                0x829A => format!("value/{:.1}", value),
+                0x829A => format!("f/{:.1}", value),
                 0x829D if value < 1.0 => format!("1/{:.0} s", (1.0 / value).round()),
                 0x829D => format!("{:.3} s", value),
                 0x8822 => format!("{:.2} stops", value),
@@ -76,6 +76,53 @@ fn ifd_value(le: bool, tag: u16, dtype: u16, raw: &[u8]) -> Option<String> {
             }
             let iso = if le { le_u16(raw, 0) } else { be_u16(raw, 0) };
             Some(iso.to_string())
+        }
+        0x0002 | 0x0004 => {
+            // GPSLatitude / GPSLongitude — three RATIONALs: degrees,
+            // minutes, seconds. Rendered as decimal degrees; the N/S/E/W
+            // ref letter is a separate entry merged in tiff_meta.
+            if raw.len() < 24 {
+                return None;
+            }
+            let deg = rational_to_f64(le, raw, 0);
+            let min = rational_to_f64(le, raw, 8);
+            let sec = rational_to_f64(le, raw, 16);
+            if !deg.is_finite() || !min.is_finite() || !sec.is_finite() {
+                return None;
+            }
+            Some(format!("{:.6}°", deg + min / 60.0 + sec / 3600.0))
+        }
+        0x0005 => {
+            // GPSAltitudeRef — BYTE: 0 above sea level, 1 below.
+            match raw.first() {
+                Some(0) => Some("Above sea level".into()),
+                Some(1) => Some("Below sea level".into()),
+                _ => None,
+            }
+        }
+        0x0006 => {
+            // GPSAltitude — RATIONAL metres.
+            let value = rational_to_f64(le, raw, 0);
+            if !value.is_finite() {
+                return None;
+            }
+            Some(format!("{:.1} m", value))
+        }
+        0x0007 => {
+            // GPSTimeStamp — three RATIONALs: hours, minutes, seconds.
+            if raw.len() < 24 {
+                return None;
+            }
+            let hours = rational_to_f64(le, raw, 0);
+            let minutes = rational_to_f64(le, raw, 8);
+            let seconds = rational_to_f64(le, raw, 16);
+            if !hours.is_finite() || !minutes.is_finite() || !seconds.is_finite() {
+                return None;
+            }
+            Some(format!(
+                "{:02}:{:02}:{:02}",
+                hours as u32, minutes as u32, seconds as u32
+            ))
         }
         0x8769 | 0x8825 => None, // sub-IFD pointers
         _ if dtype == 3 || dtype == 4 => {
@@ -191,6 +238,12 @@ fn subifd_pointers(tiff: &[u8], ifd_off: usize) -> Vec<usize> {
 
 fn exif_label(tag: u16) -> Option<&'static str> {
     Some(match tag {
+        // GPS IFD — the coordinate tags (0x0001-0x0004) are merged into one
+        // "GPS position" entry by tiff_meta and never reach this map.
+        0x0005 => "GPS altitude ref",
+        0x0006 => "GPS altitude",
+        0x0007 => "GPS timestamp",
+        0x000D => "GPS date",
         0x010E => "Description",
         0x010F => "Make",
         0x0110 => "Model",
@@ -208,6 +261,9 @@ fn exif_label(tag: u16) -> Option<&'static str> {
         0x9004 => "Date/time digitized",
         0x9205 | 0x920A => "Focal length",
         0xA40C => "Max aperture",
+        0xA433 => "Lens make",
+        0xA434 => "Lens model",
+        0xA435 => "Lens serial",
         _ => return None,
     })
 }
@@ -236,10 +292,40 @@ fn tiff_walk(tiff: &[u8]) -> Vec<(u16, String)> {
 /// entries. Best-effort.
 pub(crate) fn tiff_meta(data: &[u8]) -> Vec<MetaEntry> {
     let mut out = Vec::new();
+    let mut lat: Option<String> = None;
+    let mut lat_ref: Option<String> = None;
+    let mut lon: Option<String> = None;
+    let mut lon_ref: Option<String> = None;
     for (tag, value) in tiff_walk(data) {
-        if let Some(label) = exif_label(tag) {
-            out.push(entry(label, value));
+        match tag {
+            // GPS coordinates are merged into a single "GPS position" entry
+            // below — a bare N/S/E/W ref letter means nothing on its own.
+            0x0001 => lat_ref = Some(value),
+            0x0002 => lat = Some(value),
+            0x0003 => lon_ref = Some(value),
+            0x0004 => lon = Some(value),
+            _ => {
+                if let Some(label) = exif_label(tag) {
+                    out.push(entry(label, value));
+                }
+            }
         }
+    }
+    let mut pos = String::new();
+    for (value, reference) in [(&lat, &lat_ref), (&lon, &lon_ref)] {
+        if let Some(value) = value {
+            if !pos.is_empty() {
+                pos.push_str(", ");
+            }
+            pos.push_str(value);
+            if let Some(reference) = reference {
+                pos.push(' ');
+                pos.push_str(reference);
+            }
+        }
+    }
+    if !pos.is_empty() {
+        out.push(entry("GPS position", pos));
     }
     out
 }
@@ -707,6 +793,135 @@ mod tests {
         tiff.extend_from_slice(&100u32.to_le_bytes());
         let map = map_of(tiff_meta(&tiff));
         assert_eq!(map["Focal length"], "12 mm");
+    }
+
+    #[test]
+    fn exif_fnumber_renders_f_prefix() {
+        // FNumber RATIONAL 28/10 renders "f/2.8" (was "value/2.8").
+        let mut tiff = Vec::new();
+        tiff.extend_from_slice(b"II");
+        tiff.extend_from_slice(&42u16.to_le_bytes());
+        tiff.extend_from_slice(&8u32.to_le_bytes());
+        tiff.extend_from_slice(&1u16.to_le_bytes());
+        tiff.extend_from_slice(&0x829Au16.to_le_bytes());
+        tiff.extend_from_slice(&5u16.to_le_bytes()); // RATIONAL
+        tiff.extend_from_slice(&1u32.to_le_bytes());
+        tiff.extend_from_slice(&26u32.to_le_bytes()); // value offset
+        tiff.extend_from_slice(&0u32.to_le_bytes());
+        tiff.extend_from_slice(&28u32.to_le_bytes());
+        tiff.extend_from_slice(&10u32.to_le_bytes());
+        let map = map_of(tiff_meta(&tiff));
+        assert_eq!(map["F-number"], "f/2.8");
+    }
+
+    #[test]
+    fn exif_gps_position_combines_refs() {
+        // Little-endian TIFF: IFD0 carries one GPSInfo (0x8825) pointer into
+        // a GPS IFD with lat/lon values plus their N/S/E/W refs. The refs
+        // and values must merge into one "GPS position" entry:
+        //   lat 52°38'30.60" N = 52.641833°
+        //   lon 13°22'48.00" E = 13.380000°
+        let mut tiff = Vec::new();
+        tiff.extend_from_slice(b"II");
+        tiff.extend_from_slice(&42u16.to_le_bytes());
+        tiff.extend_from_slice(&8u32.to_le_bytes()); // IFD0 at 8
+        // IFD0: one entry — 0x8825 GPSInfo, LONG, value = GPS IFD offset 26.
+        tiff.extend_from_slice(&1u16.to_le_bytes());
+        tiff.extend_from_slice(&0x8825u16.to_le_bytes());
+        tiff.extend_from_slice(&4u16.to_le_bytes()); // dtype LONG
+        tiff.extend_from_slice(&1u32.to_le_bytes());
+        tiff.extend_from_slice(&26u32.to_le_bytes());
+        tiff.extend_from_slice(&0u32.to_le_bytes()); // next IFD = 0
+        // GPS IFD at 26: four entries, then next-IFD 0 (ends at 80).
+        tiff.extend_from_slice(&4u16.to_le_bytes());
+        // 0x0001 GPSLatitudeRef "N" — ASCII count 2, inline.
+        tiff.extend_from_slice(&0x0001u16.to_le_bytes());
+        tiff.extend_from_slice(&2u16.to_le_bytes());
+        tiff.extend_from_slice(&2u32.to_le_bytes());
+        tiff.extend_from_slice(b"N\0\0\0");
+        // 0x0002 GPSLatitude — RATIONAL ×3 out-of-line at 80.
+        tiff.extend_from_slice(&0x0002u16.to_le_bytes());
+        tiff.extend_from_slice(&5u16.to_le_bytes());
+        tiff.extend_from_slice(&3u32.to_le_bytes());
+        tiff.extend_from_slice(&80u32.to_le_bytes());
+        // 0x0003 GPSLongitudeRef "E" — inline.
+        tiff.extend_from_slice(&0x0003u16.to_le_bytes());
+        tiff.extend_from_slice(&2u16.to_le_bytes());
+        tiff.extend_from_slice(&2u32.to_le_bytes());
+        tiff.extend_from_slice(b"E\0\0\0");
+        // 0x0004 GPSLongitude — RATIONAL ×3 out-of-line at 104.
+        tiff.extend_from_slice(&0x0004u16.to_le_bytes());
+        tiff.extend_from_slice(&5u16.to_le_bytes());
+        tiff.extend_from_slice(&3u32.to_le_bytes());
+        tiff.extend_from_slice(&104u32.to_le_bytes());
+        tiff.extend_from_slice(&0u32.to_le_bytes()); // next IFD = 0
+        // Latitude data at 80: (52,1) (38,1) (3060,100) = 52°38'30.60".
+        tiff.extend_from_slice(&52u32.to_le_bytes());
+        tiff.extend_from_slice(&1u32.to_le_bytes());
+        tiff.extend_from_slice(&38u32.to_le_bytes());
+        tiff.extend_from_slice(&1u32.to_le_bytes());
+        tiff.extend_from_slice(&3060u32.to_le_bytes());
+        tiff.extend_from_slice(&100u32.to_le_bytes());
+        // Longitude data at 104: (13,1) (22,1) (4800,100).
+        tiff.extend_from_slice(&13u32.to_le_bytes());
+        tiff.extend_from_slice(&1u32.to_le_bytes());
+        tiff.extend_from_slice(&22u32.to_le_bytes());
+        tiff.extend_from_slice(&1u32.to_le_bytes());
+        tiff.extend_from_slice(&4800u32.to_le_bytes());
+        tiff.extend_from_slice(&100u32.to_le_bytes());
+
+        let map = map_of(tiff_meta(&tiff));
+        assert_eq!(map["GPS position"], "52.641833° N, 13.380000° E");
+    }
+
+    #[test]
+    fn exif_gps_altitude_and_timestamp() {
+        // GPS IFD altitude ref (BYTE), altitude (RATIONAL metres) and
+        // timestamp (three RATIONALs) decode to human-readable values.
+        let mut tiff = Vec::new();
+        tiff.extend_from_slice(b"II");
+        tiff.extend_from_slice(&42u16.to_le_bytes());
+        tiff.extend_from_slice(&8u32.to_le_bytes());
+        // IFD0: one entry — 0x8825 GPSInfo pointer to offset 26.
+        tiff.extend_from_slice(&1u16.to_le_bytes());
+        tiff.extend_from_slice(&0x8825u16.to_le_bytes());
+        tiff.extend_from_slice(&4u16.to_le_bytes());
+        tiff.extend_from_slice(&1u32.to_le_bytes());
+        tiff.extend_from_slice(&26u32.to_le_bytes());
+        tiff.extend_from_slice(&0u32.to_le_bytes());
+        // GPS IFD at 26: three entries, then next-IFD 0 (ends at 68).
+        tiff.extend_from_slice(&3u16.to_le_bytes());
+        // 0x0005 GPSAltitudeRef — BYTE 0 inline.
+        tiff.extend_from_slice(&0x0005u16.to_le_bytes());
+        tiff.extend_from_slice(&1u16.to_le_bytes());
+        tiff.extend_from_slice(&1u32.to_le_bytes());
+        tiff.extend_from_slice(&[0, 0, 0, 0]);
+        // 0x0006 GPSAltitude — RATIONAL 12345/1000 at 68.
+        tiff.extend_from_slice(&0x0006u16.to_le_bytes());
+        tiff.extend_from_slice(&5u16.to_le_bytes());
+        tiff.extend_from_slice(&1u32.to_le_bytes());
+        tiff.extend_from_slice(&68u32.to_le_bytes());
+        // 0x0007 GPSTimeStamp — RATIONAL ×3 at 76.
+        tiff.extend_from_slice(&0x0007u16.to_le_bytes());
+        tiff.extend_from_slice(&5u16.to_le_bytes());
+        tiff.extend_from_slice(&3u32.to_le_bytes());
+        tiff.extend_from_slice(&76u32.to_le_bytes());
+        tiff.extend_from_slice(&0u32.to_le_bytes());
+        // Altitude data at 68.
+        tiff.extend_from_slice(&12345u32.to_le_bytes());
+        tiff.extend_from_slice(&1000u32.to_le_bytes());
+        // Timestamp data at 76: 14:30:00.
+        tiff.extend_from_slice(&14u32.to_le_bytes());
+        tiff.extend_from_slice(&1u32.to_le_bytes());
+        tiff.extend_from_slice(&30u32.to_le_bytes());
+        tiff.extend_from_slice(&1u32.to_le_bytes());
+        tiff.extend_from_slice(&0u32.to_le_bytes());
+        tiff.extend_from_slice(&1u32.to_le_bytes());
+
+        let map = map_of(tiff_meta(&tiff));
+        assert_eq!(map["GPS altitude ref"], "Above sea level");
+        assert_eq!(map["GPS altitude"], "12.3 m");
+        assert_eq!(map["GPS timestamp"], "14:30:00");
     }
 
     /// Synthetic IFD0 carrying one entry (tag `tag`) as a single
