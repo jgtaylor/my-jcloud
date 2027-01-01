@@ -433,6 +433,10 @@ pub(crate) async fn sweep_expired_archives(pool: &sqlx::SqlitePool, actor: &User
 /// Writer that hashes every byte on its way to the wrapped writer — the
 /// archive's contents digest is computed while the tar stream is written,
 /// so the offboard flow never has to decompress the artifact to record it.
+/// Only the bytes the inner writer actually consumes are hashed: the zstd
+/// encoder can perform short writes on incompressible input, and the
+/// remainder is re-passed by `write_all` (hashing it again would double
+/// the overlapping tails).
 struct Sha256Writer<W: std::io::Write> {
     inner: W,
     hasher: sha2::Sha256,
@@ -453,8 +457,9 @@ impl<W: std::io::Write> Sha256Writer<W> {
 
 impl<W: std::io::Write> std::io::Write for Sha256Writer<W> {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.hasher.update(buf);
-        self.inner.write(buf)
+        let written = self.inner.write(buf)?;
+        self.hasher.update(&buf[..written]);
+        Ok(written)
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
@@ -1307,4 +1312,68 @@ pub async fn edit_user_save(
 /// friendly flash instead of a raw database message.
 fn is_unique_violation(err: &sqlx::Error) -> bool {
     matches!(err, sqlx::Error::Database(db_err) if db_err.is_unique_violation())
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Pseudo-random incompressible bytes (LCG). Real trees of photos and
+    /// media rarely compress: zstd's 32 KiB output buffer fills before the
+    /// input is consumed, so the encoder performs short writes. The digest
+    /// hasher must only account for the bytes the inner writer consumed.
+    fn incompressible(len: usize, seed: u32) -> Vec<u8> {
+        let mut state = seed.wrapping_mul(2654435761) | 1;
+        (0..len)
+            .map(|_| {
+                state = state.wrapping_mul(2654435761).wrapping_add(1013904223);
+                (state >> 24) as u8
+            })
+            .collect()
+    }
+
+    fn write_file(path: &std::path::Path, data: Vec<u8>) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, data).unwrap();
+    }
+
+    #[test]
+    fn archive_user_digest_matches_decompressed_contents() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut config = AppConfig::default();
+        config.server.data_dir = tmp.path().to_path_buf();
+        let root = tmp.path().join("users").join("repro").join("files");
+        // Mixed tree: incompressible media (forces zstd short writes) plus text.
+        write_file(
+            &root.join("photos/a.jpg"),
+            incompressible(2 * 1024 * 1024, 1),
+        );
+        write_file(
+            &root.join("photos/b.jpg"),
+            incompressible(2 * 1024 * 1024, 2),
+        );
+        write_file(
+            &root.join("video/c.mp4"),
+            incompressible(3 * 1024 * 1024, 3),
+        );
+        write_file(&root.join("notes.txt"), b"offboarding notes\n".to_vec());
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let (path, digest) = rt.block_on(archive_user(&config, "uid", "repro")).unwrap();
+        verify_archive_checksum(&path, &digest).unwrap();
+    }
+
+    /// Cross-check against the real offboarding tree that failed in prod
+    /// (copied to /tmp/bobrepro/data; skipped when absent).
+    #[test]
+    fn archive_user_real_tree_regression() {
+        let data_dir = std::path::Path::new("/tmp/bobrepro/data");
+        if !data_dir.exists() {
+            return;
+        }
+        let mut config = AppConfig::default();
+        config.server.data_dir = data_dir.to_path_buf();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let (path, digest) = rt.block_on(archive_user(&config, "uid", "bob")).unwrap();
+        verify_archive_checksum(&path, &digest).unwrap();
+    }
 }
