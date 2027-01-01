@@ -1,8 +1,8 @@
 # STATUS — my-jcloud snapshot
 
-> Living snapshot (≤ 100 lines). Last verified: 2027-01-01 · commit `7609697`
-> — **files toolbar densified: action buttons beside the filter field;
-> 12 commits unpushed (`551f6a8`…HEAD); gate 312/0/1 at `7609697`**.
+> Living snapshot (≤ 100 lines). Last verified: 2027-01-01 · commit `57e4608`
+> — **0.1.0-40 packaged + deployed to cloud1 (pane-scoped media preview,
+> GPS/lens EXIF, denser files toolbar); 14 unpushed; gate 312/0/1**.
 > History: `history/PROJECT_STATUS.md`, `history/plans/`, `history/reviews/`.
 
 ## Release & production
@@ -26,7 +26,7 @@
   navigation closes a stale preview), and GPS/lens EXIF decodes — merged
   decimal-degree "GPS position", altitude + timestamp, `f/2.8` format
   (`95f0671`). Verified live in all 4 theme/mode combos.
-- Follow-up: the three action buttons moved beside the filter field — denser header (`7609697`).
+- Follow-up: the three action buttons moved beside the filter field — denser header (`7609697`). Shipped in **0.1.0-40**, deployed to cloud1 (`57e4608`).
 
 ## Offboarding archive digest fix (2027-01-01) — DONE, deployed in 0.1.0-39
 
