@@ -1,3 +1,16 @@
+my-jcloud (0.1.0-40) unstable; urgency=medium
+
+  * Media preview layer: lightbox + video player restyled after the
+    cyber-dead mockups (9de5ed9), then pane-scoped — the preview now
+    replaces the tree/details pane row instead of the viewport, with
+    GPS/lens EXIF decoding and an f/ F-number format (95f0671); the
+    New Folder / Upload File / Upload Folder buttons move beside the
+    filter field for a denser header (7609697). UI-only release, no
+    schema changes. Gate at 7609697: 312 passed / 0 failed / 1 ignored
+    (cargo test --workspace), clippy 0, fmt clean.
+
+ -- Hermes Agent <hermes-agent@nousresearch.com>  Fri, 01 Jan 2027 20:15:52 +0100
+
 my-jcloud (0.1.0-39) unstable; urgency=medium
 
   * Offboarding archive verification fix — Sha256Writer hashes only the
