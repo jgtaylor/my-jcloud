@@ -2,7 +2,7 @@
 
 > Living snapshot (≤ 100 lines). Last verified: 2027-01-01 · commit `57e4608`
 > — **0.1.0-40 packaged + deployed to cloud1 (pane-scoped media preview,
-> GPS/lens EXIF, denser files toolbar); 14 unpushed; gate 312/0/1**.
+> GPS/lens EXIF, denser files toolbar); pushed to origin; gate 312/0/1**.
 > History: `history/PROJECT_STATUS.md`, `history/plans/`, `history/reviews/`.
 
 ## Release & production
