@@ -1,7 +1,8 @@
-<!-- Files toolbar partial (A8): page heading + item count, New Folder
-     button, search/filter bar and the upload progress strip. Included by
-     files.html inside the filesTree() section, so every x-* binding here
-     reads that Alpine component's state. -->
+<!-- Files toolbar partial (A8): page heading + item count, search/filter
+     bar with the New Folder / Upload File / Upload Folder buttons beside
+     it, and the upload progress strip. Included by files.html inside the
+     filesTree() section, so every x-* binding here reads that Alpine
+     component's state. -->
 <div class="flex flex-col md:flex-row md:items-center md:justify-between gap-gutter-lg">
     <div class="flex flex-col gap-gutter-xs">
         <div class="flex items-center gap-gutter-md">
@@ -19,7 +20,17 @@
             Drag files or folders onto any directory node to upload. Press <span class="font-mono text-mono-sm">/</span> to filter.
         </p>
     </div>
-    <div class="flex flex-col items-stretch gap-gutter-sm">
+</div>
+
+<!-- Search / filter bar + action buttons (filters the loaded tree) -->
+<div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-gutter-md">
+    <form role="search" onsubmit="event.preventDefault()" class="relative flex items-center w-full sm:max-w-sm">
+        <span class="cd-hide material-symbols-outlined text-[18px] text-light-on-surface-variant dark:text-dark-on-surface-variant absolute left-3 pointer-events-none" aria-hidden="true">search</span>
+        <span class="cd-only font-mono text-mono-sm text-light-primary dark:text-dark-primary absolute left-3 pointer-events-none" aria-hidden="true">&gt;_</span>
+        <input id="file-search-input" type="search" aria-label="Filter loaded files and folders" placeholder="Filter loaded folders by name..." x-model="filter" @input="rebuild()"
+               class="w-full pl-9 pr-3 py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest text-body-md font-body text-light-on-surface dark:text-dark-on-surface placeholder:text-light-on-surface-variant dark:placeholder:text-dark-on-surface-variant focus:border-light-primary dark:focus:border-light-primary focus:ring-1 focus:ring-light-primary dark:focus:ring-dark-primary focus:outline-none transition-colors duration-[100ms] ease-state-change">
+    </form>
+    <div class="flex flex-wrap items-center gap-gutter-sm">
         <button id="mkdir-btn" type="button" @click="toolbarMkdir()" class="mech-key inline-flex items-center justify-center gap-gutter-sm px-gutter-lg py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-light-primary dark:focus-visible:outline-dark-primary transition-colors duration-[100ms] ease-state-change">
             <span class="material-symbols-outlined text-[18px] text-light-on-surface-variant dark:text-dark-on-surface-variant" aria-hidden="true">create_new_folder</span>
             <span class="font-label text-label-lg whitespace-nowrap">New Folder</span>
@@ -41,16 +52,6 @@
         </button>
         <input id="folder-upload-input" type="file" webkitdirectory class="hidden" @change="filePickedFolder($event)">
     </div>
-</div>
-
-<!-- Search / filter bar (filters the loaded tree) -->
-<div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-gutter-md">
-    <form role="search" onsubmit="event.preventDefault()" class="relative flex items-center w-full sm:max-w-sm">
-        <span class="cd-hide material-symbols-outlined text-[18px] text-light-on-surface-variant dark:text-dark-on-surface-variant absolute left-3 pointer-events-none" aria-hidden="true">search</span>
-        <span class="cd-only font-mono text-mono-sm text-light-primary dark:text-dark-primary absolute left-3 pointer-events-none" aria-hidden="true">&gt;_</span>
-        <input id="file-search-input" type="search" aria-label="Filter loaded files and folders" placeholder="Filter loaded folders by name..." x-model="filter" @input="rebuild()"
-               class="w-full pl-9 pr-3 py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest text-body-md font-body text-light-on-surface dark:text-dark-on-surface placeholder:text-light-on-surface-variant dark:placeholder:text-dark-on-surface-variant focus:border-light-primary dark:focus:border-light-primary focus:ring-1 focus:ring-light-primary dark:focus:ring-dark-primary focus:outline-none transition-colors duration-[100ms] ease-state-change">
-    </form>
     <div class="flex items-center gap-gutter-sm shrink-0">
         <span class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant hidden xl:inline">Tip: right-click a file for actions</span>
     </div>
