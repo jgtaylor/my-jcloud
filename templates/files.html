@@ -222,6 +222,18 @@
                 crop: null,
                 cropDrag: null,
                 menu: { open: false, x: 0, y: 0 },
+                // View-only transforms for image previews (reset per file).
+                zoom: 100,
+                rotation: 0,
+                // Intrinsic size of the previewed media, learned from the
+                // loaded <img>/<video> (feeds the title-row subtitle and
+                // the stage-header meta).
+                dims: null,
+                // Lazy /files/details fragment for media previews.
+                detailsHtml: '', detailsLoading: false, detailsError: '',
+                // Custom video transport deck state, bound to the real
+                // <video> element via x-ref="lbVideo".
+                video: { playing: false, current: 0, duration: 0, muted: false, volume: 1, speed: 1, speedIdx: 0 },
             },
 
             // Upload state
@@ -283,6 +295,12 @@
                 if (this.lightbox.open) {
                     if (e.key === 'ArrowRight') { this.lightboxStep(1); e.preventDefault(); }
                     else if (e.key === 'ArrowLeft') { this.lightboxStep(-1); e.preventDefault(); }
+                    // Space toggles video playback — unless a button/link
+                    // has focus, where native activation must win.
+                    else if (e.key === ' ' && tag !== 'BUTTON' && tag !== 'A') {
+                        this.lightboxTogglePlay();
+                        e.preventDefault();
+                    }
                     return;
                 }
                 if (this.menu.open || this.shareDialog.open || this.moveDialog.open) return;
@@ -914,7 +932,34 @@
                 lb.crop = null;
                 lb.cropDrag = null;
                 lb.menu.open = false;
+                // Per-file view state: transforms, learned dimensions, the
+                // lazy details fragment, and the video deck reset.
+                lb.zoom = 100;
+                lb.rotation = 0;
+                lb.dims = null;
+                lb.detailsHtml = ''; lb.detailsLoading = false; lb.detailsError = '';
+                lb.video = { playing: false, current: 0, duration: 0, muted: false, volume: 1, speed: 1, speedIdx: 0 };
                 var kind = node.preview_kind || 'none';
+                if (kind === 'image' || kind === 'video' || kind === 'audio') {
+                    var self = this;
+                    lb.detailsLoading = true;
+                    fetch('/files/details?file=' + encodeURIComponent(node.rel))
+                        .then(function (res) {
+                            if (!res.ok) throw new Error('server answered ' + res.status);
+                            return res.text();
+                        })
+                        .then(function (html) {
+                            // Drop stale responses from fast stepping.
+                            if (self.lightbox.rel === node.rel) self.lightbox.detailsHtml = html;
+                            self.lightbox.detailsLoading = false;
+                        })
+                        .catch(function (err) {
+                            if (self.lightbox.rel === node.rel) {
+                                self.lightbox.detailsError = 'Could not load details: ' + (err.message || 'network error');
+                            }
+                            self.lightbox.detailsLoading = false;
+                        });
+                }
                 if (kind === 'text') {
                     lb.textLoading = true;
                     try {
@@ -1113,6 +1158,269 @@
                 } catch (err) {
                     this.showToast(err.message, true);
                 }
+            },
+
+            // ----- A9 lightbox: view transforms, filmstrip, details, video deck -----
+
+            // True for the kinds that lazy-load the /files/details card.
+            lightboxIsMedia() {
+                var n = this.lightbox.node;
+                return !!n && ['image', 'video', 'audio'].indexOf(n.preview_kind) !== -1;
+            },
+
+            // Vault-style path shown in the top bar (the mock's
+            // `jcloud@vault:~/Photos/x.jpg` line).
+            lightboxHeaderPath() {
+                var n = this.lightbox.node;
+                if (!n) return '';
+                var slash = n.rel.lastIndexOf('/');
+                var dir = slash === -1 ? '~' : '~/' + n.rel.slice(0, slash);
+                return dir + '/' + n.name;
+            },
+
+            // The rotated stamp next to the title (the mock's
+            // OPTICAL_RAW / STREAM_READY stamps; skin-only via cd-only).
+            lightboxStamp() {
+                var n = this.lightbox.node;
+                if (!n) return '';
+                var stamps = { image: 'OPTICAL_RAW', video: 'STREAM_READY', audio: 'AUDIO', pdf: 'DOCUMENT', text: 'TEXT', office: 'DOCUMENT', none: 'RAW' };
+                return stamps[n.preview_kind] || 'FILE';
+            },
+
+            lightboxKindIcon() {
+                var n = this.lightbox.node;
+                if (!n) return 'description';
+                var icons = { image: 'photo_camera', video: 'movie', audio: 'music_note', pdf: 'picture_as_pdf', text: 'description', office: 'description' };
+                return icons[n.preview_kind] || 'description';
+            },
+
+            // Title-row subtitle: dimensions (once the media reports them)
+            // · size · modified date — the mock's subtitle line.
+            lightboxSubtitle() {
+                var n = this.lightbox.node;
+                if (!n) return '';
+                var parts = [];
+                var d = this.lightbox.dims;
+                if (d && d.w) parts.push(d.w + ' × ' + d.h + ' px');
+                if (n.size_display) parts.push(n.size_display);
+                if (n.mtime) {
+                    var dt = new Date(n.mtime * 1000);
+                    if (!isNaN(dt.getTime())) {
+                        parts.push('Modified ' + dt.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }));
+                    }
+                }
+                return parts.join(' · ');
+            },
+
+            lightboxZoomStep(delta) {
+                var z = this.lightbox.zoom + delta * 25;
+                this.lightbox.zoom = Math.max(50, Math.min(200, z));
+            },
+
+            lightboxZoomReset() {
+                this.lightbox.zoom = 100;
+                this.lightbox.rotation = 0;
+            },
+
+            lightboxRotate() {
+                this.lightbox.rotation = (this.lightbox.rotation + 90) % 360;
+            },
+
+            // Learn the image's intrinsic size for the subtitle/stage meta.
+            lightboxImgLoaded(evt) {
+                var el = evt && evt.target;
+                if (!el || !el.naturalWidth) return;
+                this.lightbox.dims = { w: el.naturalWidth, h: el.naturalHeight };
+            },
+
+            // Stage ANSI header: `┌─[ VIEWPORT // name ]` (DECK for video).
+            lightboxStageTitle() {
+                var n = this.lightbox.node;
+                if (!n) return '';
+                var label = n.preview_kind === 'video' ? 'DECK' : 'VIEWPORT';
+                return '┌─[ ' + label + ' // ' + n.name + ' ]';
+            },
+
+            // Stage ANSI header meta: aspect ratio · kind · position.
+            lightboxStageMeta() {
+                var n = this.lightbox.node;
+                if (!n) return '';
+                var parts = [];
+                var d = this.lightbox.dims;
+                if (d && d.w) {
+                    var r = this.ratioLabel(d.w, d.h);
+                    if (r) parts.push(r);
+                }
+                parts.push(n.preview_kind || 'file');
+                parts.push(this.lightboxCounter());
+                return parts.join(' · ');
+            },
+
+            ratioLabel(w, h) {
+                function gcd(a, b) { return b ? gcd(b, a % b) : a; }
+                var g = gcd(w, h) || 1;
+                var rw = w / g;
+                var rh = h / g;
+                if (rw > 40 || rh > 40) return '';
+                return rw + ':' + rh;
+            },
+
+            // Media siblings for the filmstrip (with their sibling index so
+            // a click can jump across non-media files in between).
+            lightboxFilmstrip() {
+                var lb = this.lightbox;
+                var out = [];
+                for (var i = 0; i < lb.siblings.length; i++) {
+                    var s = lb.siblings[i];
+                    if (['image', 'video', 'audio'].indexOf(s.preview_kind) !== -1) {
+                        out.push({ rel: s.rel, name: s.name, index: i });
+                    }
+                }
+                return out;
+            },
+
+            lightboxJumpTo(index) {
+                var delta = index - this.lightbox.index;
+                if (delta !== 0) this.lightboxStep(delta);
+            },
+
+            // Basic facts for non-media previews (the media kinds get the
+            // gathered-EXIF card from /files/details instead).
+            lightboxFileRows() {
+                var n = this.lightbox.node;
+                if (!n) return [];
+                var rows = [];
+                if (n.size_display) rows.push({ label: 'Size', value: n.size_display });
+                if (n.mime) rows.push({ label: 'Type', value: n.mime });
+                if (n.mtime) {
+                    var dt = new Date(n.mtime * 1000);
+                    if (!isNaN(dt.getTime())) {
+                        rows.push({ label: 'Modified', value: dt.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }) });
+                    }
+                }
+                return rows;
+            },
+
+            // ----- video transport deck (bound to x-ref="lbVideo") -----
+
+            lightboxVideoEl() {
+                return this.$refs.lbVideo || null;
+            },
+
+            lightboxVideoMeta(evt) {
+                var el = evt && evt.target;
+                var v = this.lightbox.video;
+                v.duration = el && el.duration && isFinite(el.duration) ? el.duration : 0;
+                if (el && el.videoWidth) this.lightbox.dims = { w: el.videoWidth, h: el.videoHeight };
+            },
+
+            lightboxVideoTime(evt) {
+                this.lightbox.video.current = (evt && evt.target) ? evt.target.currentTime : 0;
+            },
+
+            lightboxTogglePlay() {
+                var el = this.lightboxVideoEl();
+                if (!el) return;
+                if (el.paused) {
+                    var p = el.play();
+                    if (p && p.catch) p.catch(function () { /* autoplay policy etc. */ });
+                } else {
+                    el.pause();
+                }
+            },
+
+            lightboxSkip(sec) {
+                var el = this.lightboxVideoEl();
+                if (!el) return;
+                var dur = el.duration && isFinite(el.duration) ? el.duration : 0;
+                var t = el.currentTime + sec;
+                el.currentTime = dur ? Math.max(0, Math.min(dur, t)) : Math.max(0, t);
+            },
+
+            lightboxSeek(evt) {
+                var el = this.lightboxVideoEl();
+                if (!el) return;
+                var rect = evt.currentTarget.getBoundingClientRect();
+                var frac = rect.width ? (evt.clientX - rect.left) / rect.width : 0;
+                frac = Math.max(0, Math.min(1, frac));
+                var dur = el.duration && isFinite(el.duration) ? el.duration : 0;
+                if (dur) el.currentTime = frac * dur;
+            },
+
+            lightboxVideoPct() {
+                var v = this.lightbox.video;
+                if (!v.duration) return 0;
+                return Math.min(100, (v.current / v.duration) * 100);
+            },
+
+            // MM:SS (H:MM:SS past an hour) — the mock's fmt().
+            fmtClock(sec) {
+                if (!sec || !isFinite(sec) || sec < 0) sec = 0;
+                sec = Math.floor(sec);
+                var h = Math.floor(sec / 3600);
+                var m = Math.floor((sec % 3600) / 60);
+                var s = sec % 60;
+                function pad(x) { return (x < 10 ? '0' : '') + x; }
+                return h ? h + ':' + pad(m) + ':' + pad(s) : pad(m) + ':' + pad(s);
+            },
+
+            lightboxVideoTimecode() {
+                var v = this.lightbox.video;
+                return this.fmtClock(v.current) + ' / ' + this.fmtClock(v.duration);
+            },
+
+            lightboxToggleMute() {
+                var el = this.lightboxVideoEl();
+                if (!el) return;
+                el.muted = !el.muted;
+                this.lightbox.video.muted = el.muted;
+            },
+
+            lightboxSetVolume(evt) {
+                var el = this.lightboxVideoEl();
+                if (!el) return;
+                var rect = evt.currentTarget.getBoundingClientRect();
+                var frac = rect.width ? (evt.clientX - rect.left) / rect.width : 0;
+                frac = Math.max(0, Math.min(1, frac));
+                el.volume = frac;
+                el.muted = frac === 0;
+                this.lightbox.video.volume = frac;
+                this.lightbox.video.muted = el.muted;
+            },
+
+            lightboxCycleSpeed() {
+                var speeds = [1, 1.25, 1.5, 2];
+                var v = this.lightbox.video;
+                v.speedIdx = (v.speedIdx + 1) % speeds.length;
+                v.speed = speeds[v.speedIdx];
+                var el = this.lightboxVideoEl();
+                if (el) el.playbackRate = v.speed;
+            },
+
+            lightboxSpeedLabel() {
+                var s = this.lightbox.video.speed;
+                return (Number.isInteger(s) ? s.toFixed(1) : String(s)) + 'x';
+            },
+
+            lightboxFullscreen() {
+                var el = this.lightboxVideoEl();
+                if (!el) return;
+                var target = el.parentElement || el;
+                if (document.fullscreenElement) {
+                    document.exitFullscreen();
+                } else if (target.requestFullscreen) {
+                    target.requestFullscreen();
+                }
+            },
+
+            // ANSI footer: `└──[ N files in <dir> ]`.
+            lightboxFooterText() {
+                var lb = this.lightbox;
+                var n = lb.node;
+                if (!n) return '';
+                var slash = n.rel.lastIndexOf('/');
+                var dir = slash === -1 ? '~' : '~/' + n.rel.slice(0, slash);
+                return '└──[ ' + lb.siblings.length + ' files in ' + dir + ' ]';
             },
 
             // ----- A9 in-preview context menu -----

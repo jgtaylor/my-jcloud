@@ -2379,10 +2379,12 @@ async fn tree_json_exposes_wopi_supported_and_greyed_out_when_offline() {
 
 /// The rendered files page carries the A9 lightbox overlay and the inline
 /// image editor: the overlay shell (`id="files-lightbox"`), the nested
-/// editor (`id="files-image-editor"`), media renderers with explicit
-/// `controls preload="metadata"` and no `autoplay` attribute, the
-/// arrow-key stepping bindings, and the greyed-out "Edit in Collabora"
-/// action (opacity class + wopi_ready gate).
+/// editor (`id="files-image-editor"`), the video renderer bound to the
+/// custom transport deck (`x-ref="lbVideo"`, `preload="metadata"`, no
+/// native controls), the audio renderer with native `controls`, no
+/// `autoplay` attribute anywhere, the arrow-key stepping bindings, and
+/// the greyed-out "Edit in Collabora" action (opacity class + wopi_ready
+/// gate).
 #[actix_web::test]
 async fn files_page_renders_lightbox_and_image_editor_shell() {
     let data_dir = temp_data_dir("lightbox-shell");
@@ -2403,11 +2405,16 @@ async fn files_page_renders_lightbox_and_image_editor_shell() {
     assert!(page.contains("id=\"files-lightbox\""), "lightbox shell");
     assert!(page.contains("id=\"files-image-editor\""), "editor shell");
 
-    // Media renderers: explicit controls + preload metadata; the no-autoplay
-    // rule is enforced by asserting the attribute never appears.
+    // Media renderers: video rides the custom transport deck (no native
+    // controls), audio keeps native controls; both preload metadata, and
+    // the no-autoplay rule is enforced by the attribute never appearing.
     assert!(
-        page.contains("<video controls preload=\"metadata\""),
-        "video tag"
+        page.contains("<video x-ref=\"lbVideo\" preload=\"metadata\""),
+        "video tag bound to the transport deck"
+    );
+    assert!(
+        !page.contains("<video controls"),
+        "video uses the custom deck, not native controls"
     );
     assert!(
         page.contains("<audio controls preload=\"metadata\""),

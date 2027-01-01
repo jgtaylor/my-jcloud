@@ -1,21 +1,31 @@
 <!--
-A9 lightbox: full-screen overlay preview layer (WEBUI-OVERHAUL plan A9).
+A9 lightbox: full-screen overlay preview layer (WEBUI-OVERHAUL plan A9),
+restyled after the cyber-dead mockups (design/cyber-dead/screens/
+photo-lightbox/PhotoLightbox.html + video-player/VideoPlayer.html):
+contextual top bar, title row with view transforms, a CRT-style stage
+panel (ANSI header/canvas/filmstrip/footer), a lazy metadata card, and a
+custom video transport deck. The layout is shared markup styled with the
+app's theme tokens; the cyber-dead skin's flourishes (stamps, scanlines,
+3D keycaps) ride on the existing `.theme-cyber-dead` / `.cd-only`
+gating, so the Default theme stays clean.
 
-Replaces the A8 interim pop-out hook (a new browser tab). Opened by the
-icon/thumbnail click, Enter on a selected file, or the details-pane
-Preview button — every trigger calls filesTree().openLightbox(node),
-which ensures the entry's directory is loaded, builds the sibling list
-(arrow-key stepping order: files of the entry's parent, name-sorted),
-and loads the per-kind content.
+Opened by the icon/thumbnail click, Enter on a selected file, or the
+details-pane Preview button — every trigger calls
+filesTree().openLightbox(node), which ensures the entry's directory is
+loaded, builds the sibling list (arrow-key stepping order: files of the
+entry's parent, name-sorted), and loads the per-kind content.
 
 Rendering is keyed on the tree/meta `preview_kind` field (server-owned
 classification):
-  image        <img> with ?v=<mtime> cache-buster, object-contain
-  video        <video controls preload="metadata"> — deliberately NO
-               autoplay; pausing on step/close is explicit in
-               lightboxStep()/closeLightbox() because Alpine x-if keeps
-               the element mounted between two media files of the same
-               kind
+  image        <img> with ?v=<mtime> cache-buster, object-contain;
+               view-only zoom (50–200%) + 90° rotation via the title-row
+               keys (lightbox.zoom / lightbox.rotation, reset per file)
+  video        custom transport deck bound to the real <video> element
+               (x-ref="lbVideo"): play/pause, ±10s, scrubber seek,
+               mute/volume, speed cycle, fullscreen; preload="metadata",
+               never autoplay; pausing on step is explicit in
+               lightboxStep() because Alpine x-if keeps the element
+               mounted between two media files of the same kind
   audio        cover art via /files/thumb + <audio controls> (same
                no-autoplay rule)
   pdf          <iframe> of the inline download URL
@@ -26,31 +36,47 @@ classification):
                wopi_ready flag says Collabora is configured AND online)
   none         fallback: no inline preview, Open in New Tab
 
+The filmstrip steps through the media siblings via /files/thumb; the
+aside card lazy-loads GET /files/details (the same gather()-backed
+fragment the media page uses) for media kinds and shows basic file
+facts for everything else.
+
 Keyboard contract (implemented in filesTree().treeKeydown + onEscape):
   Escape      closes the image editor first, then the lightbox
   ArrowRight  step to the next sibling file (stops at the last)
   ArrowLeft   step to the previous sibling file (stops at the first)
+  Space       play/pause the previewed video (unless a button/link
+              has focus — native activation wins there)
 
 The in-preview context menu (right-click anywhere in the media area) is
 MIME-populated per the A9 spec and positioned by openLightboxMenu()
 with the same $nextTick remeasure clamp the tree menu uses.
 -->
 <template x-if="lightbox.open">
-    <div id="files-lightbox" class="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex flex-col"
+    <div id="files-lightbox" class="fixed inset-0 z-50 bg-light-surface/95 dark:bg-dark-surface/95 backdrop-blur-sm flex flex-col"
          role="dialog" aria-modal="true" :aria-label="lightbox.node ? lightbox.node.name : 'Preview'">
-        <!-- top bar: name, counter, MIME pill, actions -->
-        <div class="flex items-center gap-gutter-md px-gutter-lg py-gutter-sm bg-black/40 border-b border-white/10 shrink-0">
-            <span class="material-symbols-outlined text-white/70 text-[20px]" aria-hidden="true">preview</span>
-            <span class="font-label text-label-lg text-white truncate" x-text="lightbox.node ? lightbox.node.name : ''"></span>
-            <span class="cd-only brazil-stamp font-mono text-mono-sm text-white/90 shrink-0" aria-hidden="true">VIEWPORT</span>
-            <span class="font-mono text-mono-sm text-white/60 tabular-nums" x-text="lightboxCounter()"></span>
-            <span class="hidden md:inline font-mono text-mono-sm text-white/50 truncate" x-text="lightboxMetaPill()"></span>
+        <!-- contextual top bar: close, vault path, counter, actions -->
+        <div class="flex items-center gap-gutter-md px-page-margin py-gutter-md border-b border-light-outline-variant dark:border-dark-outline-variant shrink-0">
+            <button type="button" @click="closeLightbox()" aria-label="Close preview" title="Close (Escape)"
+                    class="mech-key mech-key-sm inline-flex items-center justify-center w-9 h-9 rounded border border-light-outline-variant dark:border-dark-outline bg-light-surface-container-lowest dark:bg-dark-surface-container-low text-light-on-surface dark:text-dark-on-surface hover:text-light-primary dark:hover:text-dark-primary transition-colors duration-[100ms] ease-state-change">
+                <span class="material-symbols-outlined text-[20px]" aria-hidden="true">close</span>
+            </button>
+            <div class="hidden sm:flex items-center gap-gutter-sm min-w-0">
+                <span class="font-mono text-mono-sm text-light-primary dark:text-dark-primary whitespace-nowrap">jcloud@vault:</span>
+                <span class="font-mono text-mono-sm text-light-on-surface dark:text-dark-on-surface truncate" x-text="lightboxHeaderPath()"></span>
+                <span class="cd-only brazil-stamp font-mono text-mono-sm text-light-primary dark:text-dark-primary shrink-0"
+                      aria-hidden="true" x-text="lightboxStamp()"></span>
+            </div>
             <div class="flex-1"></div>
+            <span class="font-mono text-mono-sm tabular-nums text-light-on-surface-variant dark:text-dark-on-surface-variant shrink-0"
+                  x-text="lightboxCounter()"></span>
+            <span class="hidden md:inline font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate"
+                  x-text="lightboxMetaPill()"></span>
             <!-- Edit Image: images only, opens the nested editor overlay -->
             <button type="button" x-show="lightbox.node && lightbox.node.preview_kind === 'image'"
                     @click="openImageEditor()"
-                    class="mech-key mech-key-sm inline-flex items-center gap-gutter-xs rounded-md px-gutter-md py-gutter-xs font-label text-label-md text-white/90 hover:bg-white/10 transition-colors duration-[100ms] ease-state-change">
-                <span class="material-symbols-outlined text-[18px]" aria-hidden="true">tune</span>
+                    class="mech-key mech-key-sm inline-flex items-center gap-gutter-xs rounded px-gutter-md py-gutter-xs border border-light-outline-variant dark:border-dark-outline bg-light-surface-container-lowest dark:bg-dark-surface-container-low font-label text-label-md text-light-on-surface dark:text-dark-on-surface hover:text-light-primary dark:hover:text-dark-primary transition-colors duration-[100ms] ease-state-change">
+                <span class="material-symbols-outlined text-[16px]" aria-hidden="true">tune</span>
                 Edit Image
             </button>
             <!-- Edit in Collabora: greyed with the wopi reason when not ready -->
@@ -58,140 +84,349 @@ with the same $nextTick remeasure clamp the tree menu uses.
                     @click="lightboxEditFile()"
                     :disabled="lightbox.node && !lightbox.node.wopi_ready"
                     :title="lightboxCollaboraTitle()"
-                    :class="lightbox.node && lightbox.node.wopi_ready ? 'hover:bg-white/10' : 'opacity-45 cursor-not-allowed'"
-                    class="inline-flex items-center gap-gutter-xs rounded-md px-gutter-md py-gutter-xs font-label text-label-md text-white/90 transition-colors duration-[100ms] ease-state-change">
-                <span class="material-symbols-outlined text-[18px]" aria-hidden="true">edit_note</span>
+                    :class="lightbox.node && lightbox.node.wopi_ready ? 'hover:text-light-primary dark:hover:text-dark-primary' : 'opacity-45 cursor-not-allowed'"
+                    class="mech-key mech-key-sm inline-flex items-center gap-gutter-xs rounded px-gutter-md py-gutter-xs border border-light-outline-variant dark:border-dark-outline bg-light-surface-container-lowest dark:bg-dark-surface-container-low font-label text-label-md text-light-on-surface dark:text-dark-on-surface transition-colors duration-[100ms] ease-state-change">
+                <span class="material-symbols-outlined text-[16px]" aria-hidden="true">edit_note</span>
                 Edit in Collabora
             </button>
             <!-- Download -->
             <button type="button" x-show="lightbox.node && !lightbox.node.is_dir"
                     @click="lightboxDownload()"
-                    class="mech-key mech-key-sm inline-flex items-center gap-gutter-xs rounded-md px-gutter-md py-gutter-xs font-label text-label-md text-white/90 hover:bg-white/10 transition-colors duration-[100ms] ease-state-change">
-                <span class="material-symbols-outlined text-[18px]" aria-hidden="true">download</span>
+                    class="mech-key-primary mech-key-sm inline-flex items-center gap-gutter-xs rounded px-gutter-md py-gutter-xs bg-light-primary dark:bg-dark-primary font-label text-label-md text-light-on-primary dark:text-dark-on-primary hover:opacity-95 transition-opacity duration-[100ms] ease-state-change">
+                <span class="material-symbols-outlined text-[16px]" aria-hidden="true">download</span>
                 Download
-            </button>
-            <button type="button" @click="closeLightbox()" aria-label="Close preview"
-                    class="mech-key mech-key-sm inline-flex items-center justify-center w-8 h-8 rounded-md text-white/80 hover:bg-white/10 hover:text-white transition-colors duration-[100ms] ease-state-change">
-                <span class="material-symbols-outlined text-[20px]" aria-hidden="true">close</span>
             </button>
         </div>
 
-        <!-- media area: one renderer per preview_kind; right-click opens
-             the in-preview menu; prev/next floats step siblings -->
-        <div class="flex-1 min-h-0 relative flex items-center justify-center p-gutter-lg"
-             @contextmenu.prevent="openLightboxMenu($event)">
-            <button type="button" x-show="lightbox.index > 0" @click="lightboxStep(-1)" aria-label="Previous file"
-                    class="mech-key mech-key-sm absolute left-gutter-md top-1/2 -translate-y-1/2 z-10 inline-flex items-center justify-center w-10 h-10 rounded-full bg-black/50 text-white hover:bg-black/75 transition-colors duration-[100ms] ease-state-change">
-                <span class="material-symbols-outlined text-[24px]" aria-hidden="true">chevron_left</span>
-            </button>
-
-            <template x-if="lightbox.node">
-                <div class="contents">
-                    <!-- image -->
-                    <template x-if="lightbox.node.preview_kind === 'image'">
-                        <img :src="'/files/download?file=' + encodeURIComponent(lightbox.rel) + '&amp;inline=1&amp;v=' + lightbox.node.mtime"
-                             :alt="lightbox.node.name"
-                             class="max-w-[90vw] max-h-[82vh] object-contain" />
-                    </template>
-                    <!-- video: controls + preload metadata, never autoplay -->
-                    <template x-if="lightbox.node.preview_kind === 'video'">
-                        <video controls preload="metadata"
-                               :src="'/files/download?file=' + encodeURIComponent(lightbox.rel) + '&amp;v=' + lightbox.node.mtime"
-                               :title="lightbox.node.name"
-                               class="max-w-[90vw] max-h-[82vh]"></video>
-                    </template>
-                    <!-- audio: cover art + player -->
-                    <template x-if="lightbox.node.preview_kind === 'audio'">
-                        <div class="flex flex-col items-center gap-gutter-lg">
-                            <img :src="'/files/thumb?file=' + encodeURIComponent(lightbox.rel) + '&amp;w=240'"
-                                 alt="Cover art"
-                                 class="w-[240px] h-[240px] object-cover rounded-md"
-                                 @error="$el.style.display = 'none'" />
-                            <audio controls preload="metadata"
-                                   :src="'/files/download?file=' + encodeURIComponent(lightbox.rel) + '&amp;v=' + lightbox.node.mtime"
-                                   class="w-[min(90vw,480px)]"></audio>
+        <div class="flex-1 min-h-0 w-full max-w-[1440px] mx-auto p-page-margin flex flex-col gap-gutter-lg">
+            <!-- title row: kind icon, filename + stamp, subtitle; zoom/rotate keys (images) -->
+            <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-gutter-md shrink-0">
+                <div class="flex items-center gap-gutter-md min-w-0">
+                    <span class="brazil-icon-stamp w-9 h-9 shrink-0 text-light-primary dark:text-dark-primary" aria-hidden="true">
+                        <span class="material-symbols-outlined text-[20px]" x-text="lightboxKindIcon()"></span>
+                    </span>
+                    <div class="flex flex-col min-w-0">
+                        <div class="flex items-center gap-gutter-sm">
+                            <h1 class="font-headline text-headline-lg text-light-on-surface dark:text-dark-on-surface truncate"
+                                x-text="lightbox.node ? lightbox.node.name : ''"></h1>
+                            <span class="cd-only brazil-stamp brazil-stamp-r font-mono text-mono-sm text-light-tertiary dark:text-dark-tertiary shrink-0"
+                                  aria-hidden="true" x-text="lightboxStamp()"></span>
                         </div>
-                    </template>
-                    <!-- pdf: inline download in an iframe -->
-                    <template x-if="lightbox.node.preview_kind === 'pdf'">
-                        <iframe :src="'/files/download?file=' + encodeURIComponent(lightbox.rel) + '&amp;inline=1'"
-                                :title="lightbox.node.name"
-                                class="w-[88vw] h-[82vh] bg-white rounded border-0"></iframe>
-                    </template>
-                    <!-- text / code / markdown -->
-                    <template x-if="lightbox.node.preview_kind === 'text'">
-                        <div class="w-[88vw] h-[82vh] flex flex-col gap-gutter-sm">
-                            <div class="flex items-center justify-between gap-gutter-md shrink-0">
-                                <span class="font-label text-label-md text-white/70">Text preview</span>
-                                <button type="button" x-show="lightbox.node.editable_text"
-                                        @click="lightboxEditText()"
-                                        class="inline-flex items-center gap-gutter-xs rounded-md px-gutter-md py-gutter-xs font-label text-label-md text-white/90 hover:bg-white/10 transition-colors duration-[100ms] ease-state-change">
-                                    <span class="material-symbols-outlined text-[18px]" aria-hidden="true">edit</span>
-                                    Edit
-                                </button>
-                            </div>
-                            <p x-show="lightbox.textLoading" class="font-body text-body-md text-white/70">Loading…</p>
-                            <p x-show="lightbox.textError" class="font-body text-body-md text-light-error" x-text="lightbox.textError"></p>
-                            <pre x-show="lightbox.text !== null"
-                                 class="flex-1 min-h-0 overflow-auto rounded-md bg-black/60 border border-white/10 p-gutter-lg font-mono text-mono-sm text-white/90 whitespace-pre-wrap"
-                                 x-text="lightbox.text"></pre>
-                        </div>
-                    </template>
-                    <!-- office: server-rendered snippet + actions -->
-                    <template x-if="lightbox.node.preview_kind === 'office'">
-                        <div class="w-[88vw] h-[82vh] flex flex-col gap-gutter-md">
-                            <div class="flex items-center justify-between gap-gutter-md shrink-0">
-                                <span class="font-label text-label-md text-white/80 truncate"
-                                      x-text="lightbox.office ? lightbox.office.name : (lightbox.node ? lightbox.node.name : '')"></span>
-                                <div class="flex items-center gap-gutter-sm shrink-0">
-                                    <button type="button" @click="lightboxDownload()"
-                                            class="inline-flex items-center gap-gutter-xs rounded-md px-gutter-md py-gutter-xs font-label text-label-md text-white/90 hover:bg-white/10 transition-colors duration-[100ms] ease-state-change">
-                                        <span class="material-symbols-outlined text-[18px]" aria-hidden="true">download</span>
-                                        Download
-                                    </button>
-                                    <button type="button" @click="lightboxEditFile()"
-                                            :disabled="lightbox.node && !lightbox.node.wopi_ready"
-                                            :title="lightboxCollaboraTitle()"
-                                            :class="lightbox.node && lightbox.node.wopi_ready ? 'hover:bg-white/10' : 'opacity-45 cursor-not-allowed'"
-                                            class="inline-flex items-center gap-gutter-xs rounded-md px-gutter-md py-gutter-xs font-label text-label-md text-white/90 transition-colors duration-[100ms] ease-state-change">
-                                        <span class="material-symbols-outlined text-[18px]" aria-hidden="true">edit_note</span>
-                                        Edit in Collabora
-                                    </button>
-                                </div>
-                            </div>
-                            <p x-show="lightbox.officeLoading" class="font-body text-body-md text-white/70">Loading…</p>
-                            <p x-show="lightbox.officeError" class="font-body text-body-md text-light-error" x-text="lightbox.officeError"></p>
-                            <template x-if="lightbox.office">
-                                <div class="flex-1 min-h-0 flex flex-col gap-gutter-sm">
-                                    <p class="font-mono text-mono-sm text-white/50 shrink-0">
-                                        <span x-text="lightbox.office.size_display"></span>
-                                        <span x-show="lightbox.office.truncated"> — preview truncated, download for the full file</span>
-                                    </p>
-                                    <pre class="flex-1 min-h-0 overflow-auto rounded-md bg-black/60 border border-white/10 p-gutter-lg font-mono text-mono-sm text-white/90 whitespace-pre-wrap"
-                                         x-text="lightbox.office.snippet"></pre>
-                                </div>
-                            </template>
-                        </div>
-                    </template>
-                    <!-- fallback: unknown/unsupported kind -->
-                    <template x-if="lightbox.node.preview_kind === 'none' || lightbox.node.preview_kind === ''">
-                        <div class="flex flex-col items-center gap-gutter-md text-white/80">
-                            <span class="material-symbols-outlined text-[40px]" aria-hidden="true">description</span>
-                            <p class="font-body text-body-md">No inline preview for this file type.</p>
-                            <button type="button" @click="lightboxOpenTab()"
-                                    class="inline-flex items-center gap-gutter-xs rounded-md px-gutter-md py-gutter-xs font-label text-label-md text-white/90 hover:bg-white/10 transition-colors duration-[100ms] ease-state-change">
-                                <span class="material-symbols-outlined text-[18px]" aria-hidden="true">open_in_new</span>
-                                Open in New Tab
-                            </button>
-                        </div>
-                    </template>
+                        <span class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant"
+                              x-text="lightboxSubtitle()"></span>
+                    </div>
                 </div>
-            </template>
+                <!-- zoom & rotate keys: images only, view-only transforms -->
+                <div x-show="lightbox.node && lightbox.node.preview_kind === 'image'"
+                     class="flex items-center gap-gutter-xs shrink-0">
+                    <button type="button" aria-label="Zoom out" @click="lightboxZoomStep(-1)"
+                            class="mech-key mech-key-sm inline-flex items-center justify-center w-8 h-8 rounded border border-light-outline-variant dark:border-dark-outline bg-light-surface-container-lowest dark:bg-dark-surface-container-low text-light-on-surface dark:text-dark-on-surface">
+                        <span class="material-symbols-outlined text-[16px]" aria-hidden="true">zoom_out</span>
+                    </button>
+                    <button type="button" aria-label="Reset zoom and rotation" @click="lightboxZoomReset()"
+                            class="mech-key mech-key-sm inline-flex items-center justify-center px-gutter-md h-8 rounded border border-light-outline-variant dark:border-dark-outline bg-light-surface-container-lowest dark:bg-dark-surface-container-low text-light-primary dark:text-dark-primary">
+                        <span class="font-mono text-mono-sm tabular-nums" x-text="lightbox.zoom + '%'"></span>
+                    </button>
+                    <button type="button" aria-label="Zoom in" @click="lightboxZoomStep(1)"
+                            class="mech-key mech-key-sm inline-flex items-center justify-center w-8 h-8 rounded border border-light-outline-variant dark:border-dark-outline bg-light-surface-container-lowest dark:bg-dark-surface-container-low text-light-on-surface dark:text-dark-on-surface">
+                        <span class="material-symbols-outlined text-[16px]" aria-hidden="true">zoom_in</span>
+                    </button>
+                    <button type="button" aria-label="Rotate 90 degrees" @click="lightboxRotate()"
+                            class="mech-key mech-key-sm inline-flex items-center justify-center w-8 h-8 rounded border border-light-outline-variant dark:border-dark-outline bg-light-surface-container-lowest dark:bg-dark-surface-container-low text-light-on-surface dark:text-dark-on-surface">
+                        <span class="material-symbols-outlined text-[16px]" aria-hidden="true">rotate_right</span>
+                    </button>
+                </div>
+            </div>
 
-            <button type="button" x-show="lightbox.index &lt; lightbox.siblings.length - 1" @click="lightboxStep(1)" aria-label="Next file"
-                    class="mech-key mech-key-sm absolute right-gutter-md top-1/2 -translate-y-1/2 z-10 inline-flex items-center justify-center w-10 h-10 rounded-full bg-black/50 text-white hover:bg-black/75 transition-colors duration-[100ms] ease-state-change">
-                <span class="material-symbols-outlined text-[24px]" aria-hidden="true">chevron_right</span>
-            </button>
+            <!-- stage panel + metadata aside -->
+            <div class="flex-1 min-h-0 flex gap-gutter-lg items-stretch">
+                <!-- CRT-style stage: ANSI header, canvas, transport, filmstrip, footer -->
+                <div class="crt-pane crt-phosphor flex-1 min-w-0 rounded-md border border-light-primary dark:border-dark-primary bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest overflow-hidden flex flex-col">
+                    <!-- ANSI header -->
+                    <div class="flex items-center justify-between gap-gutter-md px-gutter-lg py-gutter-sm border-b border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low shrink-0">
+                        <span class="font-mono text-mono-sm text-light-primary dark:text-dark-primary truncate"
+                              x-text="lightboxStageTitle()"></span>
+                        <span class="font-mono text-mono-sm tabular-nums text-light-on-surface-variant dark:text-dark-on-surface-variant whitespace-nowrap"
+                              x-text="lightboxStageMeta()"></span>
+                    </div>
+
+                    <!-- canvas: one renderer per preview_kind; right-click opens the
+                         in-preview menu; prev/next floats step siblings -->
+                    <div class="relative flex-1 min-h-0 bg-light-surface-dim dark:bg-dark-surface-dim flex items-center justify-center overflow-hidden p-gutter-lg"
+                         @contextmenu.prevent="openLightboxMenu($event)">
+                        <button type="button" x-show="lightbox.index > 0" @click="lightboxStep(-1)" aria-label="Previous file"
+                                class="mech-key mech-key-sm absolute left-gutter-lg top-1/2 -translate-y-1/2 z-20 inline-flex items-center justify-center w-9 h-9 rounded border border-light-outline-variant dark:border-dark-outline bg-light-surface-container-lowest/90 dark:bg-dark-surface-container-low/90 text-light-on-surface dark:text-dark-on-surface">
+                            <span class="material-symbols-outlined text-[20px]" aria-hidden="true">chevron_left</span>
+                        </button>
+
+                        <template x-if="lightbox.node">
+                            <div class="contents">
+                                <!-- image: object-contain + view-only zoom/rotate -->
+                                <template x-if="lightbox.node.preview_kind === 'image'">
+                                    <img :src="'/files/download?file=' + encodeURIComponent(lightbox.rel) + '&amp;inline=1&amp;v=' + lightbox.node.mtime"
+                                         :alt="lightbox.node.name"
+                                         @load="lightboxImgLoaded($event)"
+                                         :style="`transform: scale(${lightbox.zoom / 100}) rotate(${lightbox.rotation}deg)`"
+                                         class="max-w-full max-h-full object-contain transition-transform duration-[100ms] ease-state-change" />
+                                </template>
+                                <!-- video: custom deck bound to the real element -->
+                                <template x-if="lightbox.node.preview_kind === 'video'">
+                                    <div class="relative w-full h-full flex items-center justify-center">
+                                        <video x-ref="lbVideo" preload="metadata"
+                                               :src="'/files/download?file=' + encodeURIComponent(lightbox.rel) + '&amp;v=' + lightbox.node.mtime"
+                                               :title="lightbox.node.name"
+                                               @loadedmetadata="lightboxVideoMeta($event)"
+                                               @timeupdate="lightboxVideoTime($event)"
+                                               @play="lightbox.video.playing = true"
+                                               @pause="lightbox.video.playing = false"
+                                               @ended="lightbox.video.playing = false"
+                                               @click="lightboxTogglePlay()"
+                                               class="max-w-full max-h-full object-contain bg-black"></video>
+                                        <button type="button" x-show="!lightbox.video.playing"
+                                                @click.stop="lightboxTogglePlay()" aria-label="Play video"
+                                                class="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 z-20 inline-flex items-center justify-center w-16 h-16 rounded border border-light-primary dark:border-dark-primary bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary hover:opacity-95 transition-opacity duration-[100ms] ease-state-change">
+                                            <span class="material-symbols-outlined text-[32px]" style="font-variation-settings: 'FILL' 1;" aria-hidden="true">play_arrow</span>
+                                        </button>
+                                        <div class="absolute top-gutter-lg right-gutter-lg z-20 flex items-center gap-gutter-sm rounded-sm border border-light-primary/70 dark:border-dark-primary/70 bg-light-surface-container-lowest/90 dark:bg-dark-surface-container-lowest/90 px-gutter-md py-gutter-xs">
+                                            <span class="w-2 h-2 rounded-full bg-light-tertiary dark:bg-dark-tertiary" aria-hidden="true"></span>
+                                            <span class="font-mono text-mono-sm tabular-nums text-light-primary dark:text-dark-primary"
+                                                  x-text="lightboxVideoTimecode()"></span>
+                                        </div>
+                                    </div>
+                                </template>
+                                <!-- audio: cover art + player -->
+                                <template x-if="lightbox.node.preview_kind === 'audio'">
+                                    <div class="flex flex-col items-center gap-gutter-lg">
+                                        <img :src="'/files/thumb?file=' + encodeURIComponent(lightbox.rel) + '&amp;w=240'"
+                                             alt="Cover art"
+                                             class="w-[240px] h-[240px] object-cover rounded-md border border-light-outline-variant dark:border-dark-outline-variant"
+                                             @error="$el.style.display = 'none'" />
+                                        <audio controls preload="metadata"
+                                               :src="'/files/download?file=' + encodeURIComponent(lightbox.rel) + '&amp;v=' + lightbox.node.mtime"
+                                               class="w-[min(90vw,480px)]"></audio>
+                                    </div>
+                                </template>
+                                <!-- pdf: inline download in an iframe -->
+                                <template x-if="lightbox.node.preview_kind === 'pdf'">
+                                    <iframe :src="'/files/download?file=' + encodeURIComponent(lightbox.rel) + '&amp;inline=1'"
+                                            :title="lightbox.node.name"
+                                            class="w-full h-full bg-white rounded-sm border border-light-outline-variant dark:border-dark-outline-variant"></iframe>
+                                </template>
+                                <!-- text / code / markdown -->
+                                <template x-if="lightbox.node.preview_kind === 'text'">
+                                    <div class="w-full h-full flex flex-col gap-gutter-sm">
+                                        <div class="flex items-center justify-between gap-gutter-md shrink-0">
+                                            <span class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Text preview</span>
+                                            <button type="button" x-show="lightbox.node.editable_text"
+                                                    @click="lightboxEditText()"
+                                                    class="mech-key mech-key-sm inline-flex items-center gap-gutter-xs rounded px-gutter-md py-gutter-xs border border-light-outline-variant dark:border-dark-outline bg-light-surface-container-lowest dark:bg-dark-surface-container-low font-label text-label-md text-light-on-surface dark:text-dark-on-surface hover:text-light-primary dark:hover:text-dark-primary transition-colors duration-[100ms] ease-state-change">
+                                                <span class="material-symbols-outlined text-[16px]" aria-hidden="true">edit</span>
+                                                Edit
+                                            </button>
+                                        </div>
+                                        <p x-show="lightbox.textLoading" class="font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Loading…</p>
+                                        <p x-show="lightbox.textError" class="font-body text-body-md text-light-error dark:text-dark-error" x-text="lightbox.textError"></p>
+                                        <pre x-show="lightbox.text !== null"
+                                             class="flex-1 min-h-0 overflow-auto rounded-md bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest border border-light-outline-variant dark:border-dark-outline-variant p-gutter-lg font-mono text-mono-sm text-light-on-surface dark:text-dark-on-surface whitespace-pre-wrap"
+                                             x-text="lightbox.text"></pre>
+                                    </div>
+                                </template>
+                                <!-- office: server-rendered snippet + actions -->
+                                <template x-if="lightbox.node.preview_kind === 'office'">
+                                    <div class="w-full h-full flex flex-col gap-gutter-md">
+                                        <div class="flex items-center justify-between gap-gutter-md shrink-0">
+                                            <span class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant truncate"
+                                                  x-text="lightbox.office ? lightbox.office.name : (lightbox.node ? lightbox.node.name : '')"></span>
+                                            <div class="flex items-center gap-gutter-sm shrink-0">
+                                                <button type="button" @click="lightboxDownload()"
+                                                        class="mech-key mech-key-sm inline-flex items-center gap-gutter-xs rounded px-gutter-md py-gutter-xs border border-light-outline-variant dark:border-dark-outline bg-light-surface-container-lowest dark:bg-dark-surface-container-low font-label text-label-md text-light-on-surface dark:text-dark-on-surface hover:text-light-primary dark:hover:text-dark-primary transition-colors duration-[100ms] ease-state-change">
+                                                    <span class="material-symbols-outlined text-[16px]" aria-hidden="true">download</span>
+                                                    Download
+                                                </button>
+                                                <button type="button" @click="lightboxEditFile()"
+                                                        :disabled="lightbox.node && !lightbox.node.wopi_ready"
+                                                        :title="lightboxCollaboraTitle()"
+                                                        :class="lightbox.node && lightbox.node.wopi_ready ? 'hover:text-light-primary dark:hover:text-dark-primary' : 'opacity-45 cursor-not-allowed'"
+                                                        class="mech-key mech-key-sm inline-flex items-center gap-gutter-xs rounded px-gutter-md py-gutter-xs border border-light-outline-variant dark:border-dark-outline bg-light-surface-container-lowest dark:bg-dark-surface-container-low font-label text-label-md text-light-on-surface dark:text-dark-on-surface transition-colors duration-[100ms] ease-state-change">
+                                                    <span class="material-symbols-outlined text-[16px]" aria-hidden="true">edit_note</span>
+                                                    Edit in Collabora
+                                                </button>
+                                            </div>
+                                        </div>
+                                        <p x-show="lightbox.officeLoading" class="font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Loading…</p>
+                                        <p x-show="lightbox.officeError" class="font-body text-body-md text-light-error dark:text-dark-error" x-text="lightbox.officeError"></p>
+                                        <template x-if="lightbox.office">
+                                            <div class="flex-1 min-h-0 flex flex-col gap-gutter-sm">
+                                                <p class="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant shrink-0">
+                                                    <span x-text="lightbox.office.size_display"></span>
+                                                    <span x-show="lightbox.office.truncated"> — preview truncated, download for the full file</span>
+                                                </p>
+                                                <pre class="flex-1 min-h-0 overflow-auto rounded-md bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest border border-light-outline-variant dark:border-dark-outline-variant p-gutter-lg font-mono text-mono-sm text-light-on-surface dark:text-dark-on-surface whitespace-pre-wrap"
+                                                     x-text="lightbox.office.snippet"></pre>
+                                            </div>
+                                        </template>
+                                    </div>
+                                </template>
+                                <!-- fallback: unknown/unsupported kind -->
+                                <template x-if="lightbox.node.preview_kind === 'none' || lightbox.node.preview_kind === ''">
+                                    <div class="flex flex-col items-center gap-gutter-md text-light-on-surface dark:text-dark-on-surface">
+                                        <span class="material-symbols-outlined text-[40px] text-light-on-surface-variant dark:text-dark-on-surface-variant" aria-hidden="true">description</span>
+                                        <p class="font-body text-body-md">No inline preview for this file type.</p>
+                                        <button type="button" @click="lightboxOpenTab()"
+                                                class="mech-key mech-key-sm inline-flex items-center gap-gutter-xs rounded px-gutter-md py-gutter-xs border border-light-outline-variant dark:border-dark-outline bg-light-surface-container-lowest dark:bg-dark-surface-container-low font-label text-label-md text-light-on-surface dark:text-dark-on-surface hover:text-light-primary dark:hover:text-dark-primary transition-colors duration-[100ms] ease-state-change">
+                                            <span class="material-symbols-outlined text-[16px]" aria-hidden="true">open_in_new</span>
+                                            Open in New Tab
+                                        </button>
+                                    </div>
+                                </template>
+                            </div>
+                        </template>
+
+                        <button type="button" x-show="lightbox.index &lt; lightbox.siblings.length - 1" @click="lightboxStep(1)" aria-label="Next file"
+                                class="mech-key mech-key-sm absolute right-gutter-lg top-1/2 -translate-y-1/2 z-20 inline-flex items-center justify-center w-9 h-9 rounded border border-light-outline-variant dark:border-dark-outline bg-light-surface-container-lowest/90 dark:bg-dark-surface-container-low/90 text-light-on-surface dark:text-dark-on-surface">
+                            <span class="material-symbols-outlined text-[20px]" aria-hidden="true">chevron_right</span>
+                        </button>
+                    </div>
+
+                    <!-- transport deck (video only) -->
+                    <template x-if="lightbox.node && lightbox.node.preview_kind === 'video'">
+                        <div class="p-gutter-lg border-t border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low flex flex-col gap-gutter-md shrink-0">
+                            <!-- scrubber row -->
+                            <div class="flex items-center gap-gutter-md">
+                                <span class="font-mono text-mono-sm tabular-nums text-light-primary dark:text-dark-primary shrink-0"
+                                      x-text="fmtClock(lightbox.video.current)"></span>
+                                <div class="relative flex-1 h-2.5 rounded-sm bg-light-surface-container-highest dark:bg-dark-surface-container-highest overflow-hidden cursor-pointer"
+                                     role="slider" tabindex="0" aria-label="Playback position"
+                                     :aria-valuemin="0" :aria-valuemax="Math.round(lightbox.video.duration)"
+                                     :aria-valuenow="Math.round(lightbox.video.current)"
+                                     @click="lightboxSeek($event)"
+                                     @keydown.left.prevent="lightboxSkip(-5)"
+                                     @keydown.right.prevent="lightboxSkip(5)">
+                                    <div class="neon-bar absolute inset-y-0 left-0 rounded-sm bg-light-primary dark:bg-dark-primary"
+                                         :style="`width: ${lightboxVideoPct()}%`"></div>
+                                </div>
+                                <span class="font-mono text-mono-sm tabular-nums text-light-on-surface-variant dark:text-dark-on-surface-variant shrink-0"
+                                      x-text="fmtClock(lightbox.video.duration)"></span>
+                            </div>
+                            <!-- transport keys -->
+                            <div class="flex flex-wrap items-center justify-between gap-gutter-md">
+                                <div class="flex items-center gap-gutter-xs">
+                                    <button type="button" aria-label="Rewind 10 seconds" @click="lightboxSkip(-10)"
+                                            class="mech-key mech-key-sm inline-flex items-center justify-center w-9 h-9 rounded border border-light-outline-variant dark:border-dark-outline bg-light-surface-container-lowest dark:bg-dark-surface-container-low text-light-on-surface dark:text-dark-on-surface">
+                                        <span class="material-symbols-outlined text-[18px]" aria-hidden="true">replay_10</span>
+                                    </button>
+                                    <button type="button" aria-label="Play or pause" @click="lightboxTogglePlay()"
+                                            class="mech-key-primary mech-key-sm inline-flex items-center justify-center gap-gutter-xs px-gutter-md h-9 rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary">
+                                        <span class="material-symbols-outlined text-[18px]" style="font-variation-settings: 'FILL' 1;" aria-hidden="true"
+                                              x-text="lightbox.video.playing ? 'pause' : 'play_arrow'"></span>
+                                        <span class="font-label text-label-md" x-text="lightbox.video.playing ? 'Pause' : 'Play'"></span>
+                                    </button>
+                                    <button type="button" aria-label="Forward 10 seconds" @click="lightboxSkip(10)"
+                                            class="mech-key mech-key-sm inline-flex items-center justify-center w-9 h-9 rounded border border-light-outline-variant dark:border-dark-outline bg-light-surface-container-lowest dark:bg-dark-surface-container-low text-light-on-surface dark:text-dark-on-surface">
+                                        <span class="material-symbols-outlined text-[18px]" aria-hidden="true">forward_10</span>
+                                    </button>
+                                    <span class="w-px h-5 bg-light-outline-variant dark:bg-dark-outline-variant mx-gutter-xs" aria-hidden="true"></span>
+                                    <button type="button" aria-label="Toggle mute" @click="lightboxToggleMute()"
+                                            class="mech-key mech-key-sm inline-flex items-center justify-center w-9 h-9 rounded border border-light-outline-variant dark:border-dark-outline bg-light-surface-container-lowest dark:bg-dark-surface-container-low text-light-on-surface dark:text-dark-on-surface">
+                                        <span class="material-symbols-outlined text-[18px]" aria-hidden="true"
+                                              x-text="lightbox.video.muted ? 'volume_off' : 'volume_up'"></span>
+                                    </button>
+                                    <div class="hidden sm:block w-20 h-1.5 rounded-sm bg-light-surface-container-highest dark:bg-dark-surface-container-highest overflow-hidden cursor-pointer"
+                                         role="slider" aria-label="Volume"
+                                         :aria-valuemin="0" :aria-valuemax="100" :aria-valuenow="Math.round(lightbox.video.volume * 100)"
+                                         @click="lightboxSetVolume($event)">
+                                        <div class="h-full bg-light-primary dark:bg-dark-primary"
+                                             :style="`width: ${Math.round(lightbox.video.volume * 100)}%`"></div>
+                                    </div>
+                                </div>
+                                <div class="flex items-center gap-gutter-xs">
+                                    <button type="button" aria-label="Playback speed" @click="lightboxCycleSpeed()"
+                                            class="mech-key mech-key-sm inline-flex items-center justify-center px-gutter-md h-9 rounded border border-light-outline-variant dark:border-dark-outline bg-light-surface-container-lowest dark:bg-dark-surface-container-low text-light-primary dark:text-dark-primary">
+                                        <span class="font-mono text-mono-sm tabular-nums" x-text="lightboxSpeedLabel()"></span>
+                                    </button>
+                                    <button type="button" aria-label="Fullscreen" @click="lightboxFullscreen()"
+                                            class="mech-key mech-key-sm inline-flex items-center justify-center w-9 h-9 rounded border border-light-outline-variant dark:border-dark-outline bg-light-surface-container-lowest dark:bg-dark-surface-container-low text-light-on-surface dark:text-dark-on-surface">
+                                        <span class="material-symbols-outlined text-[18px]" aria-hidden="true">fullscreen</span>
+                                    </button>
+                                </div>
+                            </div>
+                        </div>
+                    </template>
+
+                    <!-- filmstrip: media siblings via /files/thumb -->
+                    <template x-if="lightbox.node && ['image', 'video', 'audio'].indexOf(lightbox.node.preview_kind) !== -1 && lightboxFilmstrip().length > 0">
+                        <div class="px-gutter-lg py-gutter-md border-t border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low flex items-center justify-between gap-gutter-md overflow-x-auto shrink-0">
+                            <div class="flex items-center gap-gutter-sm" role="listbox" aria-label="Media files in this folder">
+                                <template x-for="s in lightboxFilmstrip()" :key="s.rel">
+                                    <button type="button" role="option" :aria-selected="s.index === lightbox.index"
+                                            @click="lightboxJumpTo(s.index)"
+                                            :class="s.index === lightbox.index ? 'border-2 border-light-primary dark:border-dark-primary' : 'border border-light-outline-variant dark:border-dark-outline-variant opacity-75 hover:opacity-100'"
+                                            class="w-16 h-12 rounded-sm overflow-hidden shrink-0 focus-visible:outline focus-visible:outline-2 focus-visible:outline-light-primary dark:focus-visible:outline-dark-primary">
+                                        <img :src="'/files/thumb?file=' + encodeURIComponent(s.rel) + '&amp;w=120'" :alt="s.name"
+                                             class="w-full h-full object-cover" @error="$el.style.display = 'none'" />
+                                    </button>
+                                </template>
+                            </div>
+                            <span class="hidden sm:inline font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant whitespace-nowrap">USE ← / → KEYS TO STEP</span>
+                        </div>
+                    </template>
+
+                    <!-- ANSI footer -->
+                    <div class="flex items-center justify-between gap-gutter-md px-gutter-lg py-gutter-xs border-t border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low shrink-0">
+                        <span class="font-mono text-mono-sm text-light-primary dark:text-dark-primary truncate"
+                              x-text="lightboxFooterText()"></span>
+                        <span class="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">CRT_SYNC: OK</span>
+                    </div>
+                </div>
+
+                <!-- metadata aside: lazy /files/details card for media,
+                     basic facts for everything else, plus quick actions -->
+                <aside class="hidden lg:flex w-[300px] xl:w-[336px] shrink-0 flex-col gap-gutter-lg overflow-y-auto"
+                       aria-label="Preview details">
+                    <template x-if="lightboxIsMedia()">
+                        <div class="flex flex-col gap-gutter-md">
+                            <p x-show="lightbox.detailsLoading"
+                               class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Loading details…</p>
+                            <p x-show="lightbox.detailsError"
+                               class="font-body text-body-sm text-light-error dark:text-dark-error" x-text="lightbox.detailsError"></p>
+                            <div x-show="lightbox.detailsHtml" x-html="lightbox.detailsHtml"></div>
+                        </div>
+                    </template>
+                    <template x-if="!lightboxIsMedia()">
+                        <div class="crt-box rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest p-gutter-lg flex flex-col gap-gutter-md"
+                             aria-label="File details">
+                            <div class="cd-only flex items-center justify-between gap-gutter-sm" aria-hidden="true">
+                                <span class="font-mono text-mono-sm text-light-primary dark:text-dark-primary">┌─[ FILE ]</span>
+                            </div>
+                            <div class="cd-hide flex items-center gap-gutter-sm">
+                                <span class="material-symbols-outlined text-[20px] text-light-primary dark:text-dark-primary" aria-hidden="true">info</span>
+                                <h2 class="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">File</h2>
+                            </div>
+                            <dl class="flex flex-col gap-gutter-xs border-t border-light-outline-variant dark:border-dark-outline-variant pt-gutter-md">
+                                <template x-for="row in lightboxFileRows()" :key="row.label">
+                                    <div class="flex items-center justify-between gap-gutter-sm">
+                                        <dt class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant" x-text="row.label"></dt>
+                                        <dd class="font-mono text-mono-sm text-light-on-surface dark:text-dark-on-surface" x-text="row.value"></dd>
+                                    </div>
+                                </template>
+                            </dl>
+                        </div>
+                    </template>
+                    <!-- quick actions -->
+                    <div class="flex items-center gap-gutter-sm">
+                        <button type="button" @click="lightboxShare()"
+                                class="mech-key mech-key-sm flex-1 inline-flex items-center justify-center gap-gutter-xs rounded px-gutter-md py-gutter-xs border border-light-outline-variant dark:border-dark-outline bg-light-surface-container-lowest dark:bg-dark-surface-container-low font-label text-label-md text-light-on-surface dark:text-dark-on-surface hover:text-light-primary dark:hover:text-dark-primary transition-colors duration-[100ms] ease-state-change">
+                            <span class="material-symbols-outlined text-[16px]" aria-hidden="true">share</span>
+                            Share…
+                        </button>
+                        <button type="button" @click="lightboxDelete()"
+                                class="mech-key mech-key-sm flex-1 inline-flex items-center justify-center gap-gutter-xs rounded px-gutter-md py-gutter-xs border border-light-outline-variant dark:border-dark-outline bg-light-surface-container-lowest dark:bg-dark-surface-container-low font-label text-label-md text-light-error dark:text-dark-error hover:border-light-error dark:hover:border-dark-error transition-colors duration-[100ms] ease-state-change">
+                            <span class="material-symbols-outlined text-[16px]" aria-hidden="true">delete</span>
+                            Delete
+                        </button>
+                    </div>
+                </aside>
+            </div>
         </div>
 
         <!-- in-preview context menu: MIME-populated per the A9 spec -->
