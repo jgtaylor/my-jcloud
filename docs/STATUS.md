@@ -1,29 +1,29 @@
 # STATUS — my-jcloud snapshot
 
 > Living snapshot (≤ 100 lines). Last verified: 2027-01-01 · commit `91f75ce`
-> — **offboarding archive digest fix (`91f75ce`) landed, gate 309/0/1; 4 code
-> commits unpushed (`551f6a8`…`91f75ce`); production is 0.1.0-38 — fix deploy
-> + bob archive re-run pending**.
+> — **0.1.0-39 deployed (offboarding archive digest fix); bob archived +
+> verified, orphans removed; 7 commits unpushed (`551f6a8`…HEAD); gate
+> 309/0/1 at `91f75ce`**.
 > History: `history/PROJECT_STATUS.md`, `history/plans/`, `history/reviews/`.
 
 ## Release & production
 
-- **Production (cloud1.lan): 0.1.0-38** — `dpkg -l` 0.1.0-38 (oc:id sentinel
-  fix), service active, site config md5 `9ac8cb5a…` preserved. Prior batteries
-  in `history/PROJECT_STATUS.md`. Prod `proxy_mode = false`: browser/admin UI
-  uses session login; direct-header 302-to-`/login` and Basic-only WebDAV are
-  the expected posture.
+- **Production (cloud1.lan): 0.1.0-39** — deployed 2027-01-01 18:32 CET
+  (offboarding archive digest fix, `91f75ce`): `dpkg -l` 0.1.0-39, site
+  config md5 `9ac8cb5a…` preserved, service active, status.php 200. Prod
+  `proxy_mode = false`: browser/admin UI uses session login; direct-header
+  302-to-`/login` and Basic-only WebDAV are the expected posture.
 - Desktop client (mirall 35.0.7daily) syncing against production; iOS
   compatibility preserved (WebDAV + Photos/albums + OCS v2). D21 file locking
   + D23 offboarding lifecycle live in production.
 
-## Offboarding archive digest fix (2027-01-01) — DONE, deploy pending
+## Offboarding archive digest fix (2027-01-01) — DONE, deployed in 0.1.0-39
 
 - `Sha256Writer` hashed whole buffers while zstd short-writes on incompressible
   input; `write_all` retries double-hashed the tails, so archives of
-  photos/media failed verification. Now hashes only consumed bytes + regression
-  test on the real tree (`91f75ce`). Prod: bob stuck `offboarding` + 2 orphan
-  archives — re-run `POST /admin/archive` after deploy, then remove orphans.
+  photos/media failed verification (`91f75ce`; gate 309/0/1). Prod recovery:
+  bob re-archived + verified (`f20a38b9…524`, retained to 2027-04-01), 2
+  orphan archives removed.
 
 ## Directory downloads as tar.gz (2026-12-30) — DONE, deployed in 0.1.0-37
 
