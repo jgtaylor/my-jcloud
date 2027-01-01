@@ -1,9 +1,8 @@
 # STATUS — my-jcloud snapshot
 
-> Living snapshot (≤ 100 lines). Last verified: 2027-01-01 · commit `91f75ce`
-> — **0.1.0-39 deployed (offboarding archive digest fix); bob archived +
-> verified, orphans removed; 7 commits unpushed (`551f6a8`…HEAD); gate
-> 309/0/1 at `91f75ce`**.
+> Living snapshot (≤ 100 lines). Last verified: 2027-01-01 · commit `9de5ed9`
+> — **media lightbox + video player restyled after the cyber-dead mockups;
+> 8 commits unpushed (`551f6a8`…HEAD); gate 309/0/1 at `9de5ed9`**.
 > History: `history/PROJECT_STATUS.md`, `history/plans/`, `history/reviews/`.
 
 ## Release & production
@@ -17,51 +16,52 @@
   compatibility preserved (WebDAV + Photos/albums + OCS v2). D21 file locking
   + D23 offboarding lifecycle live in production.
 
+## Media lightbox + video player restyle (2027-01-01) — DONE
+
+- Preview layer rebuilt after the cyber-dead mockups: workspace layout (top
+  bar, title row, stage card, details aside, media filmstrip), custom video
+  transport deck, image zoom/rotate, `/files/details` in the aside
+  (`9de5ed9`). Default theme stays token-styled; skin ornaments ride gated
+  behind `cd-only`. Verified both themes, both modes.
+
 ## Offboarding archive digest fix (2027-01-01) — DONE, deployed in 0.1.0-39
 
-- `Sha256Writer` hashed whole buffers while zstd short-writes on incompressible
-  input; `write_all` retries double-hashed the tails, so archives of
-  photos/media failed verification (`91f75ce`; gate 309/0/1). Prod recovery:
-  bob re-archived + verified (`f20a38b9…524`, retained to 2027-04-01), 2
-  orphan archives removed.
+- zstd short-writes on incompressible input made `Sha256Writer` double-hash
+  retried tails, failing archive verification (`91f75ce`; gate 309/0/1). Prod
+  recovery: bob re-archived + verified (`f20a38b9…524`, to 2027-04-01); 2
+  orphans removed.
 
 ## Directory downloads as tar.gz (2026-12-30) — DONE, deployed in 0.1.0-37
 
-- Folders 404'd on `/files/download`; folder shares 400'd. Directories now
-  stream an on-the-fly tar.gz into actix's streaming body — nothing on disk,
-  no quota charge (`ce7c632`). Detail: `history/PROJECT_STATUS.md`.
+- Folders 404'd on `/files/download`; they now stream an on-the-fly tar.gz —
+  nothing on disk, no quota charge (`ce7c632`). Detail: `history/PROJECT_STATUS.md`.
 
 ## Directory details in the inspector (2026-12-30) — DONE, deployed in 0.1.0-36
 
-- Folders opened no details pane; clicking one now loads a child count, public
-  + internal share lists, mtime/ETag/perms/inode (`e8608da`). `/files/meta`
-  gains child_count + internal_shares. Gate 306/0/1; verified both themes.
+- Clicking a folder now loads a child count, public + internal share lists,
+  mtime/ETag/perms/inode (`e8608da`; `/files/meta` gains child_count +
+  internal_shares). Gate 306/0/1; verified both themes.
 
 ## Re-index optimisation + LINK badge (2026-12-30) — DONE, deployed in 0.1.0-35
 
-- Drop-box shares failed 503/404: the admin re-index held ONE SQLite transaction
-  for the whole tree walk. `sync_subtree` now commits per batch and reuses
-  unchanged checksums; `POST /admin/reindex` takes a `user` field (`7f1ce4f`;
-  0.1.0-34 moved the share badge, `6d57205`).
+- Drop-box shares failed 503/404: the re-index held ONE SQLite transaction for
+  the whole walk; `sync_subtree` now commits per batch and reuses unchanged
+  checksums (`7f1ce4f`; 0.1.0-34 badge move `6d57205`).
 
 ## File-tree UX batches (2026-12-30) — DONE, deployed in 0.1.0-32/33
 
 - Multi-select, tree sort, date column, Upload File, ACE/CodeMirror editors
-  (`dcfa346`…`195b288`; 0.1.0-32); round-2 feedback: the `.hidden` !important
-  pin scoped so responsive utilities work, header sorting, Upload Folder,
-  >1 GiB highlight (`a399527`, `7ed3961`; 0.1.0-33). Plan: `FILETREE_UX_PLAN.md`.
+  (`dcfa346`…`195b288`; 0.1.0-32); round-2: `.hidden` pin scoped, header
+  sorting, Upload Folder, >1 GiB highlight (`a399527`, `7ed3961`; 0.1.0-33).
+  Plan: `FILETREE_UX_PLAN.md`.
 
 ## Android client compat — round-1 fixes + oc:id crash fix (2026-12-30)
 
-- Seven server defects from the first on-device round (nextcloud/android 35.1.1
-  vs 0.1.0-30) fixed in `f95196e`, shipped 0.1.0-31, still live; a regression
-  test locks every contract. The 20:37 on-device crash (`root-mil`
-  NumberFormatException in `RefreshFolderOperation`) was the non-numeric root
-  `oc:id` sentinel; now `dav_oc_id(-1, …)` = `-0000001{instance_id}`
-  (`551f6a8`), shipped 0.1.0-38 — client-side contract in
-  `reviews/ANDROID_CLIENT_API_RESEARCH.md` CS-13, record W-8 in
-  `history/IRL_TESTS.md`. Pending: on-device re-run (T2–T6, ≥32 MKCOL-skip,
-  this crash); open gaps R-8..R-15. Tracker: `planning/ANDROID_CLIENT_TEST_PLAN.md`.
+- Seven round-1 defects (nextcloud/android 35.1.1 vs 0.1.0-30) fixed in
+  `f95196e` (0.1.0-31), regression-locked; the `root-mil` crash was the
+  non-numeric root `oc:id` sentinel, now `dav_oc_id(-1, …)` (`551f6a8`,
+  0.1.0-38; contract: `reviews/ANDROID_CLIENT_API_RESEARCH.md` CS-13, W-8).
+  Pending: on-device re-run (T2–T6, ≥32 MKCOL-skip); gaps R-8..R-15.
 
 ## Cyber Dead theme + structural redesign (2026-12-30) — DONE
 
