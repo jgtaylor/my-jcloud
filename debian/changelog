@@ -1,3 +1,17 @@
+my-jcloud (0.1.0-39) unstable; urgency=medium
+
+  * Offboarding archive verification fix — Sha256Writer hashes only the
+    bytes the inner writer consumed (91f75ce). The zstd encoder performs
+    short writes when its 32 KiB output buffer fills on incompressible
+    input (user photos/media); the old code hashed the whole write buffer
+    before forwarding, and write_all's retry double-hashed the overlapping
+    tail, so every archive of incompressible data failed post-write
+    verification and offboarding stalled (prod: bob, 2027-01-01). Gate at
+    91f75ce: 309 passed / 0 failed / 1 ignored (cargo test --workspace),
+    clippy 0, fmt clean.
+
+ -- Hermes Agent <hermes-agent@nousresearch.com>  Fri, 01 Jan 2027 18:30:21 +0100
+
 my-jcloud (0.1.0-38) unstable; urgency=medium
 
   * Android 35.x crash fix — numeric oc:id sentinel for no-row entries
