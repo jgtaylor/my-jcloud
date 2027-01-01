@@ -1,8 +1,8 @@
 # STATUS — my-jcloud snapshot
 
-> Living snapshot (≤ 100 lines). Last verified: 2027-01-01 · commit `9de5ed9`
-> — **media lightbox + video player restyled after the cyber-dead mockups;
-> 8 commits unpushed (`551f6a8`…HEAD); gate 309/0/1 at `9de5ed9`**.
+> Living snapshot (≤ 100 lines). Last verified: 2027-01-01 · commit `95f0671`
+> — **media preview pane-scoped + GPS/lens EXIF decoded; 10 commits unpushed
+> (`551f6a8`…HEAD); gate 312/0/1 at `95f0671`**.
 > History: `history/PROJECT_STATUS.md`, `history/plans/`, `history/reviews/`.
 
 ## Release & production
@@ -16,20 +16,22 @@
   compatibility preserved (WebDAV + Photos/albums + OCS v2). D21 file locking
   + D23 offboarding lifecycle live in production.
 
-## Media lightbox + video player restyle (2027-01-01) — DONE
+## Media lightbox: restyle → pane-scoped preview + EXIF (2027-01-01) — DONE
 
-- Preview layer rebuilt after the cyber-dead mockups: workspace layout (top
-  bar, title row, stage card, details aside, media filmstrip), custom video
-  transport deck, image zoom/rotate, `/files/details` in the aside
-  (`9de5ed9`). Default theme stays token-styled; skin ornaments ride gated
-  behind `cd-only`. Verified both themes, both modes.
+- Rebuilt after the cyber-dead mockups: workspace layout (top bar, title row,
+  stage card, details aside, filmstrip), custom video transport deck, image
+  zoom/rotate, `/files/details` in the aside (`9de5ed9`); skin ornaments ride
+  behind `cd-only`. Follow-up: the preview replaces the tree/details pane row
+  instead of blanketing the viewport (top bar + toolbar stay visible; folder
+  navigation closes a stale preview), and GPS/lens EXIF decodes — merged
+  decimal-degree "GPS position", altitude + timestamp, `f/2.8` format
+  (`95f0671`). Verified live in all 4 theme/mode combos.
 
 ## Offboarding archive digest fix (2027-01-01) — DONE, deployed in 0.1.0-39
 
 - zstd short-writes on incompressible input made `Sha256Writer` double-hash
-  retried tails, failing archive verification (`91f75ce`; gate 309/0/1). Prod
-  recovery: bob re-archived + verified (`f20a38b9…524`, to 2027-04-01); 2
-  orphans removed.
+  retried tails, failing archive verification (`91f75ce`). Prod recovery: bob
+  re-archived + verified (`f20a38b9…524`, to 2027-04-01); 2 orphans removed.
 
 ## Directory downloads as tar.gz (2026-12-30) — DONE, deployed in 0.1.0-37
 
@@ -38,22 +40,19 @@
 
 ## Directory details in the inspector (2026-12-30) — DONE, deployed in 0.1.0-36
 
-- Clicking a folder now loads a child count, public + internal share lists,
-  mtime/ETag/perms/inode (`e8608da`; `/files/meta` gains child_count +
-  internal_shares). Gate 306/0/1; verified both themes.
+- Folder clicks load a child count, share lists, mtime/ETag/perms/inode
+  (`e8608da`; `/files/meta` gains child_count + internal_shares).
 
 ## Re-index optimisation + LINK badge (2026-12-30) — DONE, deployed in 0.1.0-35
 
-- Drop-box shares failed 503/404: the re-index held ONE SQLite transaction for
-  the whole walk; `sync_subtree` now commits per batch and reuses unchanged
-  checksums (`7f1ce4f`; 0.1.0-34 badge move `6d57205`).
+- Drop-box shares failed 503/404: the re-index held ONE SQLite transaction;
+  `sync_subtree` now commits per batch (`7f1ce4f`; badge `6d57205`).
 
 ## File-tree UX batches (2026-12-30) — DONE, deployed in 0.1.0-32/33
 
 - Multi-select, tree sort, date column, Upload File, ACE/CodeMirror editors
   (`dcfa346`…`195b288`; 0.1.0-32); round-2: `.hidden` pin scoped, header
   sorting, Upload Folder, >1 GiB highlight (`a399527`, `7ed3961`; 0.1.0-33).
-  Plan: `FILETREE_UX_PLAN.md`.
 
 ## Android client compat — round-1 fixes + oc:id crash fix (2026-12-30)
 

@@ -2,10 +2,10 @@
 
 > **Status:** REFERENCE · edit in place, keep in sync with code.
 > **Authoritative for:** the `jcloud-media` workspace crate — public API and format ownership.
-> **Last verified:** 2026-12-28 · commit `621ca83` (main; image-format
-> Batch 1+2 sync — §2 layout/module table re-synced with the XCF/ICNS/
-> KRA/XBM/PSD decoder modules, §3 public surface 7→8 items
-> (`exif_orientation`), dependency list and test counts de-rotted).
+> **Last verified:** 2027-01-01 · commit `95f0671` (main; EXIF sync — GPS IFD
+> decoding (coordinates merged with N/S/E/W refs, altitude + timestamp), lens
+> tags 0xA433–0xA435, `f/` F-number format; §2 module-table exif row updated
+> with the three new unit tests).
 
 `crates/jcloud-media/` is a workspace member of the my-jcloud repo. It owns
 **all file-format knowledge** for the web viewer's media features: metadata
@@ -79,7 +79,7 @@ crates/jcloud-media/
 | Module  | Formats | Key functions | Unit tests |
 |---------|---------|---------------|------------|
 | `util`  | — | `entry`, `be_u16/u32/u64`, `le_u16/u32/u64`, `ascii`, `fmt_duration`, `parse_duration_secs` | `parse_duration_secs_inverts_fmt_duration`, `parse_duration_secs_shapes_and_garbage` |
-| `exif`  | JPEG APP1, PNG eXIf, WebP RIFF-EXIF, raw TIFF, HEIF/AVIF fallback, DNG embedded JPEG, orientation tag | `tiff_walk`, `ifd_value`, `exif_label`, `jpeg_meta`, `png_meta`, `webp_meta`, `tiff_meta`, `heif_meta`, `dimensions`, `tiff_embedded_jpeg`, `exif_orientation` | `tiff_short_entries_do_not_panic`, `exif_jpeg_make_model`, `exif_jpeg_truncated_app1_does_not_panic`, `tiff_orientation_byte_dtype_does_not_panic`, `tiff_little_endian_rational`, `exif_orientation_reads_tiff_and_jpeg_app1`, `dng_shaped_tiff_strip_decodes` |
+| `exif`  | JPEG APP1, PNG eXIf, WebP RIFF-EXIF, raw TIFF, HEIF/AVIF fallback, DNG embedded JPEG, orientation tag, GPS coordinates | `tiff_walk`, `ifd_value`, `exif_label`, `jpeg_meta`, `png_meta`, `webp_meta`, `tiff_meta`, `heif_meta`, `dimensions`, `tiff_embedded_jpeg`, `exif_orientation` | `tiff_short_entries_do_not_panic`, `exif_jpeg_make_model`, `exif_jpeg_truncated_app1_does_not_panic`, `tiff_orientation_byte_dtype_does_not_panic`, `tiff_little_endian_rational`, `exif_orientation_reads_tiff_and_jpeg_app1`, `dng_shaped_tiff_strip_decodes`, `exif_gps_position_combines_refs`, `exif_gps_altitude_and_timestamp`, `exif_fnumber_renders_f_prefix` |
 | `id3`   | MP3 (ID3v2.2/3/4, ID3v1) | `id3v2_parse`, `mp3_meta`, `id3v1_parse`, `decode_id3_text`, `desync` | `id3v2_text_frames`, `id3v2_utf16_frames`, `id3v1_fallback`, `id3v2_cover_art`, `id3v2_cover_art_utf16_description` |
 | `audio` | FLAC, Ogg (Vorbis/Opus), RIFF/WAVE | `flac_meta`, `flac_picture`, `ogg_meta`, `riff_meta`, `vorbis_comment` | `flac_streaminfo_and_comments`, `wav_info_chunks` |
 | `mp4`   | MP4/M4A/MOV (ISO BMFF) | `mp4_meta`, `mp4_cover`, `children`, `first_child`, `udta_tags`, `scan_mdia`, `trak_info`, `mvhd_timescale_duration` | `mp4_duration_and_tags`, `mp4_utf16_ilst_value`, `mp4_cover_structural`, `mp4_cover_ignores_covr_text_inside_free_box` |
