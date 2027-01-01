@@ -1,8 +1,8 @@
 # STATUS — my-jcloud snapshot
 
-> Living snapshot (≤ 100 lines). Last verified: 2027-01-01 · commit `95f0671`
-> — **media preview pane-scoped + GPS/lens EXIF decoded; 10 commits unpushed
-> (`551f6a8`…HEAD); gate 312/0/1 at `95f0671`**.
+> Living snapshot (≤ 100 lines). Last verified: 2027-01-01 · commit `7609697`
+> — **files toolbar densified: action buttons beside the filter field;
+> 12 commits unpushed (`551f6a8`…HEAD); gate 312/0/1 at `7609697`**.
 > History: `history/PROJECT_STATUS.md`, `history/plans/`, `history/reviews/`.
 
 ## Release & production
@@ -26,6 +26,7 @@
   navigation closes a stale preview), and GPS/lens EXIF decodes — merged
   decimal-degree "GPS position", altitude + timestamp, `f/2.8` format
   (`95f0671`). Verified live in all 4 theme/mode combos.
+- Follow-up: the three action buttons moved beside the filter field — denser header (`7609697`).
 
 ## Offboarding archive digest fix (2027-01-01) — DONE, deployed in 0.1.0-39
 
@@ -60,7 +61,6 @@
   `f95196e` (0.1.0-31), regression-locked; the `root-mil` crash was the
   non-numeric root `oc:id` sentinel, now `dav_oc_id(-1, …)` (`551f6a8`,
   0.1.0-38; contract: `reviews/ANDROID_CLIENT_API_RESEARCH.md` CS-13, W-8).
-  Pending: on-device re-run (T2–T6, ≥32 MKCOL-skip); gaps R-8..R-15.
 
 ## Cyber Dead theme + structural redesign (2026-12-30) — DONE
 
